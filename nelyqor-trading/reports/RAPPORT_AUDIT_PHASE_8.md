@@ -16,7 +16,7 @@ Le Short reste exclusivement expérimental.
 
 | | État au 28/11/2026 |
 |---|---|
-| **Développement** | **terminé** pour le périmètre de la phase 8 : WebSocket horodaté, bilan financier, apprentissage en ombre, compte sécurisé (double authentification, appareils), sauvegardes externalisées, mises à jour avec retour arrière, documentation (§ 2 à § 6 bis). Testé hors ligne et en CI. Les ajouts du § 6 bis sont sur la branche, **pas encore fusionnés** |
+| **Développement** | **terminé** pour le périmètre de la phase 8 : WebSocket horodaté, bilan financier, apprentissage en ombre, compte sécurisé (double authentification, appareils), sauvegardes externalisées, mises à jour avec retour arrière, documentation (§ 2 à § 6 bis). Testé hors ligne et en CI. Les ajouts du § 6 bis ont passé une contre-expertise indépendante (§ 6 ter) et sont fusionnés dans `main` (PR n° 4) |
 | **Installation réellement effectuée** | **aucune** sur un serveur définitif : il faut votre choix de machine et votre éventuelle commande (§ 4) |
 | **Simulation opérationnelle** | **en partie** : les évaluations prospectives automatiques tournent sur `main` depuis la reprise du 28/11 (§ 1 ter : v1, v2, v3 et E1 valides, rejeu 0 divergence). La **simulation permanente 24 h/24 du robot** (comptes de 100 €) démarrera sur le serveur définitif, pas encore commandé |
 | **Rentabilité financière** | **à démontrer** : quelques jours de données prospectives seulement ; critères fixés à 6 et 12 mois ; aucune conclusion possible |
@@ -265,6 +265,35 @@ secret Docker ; aucune génération figée touchée.
 
 Guide du propriétaire : `docs/SAUVEGARDES.md`.
 
+## 6 ter. Contre-expertise indépendante avant fusion (28/11)
+
+À votre demande, un relecteur distinct, sans contexte préalable, a examiné en lecture seule tout le § 6 bis
+(d2d67c5..ff02093). Il a fait des essais concrets, dont 8 requêtes simultanées et des scénarios Docker.
+
+**Résultat** : **aucun P0**, aucun contournement de la double authentification ; **2 P1** et **10 P2**, tous corrigés
+avec un test de non-régression (`docs/REGISTRE_DEFAUTS.md`, C8-1 à C8-12 ; C8-13 accepté et documenté) :
+- **P1, mise à jour** : le contrôle de santé pouvait lire le battement de l'ANCIEN moteur et valider une version
+  défaillante. Il exige maintenant un battement écrit après le démarrage du nouveau moteur et 4 succès consécutifs.
+  Une version qui tombe après une minute est retirée automatiquement (test).
+- **P1, externalisation** : un NAS figé pouvait bloquer toutes les sauvegardes suivantes sans alerte. Corrigé par
+  des délais SSH, une durée bornée à 30 min, une limite systemd de 2 h et une alerte.
+- **P2** :
+  - double authentification : rejeu simultané, force brute distribuée, oracle temporel, confirmation sans limite ;
+  - secrets écrits brièvement lisibles ;
+  - externalisation : copies tronquées jamais refaites, rétention rclone récursive, destination injectable ;
+  - mise à jour : drapeau du réel codé en dur non détecté, construction modifiant le code en service, mauvaise
+    sauvegarde au retour ciblé.
+
+**Preuves après corrections** (d18f309) :
+
+| Contrôle | Run | Résultat |
+|---|---|---|
+| Tests, ruff, mypy, empreintes figées | 46155055257 | ✅ 792 tests |
+| Déploiement en Docker réel + recette PWA Chromium | 46155055244 | ✅ **105 / 0 / 0**, dont 4 nouveaux contrôles de sessions (survie au redémarrage de l'API, 2 appareils listés, révocation effective, identifiant absent en clair de `api.db`) ; PWA 44/44 |
+| Incidents en Docker réel | 46155055301 | ✅ |
+
+Aucun fichier figé n'a été modifié depuis `main`. Le drapeau du réel n'apparaît que dans les contrôles et les tests.
+
 ## 6. Registre des défauts (`docs/REGISTRE_DEFAUTS.md`)
 
 Réorganisé en 6 catégories, avec priorité et critère de validation pour chaque point :
@@ -327,10 +356,8 @@ sur le serveur.
 Objectif : **simulation permanente le 1er décembre**. C'est encore possible si la machine est disponible le 30/11 :
 l'installation guidée prend environ 1 h, les vérifications et la recette environ 2 h.
 
-**Manipulation 1** (votre autorisation) : fusionner dans `main` le travail du § 6 bis (compte sécurisé, appareils,
-sauvegardes externalisées, mises à jour). Il faut m'autoriser à créer et fusionner une **nouvelle PR** de
-`claude/new-session-cv44ga` vers `main`. Avant la fusion, je vérifierai la CI, la sécurité des workflows et les
-empreintes figées. Sans cette fusion, le serveur serait installé sans ces fonctions.
+**Manipulation 1** : faite. Fusion autorisée le 28/11 et réalisée après la contre-expertise et une CI entièrement
+verte (§ 6 ter).
 
 **Manipulation 2** (votre décision et votre dépense) : choisir la machine (`docs/GUIDE_PROPRIETAIRE.md`, § 2 ;
 recommandé : Hetzner CX23, ≈ 7,19 € TTC/mois, à revérifier) et la commander **vous-même**, puis me prévenir. Rien
@@ -350,5 +377,8 @@ La simulation permanente ne sera déclarée opérationnelle qu'une fois tout cel
 Les phases 9 et 10 amélioreront ensuite l'intelligence financière (registre : N5, N6, N7…), toujours en ombre et
 validées sur des données inédites.
 
-**Pendant ce temps, sans vous** : les évaluations prospectives planifiées continuent sur `main`. Je vérifie la
-première évaluation automatique (14:43 UTC) et je ferme l'issue n° 2 si elle est verte.
+**Pendant ce temps, sans vous** : les évaluations prospectives planifiées continuent sur `main`.
+- Le garde de rattrapage saute toute évaluation planifiée moins de 20 h après une réussite. L'import de 13:41 UTC en
+  est une, donc les créneaux du 28/11 à 14:43 et du 29/11 à 02:17 sont sautés.
+- La **première évaluation entièrement automatique** est celle du **29/11 à 14:43 UTC**.
+- Je la vérifierai et je fermerai l'issue n° 2 si elle est verte.
