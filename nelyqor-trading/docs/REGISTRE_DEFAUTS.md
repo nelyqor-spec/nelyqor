@@ -26,19 +26,27 @@ Tout est corrigé et testé en CI (Docker réel) ou hors ligne. Il reste à l'ob
 | R3 | Rétention par jeu complet (moteur + état) | P0 TRAITÉ | après 31 nuits : 30 jeux complets, restauration d'un jeu ancien réussie |
 | R8 | Redémarrage automatique d'une boucle figée (> 15 min) | P0 TRAITÉ | `docker compose ps` après un `kill` : relance seule, sans doublon (l. 8) |
 | R9 | Flux REST figé détecté (données périmées, alerte) | P0 ATTÉNUÉ | complété par N1 (flux WebSocket horodaté) |
-| D1 à D10 | Défauts de la contre-expertise (mode affiché, disque, boucle figée, installation sans domaine, restauration…) | P0 TRAITÉ | lignes 2 à 10 et 17 de la fiche de vérification ; recette iPhone 33 étapes |
+| D1 à D10 | Défauts de la contre-expertise (mode affiché, disque, boucle figée, installation sans domaine, restauration…) | P0 TRAITÉ | lignes 2 à 10 et 17 de la fiche de vérification ; recette iPhone 37 étapes |
 | E1 à E9 | Défauts trouvés par les essais d'incidents | P0 TRAITÉ | `incident_check.sh` vert (113 contrôles en CI) ; à relancer une fois sur le serveur si possible |
 
 ## 1 bis. Défaut trouvé à la mise en service (phase 8)
 | # | Défaut | Priorité | État | Critère de validation |
 |---|---|---|---|---|
-| N11 | Téléchargeur des bougies : `end = limite − 1 ms`, alors que l'API compare `end` à la CLÔTURE des bougies. La dernière bougie de chaque fenêtre de 1 440 est perdue (18 par marché sur 1 100 jours). Résultat : 6 divergences de rejeu de v3 à l'import sur `main` | P0 | TRAITÉ sur la branche : correction et test réalistes. Il reste à fusionner, puis à reprendre le cache exact (`docs/FUSION_PR1.md`, § Reprise) | import sur `main` : v1, v2, v3 et E1 valides, rejeu 0 divergence |
+| N11 | Téléchargeur des bougies : `end = limite − 1 ms`, alors que l'API compare `end` à la CLÔTURE des bougies. La dernière bougie de chaque fenêtre de 1 440 est perdue (18 par marché sur 1 100 jours). Résultat : 6 divergences de rejeu de v3 à l'import sur `main` | P0 | TRAITÉ et **VALIDÉ sur `main`** (28/11) : PR n° 3 fusionnée, cache exact repris (run 46150255747, sha256 vérifié), journal importé (run 46150465037) | import sur `main` : v1, v2, v3 et E1 valides, rejeu 0 divergence — **obtenu** |
 | N12 | Trous historiques dans le cache figé (≈ 0,07 % des bougies), non comblés pour préserver le rejeu exact | P3 | ACCEPTÉ | — |
+
+## 1 ter. Exigences complémentaires de la phase 8 (compte, appareils, sauvegardes, mises à jour)
+| # | Exigence | Priorité | État | Critère de validation sur le serveur |
+|---|---|---|---|---|
+| N13 | Compte propriétaire : identifiant + mot de passe (scrypt), double authentification TOTP avec anti-rejeu, 10 codes de récupération à usage unique (empreintes seulement), exigée aussi pour le réel et la liquidation | P0 | TRAITÉ hors ligne (21 tests + parcours Chromium) | ligne 19 de la fiche ; recette iPhone 34-35 |
+| N14 | Accès multi-appareils : sessions par appareil persistantes (redémarrage de l'API), liées au mot de passe, listées et révocables ; `revoquer_acces.sh --sessions / --2fa` | P0 | TRAITÉ hors ligne | ligne 20 de la fiche ; recette iPhone 36-37 |
+| N15 | Sauvegardes externalisées automatiquement (rclone / SSH / disque), fichiers chiffrés seulement, relues et vérifiées (sha256 + HMAC), alerte si échec, rappel hebdomadaire si non configurées | P0 | TRAITÉ hors ligne (destination « dossier » réelle) ; **destination à choisir par le propriétaire** | lignes 21-22 de la fiche |
+| N16 | Mises à jour sans réinstallation ni perte de données, retour automatique si la nouvelle version n'est pas saine, retour manuel (avec ou sans données) | P0 | TRAITÉ hors ligne (vrai dépôt git, Docker simulé, 6 scénarios) | ligne 23 de la fiche (Docker réel) |
 
 ## 2. Défauts persistants
 | # | Défaut | Priorité | État | Critère de validation |
 |---|---|---|---|---|
-| R6 | `set_password.py --phrase-seule` ne compare pas la phrase au mot de passe ; en `--les-deux`, un refus de la phrase laisse le nouveau mot de passe écrit sans redémarrer l'API | P1 | OUVERT | test : phrase identique au mot de passe refusée ; `--les-deux` atomique (les deux secrets ou aucun) |
+| R6 | `set_password.py --phrase-seule` ne compare pas la phrase au mot de passe ; en `--les-deux`, un refus de la phrase laisse le nouveau mot de passe écrit sans redémarrer l'API | P1 | TRAITÉ (phase 8) | `tests/test_phase8_compte.py::test_set_password_username_and_R6` |
 | R5 | Verrouillage SSH fondé sur la seule présence d'une clé autorisée (clé de l'hébergeur à commande forcée possible) | P1 | ATTÉNUÉ (« OUI » + 2e connexion testée) | le script vérifie que la clé de l'utilisateur sudo existe avant d'interdire les mots de passe |
 | N2 | Une proposition d'apprentissage altérée bloque le cycle d'apprentissage. Le défaut est journalisé, mais aucune alerte n'est envoyée | P1 | OUVERT | alerte « incident » unique ; la simulation continue (déjà le cas) |
 
@@ -68,7 +76,7 @@ Tout est corrigé et testé en CI (Docker réel) ou hors ligne. Il reste à l'ob
 |---|---|---|---|---|
 | X1 | Promotion d'une amélioration par hasard | P1 | critère pré-enregistré (IC95 > 0 sur l'inédit, baisse maximale non aggravée), activation seulement par le propriétaire | toute promotion est relue avec le propriétaire |
 | X2 | Confusion simulation / réel | P0 | bandeau permanent, « ARGENT RÉEL (entrées suspendues) », drapeau serveur absent | recette iPhone étapes 9 à 12 |
-| X3 | Panne de l'hébergeur | P1 | sauvegardes chiffrées et authentifiées, copie hebdomadaire hors du serveur | restauration d'essai mensuelle |
+| X3 | Panne de l'hébergeur | P1 | sauvegardes chiffrées et authentifiées, **externalisées automatiquement chaque nuit** et relues (N15) | lignes 21-22 de la fiche ; restauration d'essai mensuelle |
 | X4 | Rentabilité non démontrée | — | aucune promesse ; bilan net après frais et hébergement | échéances de 6 et 12 mois des générations figées |
 
 ## 6. Ergonomie
@@ -76,11 +84,11 @@ Tout est corrigé et testé en CI (Docker réel) ou hors ligne. Il reste à l'ob
 |---|---|---|---|---|
 | N8 | Le bilan financier et l'apprentissage en ombre sont disponibles par l'API (`/api/bilan`) mais pas encore dans l'application | P1 | OUVERT | carte « Bilan » dans l'onglet Capital ; recette iPhone mise à jour |
 | N9 | L'état du flux WebSocket n'est pas affiché dans « État du robot » | P2 | OUVERT | ligne « Flux échange ● vivant (retard x ms) » |
-| N10 | Safari n'est pas testé automatiquement (WebKit absent) | P2 | OUVERT | recette réelle sur l'iPhone (33 étapes) |
+| N10 | Safari n'est pas testé automatiquement (WebKit absent) | P2 | OUVERT | recette réelle sur l'iPhone (37 étapes) |
 
 ## Mission de corrections après la phase 8
 Elle regroupe, dans cet ordre :
-1. **P1** : R6, R5, N2, N5, N8 ;
+1. **P1** : R5, N2, N5, N8 (R6 traité en phase 8) ;
 2. **P2** : R4, N6, N7, N9, N10, R14.
 
 Les P0 sont tous traités ou atténués ; leur validation finale se fait sur le serveur définitif.

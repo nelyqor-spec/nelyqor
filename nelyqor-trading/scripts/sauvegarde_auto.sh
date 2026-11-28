@@ -28,3 +28,19 @@ openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$last" -out "$TMP" -pass "
 r=$(python3 -c "import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute('PRAGMA integrity_check').fetchone()[0])" "$TMP" 2>&1)
 [ "$r" = ok ] || fail "sauvegarde $last : intégrité « $r »"
 echo "VÉRIFIÉE $last (authentification + déchiffrement + intégrité ok)"
+# phase 8 : EXTERNALISATION automatique (copie hors du serveur, relue et vérifiée). Un échec n'efface rien localement
+# mais déclenche une alerte ; non configurée : rappel au plus une fois par semaine.
+STATE=${NELYQOR_UPDATE_STATE:-/var/lib/nelyqor}
+ext=$(bash scripts/externaliser_sauvegardes.sh "$DEST" 2>&1); rc=$?
+printf '%s\n' "$ext"
+if [ "$rc" = 1 ]; then
+  bash scripts/alerte.sh "Externalisation ECHOUEE" "$(printf '%s\n' "$ext" | tail -1)" || true
+  exit 1
+elif [ "$rc" = 3 ]; then
+  mark="$STATE/rappel_externalisation"
+  if [ ! -f "$mark" ] || [ $(( $(date +%s) - $(stat -c %Y "$mark") )) -gt 604800 ]; then
+    bash scripts/alerte.sh "Sauvegardes NON externalisees" \
+      "Les sauvegardes restent sur le serveur : configurer une destination (docs/SAUVEGARDES.md)" || true
+    mkdir -p "$STATE" && touch "$mark"
+  fi
+fi

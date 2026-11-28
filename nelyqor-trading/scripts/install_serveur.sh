@@ -329,7 +329,7 @@ fi
 # ------------------------------------------------------------------ 2. paquets et Docker officiel
 titre "2. Paquets de base et Docker (dépôt officiel)"
 export DEBIAN_FRONTEND=noninteractive
-BASE_PKGS=(ca-certificates curl gnupg git openssl python3 ufw iproute2)
+BASE_PKGS=(ca-certificates curl gnupg git openssl python3 ufw iproute2 rsync)  # rsync : externalisation (phase 8)
 command -v chronyc > /dev/null || BASE_PKGS+=(systemd-timesyncd)
 [ "$F2B" = 1 ] && BASE_PKGS+=(fail2ban)
 MANQUANTS=()
@@ -488,6 +488,7 @@ if [ "$DAEMON_CHANGE" = 1 ] || [ "$DOCKER_DROPIN_CHANGE" = 1 ]; then
     run systemctl restart docker
   else attention "Docker non redémarré : rotation des journaux appliquée au prochain redémarrage"; fi
 fi
+run install -d -m 700 /var/lib/nelyqor   # phase 8 : historique des versions, état de l'externalisation
 run systemctl enable nelyqor.service nelyqor-backup.timer nelyqor-disque.timer
 run systemctl start nelyqor-backup.timer nelyqor-disque.timer
 
@@ -535,6 +536,7 @@ bilan "rotation des journaux Docker (json-file 10m x 5)" 'docker info -f "{{.Log
 bilan "Docker démarre après time-sync.target" 'systemctl show docker -p After | grep -q time-sync.target'
 bilan "pile activée au démarrage (nelyqor.service)" 'systemctl is-enabled nelyqor.service'
 bilan "sauvegardes quotidiennes (nelyqor-backup.timer)" 'systemctl is-active nelyqor-backup.timer'
+bilan "sauvegardes externalisées (secrets/backup_remote, docs/SAUVEGARDES.md)" '[ -s "$SEC/backup_remote" ]'
 bilan "surveillance du disque (nelyqor-disque.timer)" 'systemctl is-active nelyqor-disque.timer'
 bilan "secrets : 600/10001 (sel 644, backup_passphrase root)" '[ "$(stat -c %a:%u "$SEC/engine_state_key")" = 600:10001 ] && [ "$(stat -c %a "$SEC/owner_command_salt")" = 644 ] && [ "$(stat -c %a:%u "$SEC/backup_passphrase")" = 600:0 ]'
 [ "$UFW" = 1 ] && bilan "pare-feu UFW actif" 'ufw status | grep -q "Status: active"'

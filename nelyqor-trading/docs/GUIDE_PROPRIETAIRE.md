@@ -142,8 +142,11 @@ Il bloque les nouvelles entrées et garde les protections.
 **Téléphone perdu** : depuis votre ordinateur, `sudo bash scripts/revoquer_acces.sh --sessions`, puis changez le
 mot de passe (`--mot-de-passe`).
 
-**Chaque semaine** : copiez les sauvegardes hors du serveur (`docs/INSTALLATION.md`, tableau « Exploitation
-courante »).
+**Une fois pour toutes** : choisissez où envoyer les sauvegardes hors du serveur (`docs/SAUVEGARDES.md`, § 2). La
+copie se fait ensuite seule chaque nuit et elle est vérifiée. Activez aussi la **double authentification**
+(application › Réglages › Sécurité du compte) et notez les codes de récupération.
+**Mettre à jour** : `sudo scripts/mise_a_jour.sh --appliquer`. En cas de problème, le retour à la version précédente
+est automatique (`docs/SAUVEGARDES.md`, § 3 et 4).
 
 ## 9. Ce qui est déjà éprouvé, et ce qui ne l'est pas encore
 

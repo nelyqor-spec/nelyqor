@@ -240,8 +240,8 @@ sudo sshd -T | grep -E '^(passwordauthentication|permitrootlogin)'
 | Révoquer la clé Bitvavo | supprimer la clé chez Bitvavo, puis `sudo bash scripts/revoquer_acces.sh --bitvavo` |
 | Sauvegarde immédiate | `sudo systemctl start nelyqor-backup.service` |
 | Restaurer | `sudo docker compose stop engine api && sudo bash scripts/restore.sh /var/backups/nelyqor/engine-<horodatage>.db.enc && sudo docker compose up -d` |
-| Copier les sauvegardes hors du serveur (depuis VOTRE ordinateur, chaque semaine) | `ssh -t moi@<IPv4> 'sudo install -d -o moi ~/export && sudo cp /var/backups/nelyqor/*.enc* ~/export/ && sudo chown moi ~/export/*'` puis `scp 'moi@<IPv4>:export/*' ./sauvegardes-nelyqor/` (fichiers chiffrés ; la phrase des sauvegardes reste dans votre gestionnaire de mots de passe) |
-| Mise à jour | `sudo git pull && sudo docker compose up -d --build` (relire d'abord, docs/RUNBOOKS.md) |
+| Sauvegardes hors du serveur | automatique chaque nuit une fois `secrets/backup_remote` configuré (docs/SAUVEGARDES.md § 2) ; à défaut, copie manuelle : `ssh -t moi@<IPv4> 'sudo install -d -o moi ~/export && sudo cp /var/backups/nelyqor/*.enc* ~/export/ && sudo chown moi ~/export/*'` puis `scp 'moi@<IPv4>:export/*' ./sauvegardes-nelyqor/` (fichiers chiffrés ; la phrase des sauvegardes reste dans votre gestionnaire de mots de passe) |
+| Mise à jour | `sudo scripts/mise_a_jour.sh --verifier` puis `--appliquer` (sauvegarde, contrôle de santé, retour automatique) ; retour : `--revenir` (docs/SAUVEGARDES.md) |
 
 Ce qui se passe tout seul :
 - un conteneur qui plante est relancé (`restart: unless-stopped`) ; au redémarrage du serveur, Docker puis la pile

@@ -72,7 +72,7 @@ l'adresse HTTPS du robot est connue, le mot de passe et la phrase de signature s
 ## 9. Hors connexion et confidentialité
 29. Activer le **mode Avion**, rouvrir l'application. → L'écran s'affiche mais les chiffres ne se chargent pas
     (message d'erreur) : **aucun ancien chiffre n'est présenté comme actuel**. Désactiver le mode Avion.
-30. Toucher « Se déconnecter » (Réglages). → Retour à l'écran du mot de passe.
+30. Toucher « Se déconnecter » (Réglages). → Retour à l'écran de connexion (identifiant, mot de passe, code).
 
 ## 10. Le robot n'a pas besoin du téléphone (phase 8)
 31. Noter l'heure, puis **éteindre complètement l'iPhone** (bouton latéral + volume, « Éteindre ») pendant au moins
@@ -85,8 +85,21 @@ l'adresse HTTPS du robot est connue, le mot de passe et la phrase de signature s
 33. Rouvrir l'application, onglet **IA**. → « Laboratoire expérimental » à jour ; les générations v1, v2, v3 et E1
     sont toujours marquées figées ; aucune n'est « déployée ».
 
+## 11. Compte sécurisé et plusieurs appareils (phase 8)
+34. Réglages → Sécurité du compte → « Activer la double authentification ». Saisir le mot de passe, toucher « Ouvrir
+    dans l'application d'authentification » (l'app « Mots de passe » de l'iPhone propose d'ajouter le code), recopier
+    le code à 6 chiffres. → 10 **codes de récupération** s'affichent : les noter hors de l'iPhone. « Double
+    authentification : active ».
+35. Se déconnecter, puis se reconnecter avec identifiant + mot de passe **sans code**. → « identifiants invalides ».
+    Avec le code de l'iPhone → connexion. (Safari peut proposer le code automatiquement.)
+36. Sur un **ordinateur** (ou un iPad), ouvrir la même adresse, se connecter avec **un code de récupération**. →
+    Mêmes chiffres que sur l'iPhone (même robot). Réglages de l'iPhone → « Appareils connectés » : deux appareils ;
+    « Codes de récupération restants : 9 ».
+37. Sur l'iPhone, toucher « Déconnecter » à côté de l'ordinateur. → Sur l'ordinateur, le prochain clic ramène à
+    l'écran de connexion. Réutiliser le même code de récupération → refusé.
+
 ## Bilan
-- Nombre d'étapes ✅ / ❌ : ____ / 33 ; modèle d'iPhone et version d'iOS : ____________
+- Nombre d'étapes ✅ / ❌ : ____ / 37 ; modèle d'iPhone et version d'iOS : ____________
 - Le propriétaire sait : reconnaître SIMULATION/RÉEL ☐, lire réalisé/latent/frais ☐, repérer une position non
   protégée ☐, utiliser STOP ☐, expliquer la règle 45/100 ☐.
 - Toute étape ❌ est corrigée puis la recette est refaite avant d'envisager quoi que ce soit en argent réel.
