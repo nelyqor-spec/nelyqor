@@ -12,6 +12,9 @@
 --reinitialiser-2fa   : téléphone perdu ET codes de récupération perdus. Désactive la double authentification et
                         ferme toutes les sessions ; la réactiver ensuite dans Réglages › Sécurité.
                         L'accès SSH au serveur (clé) est la preuve d'identité.
+--debloquer-2fa       : le second facteur est bloqué après 10 codes faux en 24 h (mot de passe juste) : quelqu'un
+                        connaît sans doute votre mot de passe. Changez-le d'abord (revoquer_acces.sh --mot-de-passe),
+                        puis débloquez.
 --etat                : double authentification active ou non, codes restants, appareils connectés (sans secret).
 Rien de secret n'est affiché ; chaque action est inscrite au journal d'audit de l'API."""
 from __future__ import annotations
@@ -28,7 +31,7 @@ from backend.storage.channels import open_api_db  # noqa: E402
 
 
 def main(argv: list[str], settings: Settings | None = None) -> int:
-    ops = {"--etat", "--fermer-sessions", "--reinitialiser-2fa"}
+    ops = {"--etat", "--fermer-sessions", "--reinitialiser-2fa", "--debloquer-2fa"}
     if len(argv) != 1 or argv[0] not in ops:
         print(__doc__)
         return 2
@@ -43,6 +46,9 @@ def main(argv: list[str], settings: Settings | None = None) -> int:
     elif op == "--reinitialiser-2fa":
         auth.disable_2fa(keep_sid=None)
         print("Double authentification désactivée et sessions fermées. La réactiver : Réglages › Sécurité.")
+    elif op == "--debloquer-2fa":
+        auth.unblock_2fa()
+        print("Second facteur débloqué (compteur d'échecs remis à zéro).")
     if op != "--etat":
         db.exec("INSERT INTO audit(ts,actor,action,ip,ok,details) VALUES(?,?,?,?,?,?)",
                 (int(time.time() * 1000), "serveur", f"compte_admin {op}", "ssh", 1, "{}"))

@@ -211,6 +211,7 @@ WorkingDirectory=$APP
 EnvironmentFile=-$APP/.env
 Environment=NELYQOR_BACKUP_DIR=$BACKUP_DIR
 ExecStart=/bin/bash $APP/scripts/sauvegarde_auto.sh $BACKUP_DIR
+TimeoutStartSec=2h
 Nice=10
 IOSchedulingClass=idle
 EOF

@@ -31,9 +31,12 @@ echo "VÉRIFIÉE $last (authentification + déchiffrement + intégrité ok)"
 # phase 8 : EXTERNALISATION automatique (copie hors du serveur, relue et vérifiée). Un échec n'efface rien localement
 # mais déclenche une alerte ; non configurée : rappel au plus une fois par semaine.
 STATE=${NELYQOR_UPDATE_STATE:-/var/lib/nelyqor}
-ext=$(bash scripts/externaliser_sauvegardes.sh "$DEST" 2>&1); rc=$?
+# durée bornée (contre-expertise : une connexion bloquée ne doit jamais figer les sauvegardes des nuits suivantes)
+ext=$(timeout "${NELYQOR_EXTERNALISATION_TIMEOUT_S:-1800}" bash scripts/externaliser_sauvegardes.sh "$DEST" 2>&1); rc=$?
 printf '%s\n' "$ext"
-if [ "$rc" = 1 ]; then
+[ "$rc" = 124 ] && ext="$ext
+externalisation interrompue après ${NELYQOR_EXTERNALISATION_TIMEOUT_S:-1800} s (destination injoignable ?)"
+if [ "$rc" != 0 ] && [ "$rc" != 3 ]; then
   bash scripts/alerte.sh "Externalisation ECHOUEE" "$(printf '%s\n' "$ext" | tail -1)" || true
   exit 1
 elif [ "$rc" = 3 ]; then

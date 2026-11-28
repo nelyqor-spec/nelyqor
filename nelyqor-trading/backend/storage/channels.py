@@ -55,6 +55,9 @@ API_MIGRATIONS: list[str] = [
         enabled INTEGER DEFAULT 0, last_step INTEGER, recovery TEXT, updated INTEGER
     )
     """,
+    # contre-expertise phase 8 : échecs du SECOND facteur (mot de passe juste, code faux), horodatés, pour bloquer la
+    # force brute distribuée sur 24 h glissantes (débloquer : scripts/compte_admin.py --debloquer-2fa)
+    "ALTER TABLE owner_2fa ADD COLUMN echecs TEXT",
 ]
 
 MAX_COMMAND_ID = 64

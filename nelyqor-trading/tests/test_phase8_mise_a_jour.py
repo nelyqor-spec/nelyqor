@@ -17,23 +17,38 @@ COMPOSE_OK = ("services:\n  engine:\n    environment:\n"
               "      NELYQOR_REAL_TRADING_ALLOWED: ${NELYQOR_REAL_TRADING_ALLOWED:-false}\n")
 
 FAKE_DOCKER = r"""#!/usr/bin/env bash
-# faux docker : journalise, santé = absence du fichier CASSE dans le code extrait (répertoire courant)
+# faux docker : journalise ; la santé dépend du code EXTRAIT (répertoire courant) au moment du `compose up` :
+#   CASSE : jamais sain ; PERIME : conteneurs « healthy » mais aucun battement du NOUVEAU moteur ;
+#   CASSE_APRES : sain au 1er contrôle puis plus jamais (tombe après une minute).
+# `build -t TAG DIR` échoue si DIR contient CASSE_CONSTRUCTION.
 echo "$*" >> "$FAKE_LOG"
 case "$1 $2" in
-  "compose build") [ -e CASSE_CONSTRUCTION ] && exit 1; echo "$(git rev-parse --short=12 HEAD)" > "$FAKE_STATE/image_local"; exit 0 ;;
-  "compose up") [ -e CASSE ] && echo casse > "$FAKE_STATE/sante" || echo healthy > "$FAKE_STATE/sante"
-                echo "$(cat "$FAKE_STATE/image_local")" > "$FAKE_STATE/en_service"; exit 0 ;;
+  "compose up")
+    if [ -e CASSE ]; then echo casse; elif [ -e PERIME ]; then echo perime; elif [ -e CASSE_APRES ]; then echo flaky
+    else echo healthy; fi > "$FAKE_STATE/sante"
+    echo 0 > "$FAKE_STATE/compteur"
+    cat "$FAKE_STATE/image_local" > "$FAKE_STATE/en_service"; exit 0 ;;
   "compose ps") echo "cid-$3"; exit 0 ;;
-  "compose exec") [ "$(cat "$FAKE_STATE/sante")" = healthy ]; exit $? ;;
+  "compose exec")
+    s=$(cat "$FAKE_STATE/sante")
+    if [ "$4" = engine ]; then  # battement du NOUVEAU moteur
+      [ "$s" = perime ] && exit 1
+      if [ "$s" = flaky ]; then n=$(cat "$FAKE_STATE/compteur"); echo $((n + 1)) > "$FAKE_STATE/compteur"; [ "$n" = 0 ]; exit $?; fi
+    fi
+    [ "$s" = healthy ] || [ "$s" = perime ] || [ "$s" = flaky ]; exit $? ;;
   "compose stop") exit 0 ;;
   "compose down") echo "INTERDIT down" >> "$FAKE_LOG"; exit 0 ;;
+  "image ls") exit 0 ;;
 esac
 case "$1" in
-  inspect) [ "$(cat "$FAKE_STATE/sante")" = healthy ] && echo healthy || echo unhealthy; exit 0 ;;
+  build) [ -e "$4/CASSE_CONSTRUCTION" ] && exit 1; git -C "$4" rev-parse --short=12 HEAD > "$FAKE_STATE/tag_${3##*:}"; exit 0 ;;
+  inspect) case "$3" in *StartedAt*) date -u +%Y-%m-%dT%H:%M:%S.000000000Z ;;
+           *) [ "$(cat "$FAKE_STATE/sante")" = casse ] && echo unhealthy || echo healthy ;; esac; exit 0 ;;
   tag) src=$2; dst=$3
        if [ "$src" = nelyqor-trading:local ]; then cat "$FAKE_STATE/image_local" > "$FAKE_STATE/tag_${dst##*:}"
        else [ -f "$FAKE_STATE/tag_${src##*:}" ] || exit 1; cat "$FAKE_STATE/tag_${src##*:}" > "$FAKE_STATE/image_local"; fi; exit 0 ;;
   image) [ -f "$FAKE_STATE/tag_${3##*:}" ]; exit $? ;;
+  rmi) exit 0 ;;
 esac
 exit 0
 """
@@ -89,7 +104,7 @@ def env(tmp_path):
     save.parent.mkdir()
     save.write_text("x")
     e = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "NELYQOR_UPDATE_TEST": "1", "NELYQOR_UPDATE_STATE": str(state),
-         "NELYQOR_UPDATE_WAIT_S": "2", "NELYQOR_UPDATE_POLL_S": "1", "FAKE_LOG": str(tmp_path / "docker.log"),
+         "NELYQOR_UPDATE_WAIT_S": "4", "NELYQOR_UPDATE_POLL_S": "1", "NELYQOR_UPDATE_STABLE": "2", "FAKE_LOG": str(tmp_path / "docker.log"),
          "FAKE_STATE": str(fake), "NELYQOR_UPDATE_BACKUP_CMD": f"echo VÉRIFIÉE {save} (authentification + déchiffrement + intégrité ok)",
          "NELYQOR_UPDATE_ALERT_CMD": str(d / "alerte"), "NELYQOR_UPDATE_RESTORE_CMD": str(d / "restaurer")}
     return {"up": up, "srv": srv, "state": state, "fake": fake, "env": e, "tmp": tmp_path, "v1": v1, "save": save}
@@ -140,6 +155,7 @@ def test_build_failure_stops_nothing(env):
     assert r.returncode == 1 and "aucun conteneur n'a été arrêté" in r.stdout
     assert head(env) == env["v1"]
     assert "compose up" not in (env["tmp"] / "docker.log").read_text()
+    assert not (env["srv"] / "app" / "CASSE_CONSTRUCTION").exists()  # le code en service n'a jamais été touché
 
 
 def test_refusals(env):
@@ -178,3 +194,45 @@ def test_rollback_with_data_restores_pre_update_backup(env):
     assert r.returncode == 0, r.stdout + r.stderr
     assert (env["tmp"] / "restaurations.log").read_text().strip() == str(env["save"])
     assert head(env) == env["v1"] and "compose stop engine api" in (env["tmp"] / "docker.log").read_text()
+
+
+@pytest.mark.parametrize("marker", ["PERIME", "CASSE_APRES"])
+def test_health_check_rejects_stale_heartbeat_and_late_failure(env, marker):
+    # contre-expertise P1-1 : battement de l'ANCIEN moteur, ou version qui tombe après le 1er contrôle
+    commit(env["up"], f"v2 {marker}", {"version": "2", marker: "1"})
+    r = run(env, "--appliquer")
+    assert r.returncode == 1 and "retour automatique" in r.stdout, r.stdout
+    assert head(env) == env["v1"]
+    assert "echec-retour-auto-ok" in (env["state"] / "versions.log").read_text()
+
+
+def test_hardcoded_real_flag_refused(env):
+    bad = COMPOSE_OK + "  api:\n    environment:\n      NELYQOR_REAL_TRADING_ALLOWED: \"true\"\n"
+    commit(env["up"], "réel codé en dur", {"compose.yaml": bad})
+    r = run(env, "--appliquer")
+    assert r.returncode == 1 and "drapeau du réel" in r.stdout
+
+
+def test_externalization_failure_does_not_block_update(env):
+    commit(env["up"], "v2", {"version": "2"})
+    d = env["tmp"] / "bin" / "sauvegarde_externalisation_ko"
+    d.write_text(f"#!/usr/bin/env bash\necho 'VÉRIFIÉE {env['save']} (authentification + déchiffrement + intégrité ok)'\n"
+                 "echo 'ÉCHEC de l'externalisation : rsync vers nas'; exit 1\n")
+    d.chmod(0o755)
+    env["env"]["NELYQOR_UPDATE_BACKUP_CMD"] = str(d)
+    r = run(env, "--appliquer")
+    assert r.returncode == 0 and "ATTENTION" in r.stdout, r.stdout
+
+
+def test_rollback_to_named_version_restores_its_own_backup(env):
+    v2 = commit(env["up"], "v2", {"version": "2"})
+    assert run(env, "--appliquer").returncode == 0
+    save2 = env["tmp"] / "sauvegardes" / "engine-20261129T000000Z.db.enc"
+    save2.write_text("y")
+    env["env"]["NELYQOR_UPDATE_BACKUP_CMD"] = f"echo VÉRIFIÉE {save2} (ok)"
+    commit(env["up"], "v3", {"version": "3"})
+    assert run(env, "--appliquer").returncode == 0
+    r = run(env, "--revenir", env["v1"], "--avec-donnees")  # retour à v1 : sauvegarde faite en QUITTANT v1
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (env["tmp"] / "restaurations.log").read_text().strip() == str(env["save"])
+    assert head(env) == env["v1"] and v2 != env["v1"]

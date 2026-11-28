@@ -58,26 +58,29 @@ if do_phrase:
     if phrase != getpass.getpass("Confirmer la phrase de signature : "):
         sys.exit("Les phrases de signature diffèrent.")
 
-# ---- 2. ÉCRITURE (tout a été vérifié)
+# ---- 2. ÉCRITURE (tout a été vérifié). Contre-expertise phase 8 : fichier temporaire créé DIRECTEMENT en 600
+# (jamais lisible par d'autres, même un instant), puis remplacement atomique (un arrêt brutal laisse l'ancien ou le
+# nouveau, jamais un fichier vide). L'API et le moteur sont recréés par revoquer_acces.sh : le nouvel inode est vu.
+
+
+def _write_secret(path: Path, content: str) -> None:
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.unlink(missing_ok=True)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(content)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
 if do_pw:
-    tmp = dest.with_name(dest.name + ".tmp")
-    tmp.write_text(h + "\n" + (f"{USER_PREFIX}{user}\n" if user else ""))
-    os.chmod(tmp, 0o600)
-    if dest.exists():
-        # écriture EN PLACE (même inode) : le montage du secret dans le conteneur de l'API voit la nouvelle valeur
-        with dest.open("w") as f:
-            f.write(tmp.read_text())
-        tmp.unlink()
-    else:
-        tmp.replace(dest)
-    os.chmod(dest, 0o600)
+    _write_secret(dest, h + "\n" + (f"{USER_PREFIX}{user}\n" if user else ""))
     print(f"Mot de passe{' et identifiant' if user else ''} écrits dans {dest} (permissions 600).")
 if do_phrase:
     salt = new_salt()
-    # écriture EN PLACE (même inode) : le montage du sel dans Caddy (fichier lié) voit la nouvelle valeur
+    _write_secret(dest.parent / "owner_command_key", derive_key(phrase, salt).hex() + "\n")
+    # sel PUBLIC : écriture EN PLACE (même inode) pour le montage du sel dans Caddy (fichier lié)
     with (dest.parent / "owner_command_salt").open("w") as f:
         f.write(salt + "\n")
-    key_file = dest.parent / "owner_command_key"
-    key_file.write_text(derive_key(phrase, salt).hex() + "\n")
-    os.chmod(key_file, 0o600)
     print("Sel de signature et clé moteur (dérivée de la phrase) écrits (permissions 600).")

@@ -43,6 +43,26 @@ Tout est corrigé et testé en CI (Docker réel) ou hors ligne. Il reste à l'ob
 | N15 | Sauvegardes externalisées automatiquement (rclone / SSH / disque), fichiers chiffrés seulement, relues et vérifiées (sha256 + HMAC), alerte si échec, rappel hebdomadaire si non configurées | P0 | TRAITÉ hors ligne (destination « dossier » réelle) ; **destination à choisir par le propriétaire** | lignes 21-22 de la fiche |
 | N16 | Mises à jour sans réinstallation ni perte de données, retour automatique si la nouvelle version n'est pas saine, retour manuel (avec ou sans données) | P0 | TRAITÉ hors ligne (vrai dépôt git, Docker simulé, 6 scénarios) | ligne 23 de la fiche (Docker réel) |
 
+### Contre-expertise indépendante des exigences N13 à N16 (28/11, avant fusion)
+Revue en lecture seule par un relecteur distinct : 2 P1, 10 P2, **aucun P0**, aucun contournement de la double
+authentification trouvé. Tout est corrigé avec un test de non-régression :
+
+| # | Défaut trouvé | Priorité | État | Preuve |
+|---|---|---|---|---|
+| C8-1 | Contrôle de santé de la mise à jour : battement de l'ANCIEN moteur accepté, un seul succès suffit | P1 | TRAITÉ : battement postérieur au démarrage du nouveau moteur + 4 succès consécutifs | `test_health_check_rejects_stale_heartbeat_and_late_failure` |
+| C8-2 | SSH ou NAS figé : sauvegardes nocturnes bloquées sans alerte (`ssh`/`scp` sans délai, service sans limite) | P1 | TRAITÉ : délais SSH, `timeout` de 30 min, `TimeoutStartSec=2h`, alerte | `test_hung_externalization_is_bounded_and_alerts` |
+| C8-3 | Rejeu simultané d'un même code TOTP ou de récupération (8 requêtes : plusieurs acceptées) | P2 | TRAITÉ : verrou + mise à jour conditionnelle en base | `test_concurrent_replay_*` |
+| C8-4 | Force brute distribuée du second facteur (mot de passe connu) | P2 | TRAITÉ : blocage après 10 échecs en 24 h, affiché, déblocage par SSH | `test_second_factor_bruteforce_blocked_then_unblocked` |
+| C8-5 | Oracle temporel (code vérifié seulement si le mot de passe est juste) | P2 | TRAITÉ : vérification factice équivalente | revue |
+| C8-6 | Échec d'externalisation bloquant les mises à jour ; codes retour inattendus ignorés | P2 | TRAITÉ | `test_externalization_failure_does_not_block_update` |
+| C8-7 | Copie distante tronquée jamais refaite | P2 | TRAITÉ : comparaison + fichier temporaire renommé | `test_partial_remote_copy_is_repaired` |
+| C8-8 | Rétention rclone récursive (fichiers personnels à la racine du stockage) | P2 | TRAITÉ : `--max-depth 1`, motif ancré | revue |
+| C8-9 | Destination SSH injectable dans la commande distante | P2 | TRAITÉ : liste blanche de caractères | `test_destination_whitelist` |
+| C8-10 | Secret écrit non atomiquement, brièvement lisible (umask) | P2 | TRAITÉ : création en 600 + remplacement atomique | `test_set_password_atomic_and_never_world_readable` |
+| C8-11 | Mise à jour : drapeau du réel codé en dur non détecté ; frontend nouveau servi pendant la construction ; Caddy non recréé ; mauvaise sauvegarde pour `--revenir REF --avec-donnees` ; images jamais purgées ; message erroné | P2 | TRAITÉ : contrôle strict, construction dans une copie séparée, recréation complète, sauvegarde liée à REF, 5 images gardées | `test_hardcoded_real_flag_refused`, `test_rollback_to_named_version_restores_its_own_backup` |
+| C8-12 | Confirmation de la double authentification sans limite d'essais | P2 | TRAITÉ : 5 essais puis abandon | `test_confirm_attempts_limited` |
+| C8-13 | Migration de schéma non défaite par le retour automatique | P3 | ACCEPTÉ (documenté ; `--avec-donnees` rétablit l'état exact) | — |
+
 ## 2. Défauts persistants
 | # | Défaut | Priorité | État | Critère de validation |
 |---|---|---|---|---|

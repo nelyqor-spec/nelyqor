@@ -304,3 +304,115 @@ def test_compte_admin_closes_sessions_and_resets_2fa(tmp_path, capsys):
     assert sec not in capsys.readouterr().out  # le secret TOTP n'est jamais affiché
     rv = open("scripts/revoquer_acces.sh").read()
     assert "compte_admin.py --fermer-sessions" in rv and "--reinitialiser-2fa" in rv
+
+
+# ------------------------------------------------------------------ contre-expertise (corrections)
+def test_concurrent_replay_of_same_code_accepted_once(tmp_path):
+    import threading
+    a = mgr(tmp_path)
+    sec, codes = enable_2fa(a)
+    nxt = totp.code_at(sec, int(time.time() // 30) + 1)
+    for code in (nxt, codes[0]):
+        results: list[bool] = []
+        barrier = threading.Barrier(8)
+
+        def go(c=code):
+            barrier.wait()
+            results.append(a._check_second_factor(c, time.time()))
+        ts = [threading.Thread(target=go) for _ in range(8)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join()
+        assert results.count(True) == 1, (code, results)
+
+
+def test_concurrent_replay_across_two_api_processes(tmp_path):
+    # deux gestionnaires (deux processus) sur la même base : la mise à jour conditionnelle refuse le second
+    a = mgr(tmp_path)
+    sec, codes = enable_2fa(a)
+    b = AuthManager(a.password_hash, store=open_api_db(tmp_path / "api.db"))
+    nxt = totp.code_at(sec, int(time.time() // 30) + 1)
+    st_b = b._2fa()  # b a lu l'état AVANT que a ne consomme
+    assert a._check_second_factor(nxt, time.time())
+    assert not b._consume(st_b, nxt, time.time())
+    st_b = b._2fa()
+    assert a._check_second_factor(codes[2], time.time())
+    assert not b._consume({**st_b, "recovery": a._2fa()["recovery"]}, codes[2], time.time())
+
+
+def test_second_factor_bruteforce_blocked_then_unblocked(tmp_path):
+    from backend.api.auth import MAX_2FA_FAILS_24H
+    a = mgr(tmp_path, max_attempts_ip=10_000)
+    sec, codes = enable_2fa(a)
+    for i in range(MAX_2FA_FAILS_24H):
+        assert a.login(PW, f"10.0.{i}.1", code="000000") is None  # IP différentes : le verrou par IP ne suffit pas
+    st = a.twofa_status()
+    assert st["second_facteur_bloque"] and st["echecs_second_facteur_24h"] == MAX_2FA_FAILS_24H
+    assert a.login(PW, "10.9.9.9", code=codes[0]) is None  # même un bon code est refusé pendant le blocage
+    assert a.twofa_status()["codes_recuperation_restants"] == 10  # et il n'est PAS consommé
+    a.unblock_2fa()
+    assert a.login(PW, "10.9.9.8", code=codes[0]) is not None
+    # un mot de passe FAUX ne compte pas comme échec du second facteur (pas de blocage par un inconnu)
+    for i in range(20):
+        a.login("mauvais-mot-de-passe-x", f"10.1.{i}.1", code="000000")
+    assert a.twofa_status()["echecs_second_facteur_24h"] == 0
+
+
+def test_confirm_attempts_limited(tmp_path):
+    from backend.api.auth import MAX_CONFIRM_FAILS
+    a = mgr(tmp_path)
+    sec = a.begin_2fa()["secret"]
+    for _ in range(MAX_CONFIRM_FAILS):
+        assert a.confirm_2fa("000000") is None
+    assert a.confirm_2fa(totp.code_at(sec, int(time.time() // 30))) is None  # secret en attente abandonné
+    assert not a.twofa_enabled()
+
+
+def test_api_db_upgrade_from_previous_schema(tmp_path):
+    from backend.storage.channels import API_MIGRATIONS
+    from backend.storage.db import Database
+    old = Database(tmp_path / "api.db", migrations=API_MIGRATIONS[:2])  # base créée par la version précédente
+    old.exec("INSERT INTO owner_2fa(id,enabled,recovery) VALUES(1,0,'[]')")
+    old.close()
+    a = AuthManager(hash_password(PW), store=open_api_db(tmp_path / "api.db"))
+    assert a.twofa_status()["echecs_second_facteur_24h"] == 0
+    enable_2fa(a)
+    assert a.twofa_enabled()
+
+
+def test_compte_admin_unblock(tmp_path):
+    import runpy
+    mod = runpy.run_path("scripts/compte_admin.py")
+    (tmp_path / "owner_password_hash").write_text(hash_password(PW) + "\n")
+    s = Settings(db_path=tmp_path / "engine.db", role="api", secrets_dir=tmp_path, cookie_secure=True)
+    a = AuthManager((tmp_path / "owner_password_hash").read_text().strip(), store=open_api_db(s.api_file),
+                    max_attempts_ip=10_000)
+    enable_2fa(a)
+    for i in range(10):
+        a.login(PW, f"1.2.3.{i}", code="000000")
+    assert a.twofa_status()["second_facteur_bloque"]
+    assert mod["main"](["--debloquer-2fa"], s) == 0
+    assert not a.twofa_status()["second_facteur_bloque"]
+
+
+def test_set_password_atomic_and_never_world_readable(tmp_path, monkeypatch):
+    import os as _os
+    seen: list[int] = []
+    real_replace = _os.replace
+
+    def spy(src, dst):
+        seen.append(_os.stat(src).st_mode & 0o777)
+        return real_replace(src, dst)
+    monkeypatch.setattr(_os, "replace", spy)
+    monkeypatch.setattr(_os, "umask", _os.umask)
+    old = _os.umask(0o022)
+    try:
+        _run_set_password(monkeypatch, tmp_path / "owner_password_hash",
+                          [PW, PW, "phrase-de-signature-longue", "phrase-de-signature-longue"], typed_user="proprio")
+    finally:
+        _os.umask(old)
+    assert seen == [0o600, 0o600]  # empreinte et clé du moteur : 600 dès la création
+    for n in ("owner_password_hash", "owner_command_key"):
+        assert oct((tmp_path / n).stat().st_mode)[-3:] == "600"
+    assert not list(tmp_path.glob(".*.tmp"))

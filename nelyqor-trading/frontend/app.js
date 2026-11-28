@@ -299,6 +299,8 @@ async function securityCard() {
   return `<div class="card">
     <div class="row"><span>Identifiant</span><b>${c.identifiant_configure ? "configuré" : "non configuré (scripts/set_password.py)"}</b></div>
     <div class="row"><span>Double authentification</span>${c.active ? `<b class="good">active</b>` : `<b class="bad">inactive</b>`}</div>
+    ${c.second_facteur_bloque ? `<p class="bad">Second facteur BLOQUÉ : ${esc(c.echecs_second_facteur_24h)} codes faux en 24 h avec le bon mot de passe. Quelqu'un connaît probablement votre mot de passe : changez-le sur le serveur (scripts/revoquer_acces.sh --mot-de-passe), puis débloquez (scripts/compte_admin.py --debloquer-2fa).</p>`
+      : c.echecs_second_facteur_24h ? `<p class="warn">${esc(c.echecs_second_facteur_24h)} code(s) faux en 24 h avec le bon mot de passe.</p>` : ""}
     ${c.active ? `<div class="row"><span>Codes de récupération restants</span><b class="${c.codes_recuperation_restants < 3 ? "bad" : ""}">${esc(c.codes_recuperation_restants)}</b></div>
       <button class="btn" id="btn-2fa-codes">Nouveaux codes de récupération…</button>
       <button class="btn warn" id="btn-2fa-off">Désactiver la double authentification…</button>`

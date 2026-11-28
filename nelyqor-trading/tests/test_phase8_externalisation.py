@@ -61,12 +61,15 @@ def test_folder_destination_copies_only_encrypted_and_verifies(setup):
     assert _sh("externaliser_sauvegardes.sh", str(setup["bk"]), env=setup["env"]).returncode == 0
 
 
-def test_tampered_remote_copy_is_detected(setup):
+def test_corruption_during_transfer_is_detected(setup):
     ext = setup["tmp"] / "externe"
     setup["remote"].write_text(f"dossier:{ext}\n")
-    assert _sh("externaliser_sauvegardes.sh", str(setup["bk"]), env=setup["env"]).returncode == 0
-    eng = next(ext.glob("engine-*.db.enc"))
-    eng.write_bytes(eng.read_bytes()[:-1] + b"\x00")  # copie distante abîmée (disque, transfert)
+    real_cp = shutil.which("cp")
+    # cp défaillant (disque distant, réseau) : la copie du moteur arrive abîmée ; la RELECTURE doit le voir
+    (setup["tmp"] / "bin" / "cp").write_text(
+        f'#!/bin/sh\n{real_cp} "$@" || exit 1\nfor a; do last=$a; done\n'
+        'case "$last" in *engine-*.db.enc.part) printf x >> "$last" ;; esac\n')
+    (setup["tmp"] / "bin" / "cp").chmod(0o755)
     r = _sh("externaliser_sauvegardes.sh", str(setup["bk"]), env=setup["env"])
     assert r.returncode == 1 and "différente de l'original" in r.stderr
 
@@ -99,3 +102,43 @@ def test_failed_externalization_alerts(setup):
         pytest.skip("rclone installé : cas non reproductible ici")
     r = _sh("sauvegarde_auto.sh", str(setup["bk"]), env=env)
     assert r.returncode == 1 and "rclone absent" in r.stdout + r.stderr
+
+
+def test_partial_remote_copy_is_repaired(setup):
+    ext = setup["tmp"] / "externe"
+    setup["remote"].write_text(f"dossier:{ext}\n")
+    assert _sh("externaliser_sauvegardes.sh", str(setup["bk"]), env=setup["env"]).returncode == 0
+    old = next(ext.glob("etat-moteur-*.tar.enc"))
+    old.write_bytes(old.read_bytes()[:10])  # copie interrompue (disque plein, coupure)
+    assert _sh("externaliser_sauvegardes.sh", str(setup["bk"]), env=setup["env"]).returncode == 0
+    assert old.read_bytes() == (setup["bk"] / old.name).read_bytes()
+    assert not list(ext.glob(".*.part"))
+
+
+def test_destination_whitelist(setup):
+    for bad in ("ssh:-oProxyCommand=x:/p", "ssh:moi@nas:/p'; rm -rf ~ #", "ssh:moi@nas:/a b", "dossier:/x/-y",
+                "rclone:d:(x)+"):
+        setup["remote"].write_text(bad + "\n")
+        r = _sh("externaliser_sauvegardes.sh", str(setup["bk"]), env=setup["env"])
+        assert r.returncode == 1 and "refusée" in r.stderr, bad
+
+
+def test_hung_externalization_is_bounded_and_alerts(setup):
+    log = setup["tmp"] / "alertes.log"
+    bin_ = setup["tmp"] / "bin"
+    (bin_ / "curl").write_text(f"#!/bin/sh\necho \"$*\" >> {log}\nexit 0\n")
+    (bin_ / "rsync").write_text("#!/bin/sh\nsleep 30\n")  # NAS figé
+    (bin_ / "rsync").chmod(0o755)
+    ntfy = setup["tmp"] / "ntfy"
+    ntfy.write_text("https://ntfy.invalid/sujet\n")
+    setup["remote"].write_text("ssh:moi@nas.example:/volume1/nelyqor\n")
+    env = {**setup["env"], "NELYQOR_ALERT_NTFY_FILE": str(ntfy), "NELYQOR_EXTERNALISATION_TIMEOUT_S": "2"}
+    t0 = __import__("time").time()
+    r = _sh("sauvegarde_auto.sh", str(setup["bk"]), env=env)
+    assert r.returncode == 1 and __import__("time").time() - t0 < 25
+    assert "VÉRIFIÉE" in r.stdout and "interrompue" in (r.stdout + r.stderr)
+    assert "Externalisation" in log.read_text()
+
+
+def test_install_bounds_backup_service_duration():
+    assert "TimeoutStartSec=2h" in (ROOT / "scripts/install_serveur.sh").read_text()

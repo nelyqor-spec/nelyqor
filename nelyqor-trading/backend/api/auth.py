@@ -18,6 +18,7 @@ import hashlib
 import hmac
 import json
 import secrets
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any
@@ -92,6 +93,9 @@ class Session:
 
 
 PENDING_2FA_S = 900  # une activation commencée doit être confirmée dans les 15 min
+MAX_2FA_FAILS_24H = 10  # échecs du second facteur (mot de passe juste) avant blocage, sur 24 h glissantes
+MAX_CONFIRM_FAILS = 5  # codes faux à l'activation avant abandon du secret en attente
+_DUMMY_SECRET = totp.new_secret()
 
 
 @dataclass
@@ -109,6 +113,8 @@ class AuthManager:
     sessions: dict[str, Session] = field(default_factory=dict)
     attempts: dict[str, list[float]] = field(default_factory=dict)
     _mem_2fa: dict[str, Any] = field(default_factory=dict)
+    _lock: threading.Lock = field(default_factory=threading.Lock)  # vérification + consommation atomiques
+    _confirm_fails: int = 0
 
     # ------------------------------------------------------------ tentatives
     def _recent(self, key: str, now: float) -> list[float]:
@@ -143,7 +149,7 @@ class AuthManager:
             return
         cur = self._2fa()
         cur.update(kw)
-        cols = ["secret", "pending_secret", "pending_ts", "enabled", "last_step", "recovery", "updated"]
+        cols = ["secret", "pending_secret", "pending_ts", "enabled", "last_step", "recovery", "updated", "echecs"]
         self.store.exec(f"INSERT OR REPLACE INTO owner_2fa(id,{','.join(cols)}) VALUES(1,{','.join('?' * len(cols))})",
                         tuple(cur.get(c) for c in cols))
 
@@ -153,16 +159,38 @@ class AuthManager:
     def twofa_status(self) -> dict[str, Any]:
         st = self._2fa()
         rec = json.loads(st.get("recovery") or "[]")
+        fails = self._recent_2fa_fails(time.time())
         return {"active": bool(st.get("enabled")), "codes_recuperation_restants": len(rec),
-                "identifiant_configure": bool(self.username)}
+                "identifiant_configure": bool(self.username), "echecs_second_facteur_24h": len(fails),
+                "second_facteur_bloque": len(fails) >= MAX_2FA_FAILS_24H}
+
+    def _recent_2fa_fails(self, now: float) -> list[float]:
+        return [t for t in json.loads(self._2fa().get("echecs") or "[]") if now - t < 86_400]
+
+    def unblock_2fa(self) -> None:
+        self._save_2fa(echecs="[]")
+
+    def _dummy_second_factor(self, code: str | None) -> None:
+        """Mot de passe faux : même travail qu'une vraie vérification (pas d'oracle temporel), sans rien consommer."""
+        self._2fa()
+        totp.verify(_DUMMY_SECRET, "".join(ch for ch in (code or "") if ch.isdigit())[:6].ljust(6, "0"))
 
     def _check_second_factor(self, code: str | None, now: float) -> bool:
         """Vrai si la double authentification est inactive, ou si `code` est un TOTP valide (anti-rejeu) ou un code
-        de récupération non encore utilisé (il est alors consommé)."""
-        st = self._2fa()
-        if not st.get("enabled"):
-            return True
-        code = (code or "").strip()
+        de récupération non encore utilisé (il est alors consommé). Vérification et consommation sont ATOMIQUES
+        (verrou + mise à jour conditionnelle en base) : deux requêtes simultanées ne peuvent pas utiliser le même
+        code. Après MAX_2FA_FAILS_24H échecs en 24 h, tout code est refusé (force brute distribuée)."""
+        with self._lock:
+            st = self._2fa()
+            if not st.get("enabled"):
+                return True
+            fails = self._recent_2fa_fails(now)
+            ok = len(fails) < MAX_2FA_FAILS_24H and self._consume(st, (code or "").strip(), now)
+            if not ok:
+                self._save_2fa(echecs=json.dumps((fails + [now])[-50:]))
+            return ok
+
+    def _consume(self, st: dict[str, Any], code: str, now: float) -> bool:
         if not code:
             return False
         digits = "".join(ch for ch in code if ch.isdigit())
@@ -170,19 +198,35 @@ class AuthManager:
             step = totp.verify(st["secret"], digits, now=now, last_step=st.get("last_step"))
             if step is None:
                 return False
-            self._save_2fa(last_step=step)
+            if self.store is None:
+                self._mem_2fa["last_step"] = step
+                return True
+            with self.store.tx() as c:  # conditionnelle : un autre processus a pu consommer ce pas entre-temps
+                cur = c.execute("UPDATE owner_2fa SET last_step=?, updated=? WHERE id=1 AND enabled=1"
+                                " AND (last_step IS NULL OR last_step<?)", (step, int(now), step))
+                return cur.rowcount == 1
+        if self.store is None:
+            rec = json.loads(st.get("recovery") or "[]")
+            hit = totp.match_recovery(code, rec)
+            if hit is None:
+                return False
+            rec.remove(hit)
+            self._mem_2fa["recovery"] = json.dumps(rec)
             return True
-        rec = json.loads(st.get("recovery") or "[]")
-        hit = totp.match_recovery(code, rec)
-        if hit is None:
-            return False
-        rec.remove(hit)
-        self._save_2fa(recovery=json.dumps(rec))
-        return True
+        with self.store.tx() as c:  # relecture DANS la transaction (BEGIN IMMEDIATE) puis consommation
+            row = c.execute("SELECT recovery FROM owner_2fa WHERE id=1").fetchone()
+            rec = json.loads((row[0] if row else None) or "[]")
+            hit = totp.match_recovery(code, rec)
+            if hit is None:
+                return False
+            rec.remove(hit)
+            c.execute("UPDATE owner_2fa SET recovery=?, updated=? WHERE id=1", (json.dumps(rec), int(now)))
+            return True
 
     def begin_2fa(self) -> dict[str, str]:
         """Étape 1 de l'activation : nouveau secret EN ATTENTE (l'ancien, s'il existe, reste en vigueur)."""
         sec = totp.new_secret()
+        self._confirm_fails = 0
         self._save_2fa(pending_secret=sec, pending_ts=int(time.time()))
         return {"secret": sec, "uri": totp.provisioning_uri(sec, self.username or "proprietaire")}
 
@@ -195,6 +239,9 @@ class AuthManager:
             return None
         step = totp.verify(sec, code)
         if step is None:
+            self._confirm_fails += 1
+            if self._confirm_fails >= MAX_CONFIRM_FAILS:  # trop d'essais : secret en attente abandonné
+                self._save_2fa(pending_secret=None, pending_ts=None)
             return None
         codes = totp.new_recovery_codes()
         self._save_2fa(secret=sec, pending_secret=None, pending_ts=None, enabled=1, last_step=step,
@@ -219,6 +266,8 @@ class AuthManager:
             return None
         ok = bool(self.password_hash) and verify_password(pw, self.password_hash or "")
         ok = self._user_ok(username) and ok
+        if not ok:
+            self._dummy_second_factor(code)
         if not ok or not self._check_second_factor(code, now):
             self._fail(ip, now)
             return None
@@ -237,6 +286,8 @@ class AuthManager:
         if self.locked(ip, now):
             return False
         ok = bool(self.password_hash) and verify_password(pw, self.password_hash or "")
+        if not ok:
+            self._dummy_second_factor(code)
         ok = ok and self._check_second_factor(code, now)
         if not ok:
             self._fail(ip, now)

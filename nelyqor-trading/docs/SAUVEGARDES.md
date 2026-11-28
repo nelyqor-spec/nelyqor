@@ -27,6 +27,9 @@ Les 30 dernières nuits sont gardées sur le serveur (`/var/backups/nelyqor`). E
 
 ## 2. Externaliser automatiquement (hors du serveur)
 
+Si l'envoi échoue, la sauvegarde locale reste valable et une alerte est envoyée ; une destination injoignable ne
+bloque jamais les nuits suivantes (30 min au plus). Une copie distante incomplète est refaite la nuit suivante.
+
 Une sauvegarde qui reste sur le serveur disparaît avec lui (panne de l'hébergeur, compte fermé). Le serveur peut
 envoyer **chaque nuit** une copie des fichiers chiffrés ailleurs. Il la **relit** ensuite pour vérifier qu'elle est
 identique et authentique. Tant qu'aucune destination n'est configurée, une alerte « Sauvegardes NON externalisées »
@@ -85,9 +88,13 @@ sudo scripts/mise_a_jour.sh --appliquer   # met à jour vers la dernière versio
 `--appliquer` suit ces étapes, dans cet ordre :
 1. **Sauvegarde vérifiée** d'abord. Si elle échoue, la mise à jour n'est pas faite.
 2. Le programme **en service est conservé** (image `nelyqor-trading:version-<commit>`).
-3. **Construction** de la nouvelle version. Si elle échoue, rien n'est arrêté.
+3. **Construction** de la nouvelle version dans une copie séparée du code. Si elle échoue, rien n'est modifié ni
+   arrêté.
 4. **Redémarrage**. Les données (volumes Docker), les secrets et le fichier `.env` ne sont jamais touchés.
-5. **Contrôle de santé** pendant 5 minutes au plus : moteur et API sains, moteur vivant.
+5. **Contrôle de santé** pendant 7 minutes au plus. Il faut :
+   - moteur et API sains ;
+   - un battement de cœur écrit par le **nouveau** moteur ;
+   - 4 succès **consécutifs**, à 15 s d'écart. Une version qui tombe après une minute est refusée.
 6. **En cas d'échec : retour automatique** à la version précédente, puis alerte « Mise a jour ANNULEE ».
 
 Refus systématiques :
@@ -105,7 +112,7 @@ sudo scripts/mise_a_jour.sh --revenir --avec-donnees   # idem + données d'AVANT
 ```
 
 Par défaut, le retour **garde les données actuelles** : la simulation continue sans perdre son historique.
-`--avec-donnees` restaure en plus la sauvegarde faite juste avant la mise à jour. N'utilisez cette option que si la
+`--avec-donnees` restaure en plus la sauvegarde faite en **quittant** la version demandée. N'utilisez cette option que si la
 nouvelle version a abîmé des données : tout ce qui s'est passé depuis la mise à jour est alors perdu.
 
 ## 5. Double authentification et appareils
@@ -119,5 +126,9 @@ nouvelle version a abîmé des données : tout ce qui s'est passé depuis la mis
 - **Téléphone perdu** : connectez-vous avec un code de récupération, puis générez-en de nouveaux.
 - **Téléphone ET codes perdus** : `sudo scripts/revoquer_acces.sh --2fa` sur le serveur, puis réactivez la double
   authentification. C'est l'accès SSH par clé qui prouve votre identité.
+- **« Second facteur BLOQUÉ »** (Réglages › Sécurité) : 10 codes faux en 24 h **avec le bon mot de passe**. Quelqu'un
+  connaît sans doute votre mot de passe. Changez-le (`sudo scripts/revoquer_acces.sh --mot-de-passe`), puis
+  débloquez : `sudo docker compose exec -T api python scripts/compte_admin.py --debloquer-2fa`. Sans action, le
+  blocage se lève seul quand les échecs ont plus de 24 h.
 - **Changer de mot de passe ou d'identifiant** : `sudo scripts/revoquer_acces.sh --mot-de-passe`. Toutes les
   sessions sont fermées.

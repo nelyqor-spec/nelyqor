@@ -27,7 +27,9 @@ fail() { echo "ÉCHEC de l'externalisation : $1" >&2; exit 1; }
 DEST=$(head -1 "$CONF" | tr -d '\r' | sed 's/[[:space:]]*$//')
 KIND=${DEST%%:*}; TARGET=${DEST#*:}
 [ -n "$TARGET" ] && [ "$TARGET" != "$DEST" ] || fail "destination illisible dans $CONF (attendu dossier:… | ssh:… | rclone:…)"
-case "$TARGET" in *[\;\&\|\`\$\<\>]*) fail "caractères interdits dans la destination" ;; esac
+# liste BLANCHE (contre-expertise phase 8) : la destination finit dans une commande distante (ssh find)
+case "$TARGET" in *[!A-Za-z0-9._@/:-]*|-*|*/-*|*:-*) fail "destination refusée : seuls lettres, chiffres et . _ @ / : - (sans « - » initial)" ;; esac
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4)
 [ -d "$SRC" ] || fail "dossier local absent : $SRC"
 [ -f "$PASS" ] || fail "phrase des sauvegardes absente : $PASS"
 
@@ -42,21 +44,27 @@ case "$KIND" in
   dossier)
     mkdir -p "$TARGET" || fail "destination inaccessible : $TARGET (disque monté ?)"
     for f in "$SRC"/*.enc "$SRC"/*.enc.sha256 "$SRC"/*.enc.hmac; do
-      [ -e "$f" ] || continue; [ -e "$TARGET/$(basename "$f")" ] || cp -p "$f" "$TARGET/" || fail "copie de $f"
+      [ -e "$f" ] || continue
+      b=$(basename "$f")
+      cmp -s "$f" "$TARGET/$b" 2>/dev/null && continue   # déjà là et IDENTIQUE (une copie tronquée est refaite)
+      cp -p "$f" "$TARGET/.$b.part" && mv -f "$TARGET/.$b.part" "$TARGET/$b" || fail "copie de $f"
     done
     find "$TARGET" -maxdepth 1 -type f -name '*-*.enc*' -mtime +"$DAYS" -delete ;;
   ssh)
     command -v rsync > /dev/null || fail "rsync absent (apt-get install rsync)"
     host=${TARGET%%:*}; rpath=${TARGET#*:}
-    rsync -a --ignore-existing --include='*.enc' --include='*.enc.sha256' --include='*.enc.hmac' --exclude='*' \
-      -e "ssh -o BatchMode=yes -o ConnectTimeout=20" "$SRC"/ "$host:$rpath/" || fail "rsync vers $host"
-    ssh -o BatchMode=yes "$host" "find '$rpath' -maxdepth 1 -type f -name '*-*.enc*' -mtime +$DAYS -delete" \
+    # sans --ignore-existing : taille ou date différente (copie interrompue) => recopie ; fichier temporaire + renommage
+    rsync -a --timeout=300 --include='*.enc' --include='*.enc.sha256' --include='*.enc.hmac' --exclude='*' \
+      -e "ssh ${SSH_OPTS[*]}" "$SRC"/ "$host:$rpath/" || fail "rsync vers $host"
+    ssh "${SSH_OPTS[@]}" "$host" "find '$rpath' -maxdepth 1 -type f -name '*-*.enc*' -mtime +$DAYS -delete" \
       || echo "ATTENTION : rétention distante non appliquée" ;;
   rclone)
     command -v rclone > /dev/null || fail "rclone absent (https://rclone.org/install/ puis rclone config)"
-    rclone copy --ignore-existing --include '*.enc' --include '*.enc.sha256' --include '*.enc.hmac' \
-      "$SRC" "$TARGET" || fail "rclone copy vers $TARGET"
-    rclone delete --min-age "${DAYS}d" --include '*-*.enc*' "$TARGET" || echo "ATTENTION : rétention distante non appliquée" ;;
+    # sans --ignore-existing : rclone recopie tout fichier différent (taille, date, empreinte) ; dossier cible seul
+    rclone copy --max-depth 1 --contimeout 30s --timeout 5m --include '/*.enc' --include '/*.enc.sha256' \
+      --include '/*.enc.hmac' "$SRC" "$TARGET" || fail "rclone copy vers $TARGET"
+    rclone delete --max-depth 1 --min-age "${DAYS}d" --include '/*-*.enc*' "$TARGET" \
+      || echo "ATTENTION : rétention distante non appliquée" ;;
   *) fail "type de destination inconnu : $KIND (dossier | ssh | rclone)" ;;
 esac
 
@@ -65,7 +73,7 @@ CHK=$(mktemp -d); trap 'rm -rf "$CHK"' EXIT
 for f in "${SET[@]}"; do
   case "$KIND" in
     dossier) cp "$TARGET/$f" "$CHK/$f" ;;
-    ssh) scp -q -o BatchMode=yes "${TARGET%%:*}:${TARGET#*:}/$f" "$CHK/$f" ;;
+    ssh) scp -q "${SSH_OPTS[@]}" "${TARGET%%:*}:${TARGET#*:}/$f" "$CHK/$f" ;;
     rclone) rclone copyto "$TARGET/$f" "$CHK/$f" ;;
   esac || fail "relecture de $f impossible depuis la destination"
 done
