@@ -52,6 +52,7 @@ from .market_data.universe import (
 from .market_data.ws_feed import BLOCKING as WS_BLOCKING
 from .market_data.ws_feed import PublicBookFeed
 from .notify.notifier import Notifier
+from .notify.transactions import collect as collect_trade_notices
 from .portfolio.decision import DecisionEngine, HeldPosition
 from .research.registry import Registry
 from .storage.channels import MAX_NEW_PER_CYCLE, CommandInbox, DisplayPublisher, channel_writable
@@ -1311,6 +1312,19 @@ class Engine:
             results.append({"market": mk, "status": status, "reasons": reasons})
         return {"ok": True, "mode": mode, "resultats": results}
 
+    # ------------------------------------------------------------ notifications de transactions
+    def notify_transactions(self) -> None:
+        """Achat / vente EXÉCUTÉS (table fills) -> notification (backend/notify/transactions.py). Lecture seule des
+        exécutions et de la comptabilité ; seuls deux curseurs de notification sont écrits (table kv). Toute erreur
+        est journalisée et avalée : le moteur, les ordres et les protections n'en dépendent jamais."""
+        if self.writes_suspended:  # disque plein : reprise au cycle suivant, rien n'est perdu (curseur inchangé)
+            return
+        try:
+            for n in collect_trade_notices(self.db, self.s.initial_capital_eur, self.clock.now_ms()):
+                self.notifier.notify_trade(n)
+        except Exception as e:  # noqa: BLE001
+            log.warning("notifications de transactions indisponibles", extra={"data": {"err": type(e).__name__}})
+
     # ------------------------------------------------------------ snapshot / santé
     def snapshot(self, force: bool = False) -> None:
         now = self.clock.now_ms()
@@ -1497,6 +1511,7 @@ class Engine:
             await self._step()
         finally:
             self._audit_protections()  # invariant de protection, même si le cycle échoue (P1, P4)
+            self.notify_transactions()  # transactions EXÉCUTÉES seulement ; jamais d'exception
             self.last_cycle_ms = self.clock.now_ms()  # cycle terminé (même en erreur) : la boucle n'est pas figée
 
     async def _step(self) -> None:
