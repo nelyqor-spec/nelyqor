@@ -30,19 +30,31 @@ from ..core.num import D
 from ..guardian.guardian import REAL_CONFIRMATION_PHRASE
 from ..storage.channels import ReadOnlyView, open_api_db, open_command_writer
 from ..storage.db import Database
-from .auth import AuthManager
+from .auth import AuthManager, device_label, parse_owner_secret
 
 COOKIE = "nq_session"
 FRONTEND = Path(os.environ.get("NELYQOR_FRONTEND", ROOT / "frontend"))
 
 
 class LoginBody(BaseModel):
+    username: str = Field(default="", max_length=64)
     password: str = Field(min_length=1, max_length=256)
+    code: str = Field(default="", max_length=32)  # code TOTP ou code de récupération (double authentification)
 
 
 class ReauthBody(BaseModel):
     password: str = Field(min_length=1, max_length=256)
     confirmation: str = Field(default="", max_length=200)
+    code: str = Field(default="", max_length=32)
+
+
+class TwoFABody(BaseModel):
+    password: str = Field(default="", max_length=256)
+    code: str = Field(default="", max_length=32)
+
+
+class DeviceBody(BaseModel):
+    id: str = Field(max_length=32)
 
 
 class SignedFields(BaseModel):
@@ -81,7 +93,11 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
     adb = api_db or open_api_db(s.api_file)
     cmds.exec("DELETE FROM control_commands WHERE ts < ?", (int(time.time() * 1000) - COMMAND_RETENTION_MS,))
     if auth is None:
-        auth = AuthManager(s.read_secret("owner_password_hash"))  # erreur explicite si illisible (phase 6)
+        pw_hash, user = parse_owner_secret(s.read_secret("owner_password_hash"))  # erreur explicite si illisible
+        auth = AuthManager(pw_hash, username=user)
+    if auth.store is None:
+        auth.store = adb  # phase 8 : sessions par appareil et double authentification persistantes (api.db)
+    auth.purge()
     app = FastAPI(title="Nelyqor Trading", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.db, app.state.commands, app.state.api_db = database, cmds, adb
     app.state.auth, app.state.settings = auth, s
@@ -135,13 +151,14 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         if auth.locked(ip):
             audit("?", "login", ip, False, {"reason": "verrouillé"})
             raise HTTPException(429, "trop de tentatives, réessayer plus tard")
-        sess = auth.login(body.password, ip)
+        sess = auth.login(body.password, ip, username=body.username, code=body.code,
+                          device=device_label(request.headers.get("user-agent", "")))
         if sess is None:
-            audit("?", "login", ip, False, {})
+            audit("?", "login", ip, False, {"deux_facteurs": auth.twofa_enabled()})
             raise HTTPException(401, "identifiants invalides")
         response.set_cookie(COOKIE, sess.sid, httponly=True, secure=s.cookie_secure, samesite="strict", path="/",
                             max_age=auth.ttl_s)
-        audit("owner", "login", ip, True, {})
+        audit("owner", "login", ip, True, {"appareil": sess.device, "deux_facteurs": auth.twofa_enabled()})
         return {"csrf": sess.csrf}
 
     @app.post("/api/logout")
@@ -149,6 +166,60 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         auth.logout(sess.sid)
         response.delete_cookie(COOKIE, path="/")
         return {"ok": True}
+
+    # ---------------------------------------------------------------- compte : double authentification, appareils
+    def reauth_or_401(body: TwoFABody, request: Request, action: str) -> None:
+        if not auth.verify_reauth(body.password, ip_of(request), body.code):
+            audit("owner", action, ip_of(request), False, {})
+            raise HTTPException(401, "ré-authentification échouée")
+
+    @app.get("/api/compte")
+    def compte(sess: Any = Depends(require_session)) -> dict[str, Any]:
+        return {**auth.twofa_status(), "appareils": auth.devices(sess.sid),
+                "duree_session_h": auth.ttl_s / 3600, "inactivite_max_h": auth.idle_s / 3600}
+
+    @app.post("/api/compte/2fa/debut")
+    def twofa_begin(body: TwoFABody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
+        reauth_or_401(body, request, "2fa debut")  # mot de passe (+ code actuel si déjà active)
+        audit("owner", "2fa debut", ip_of(request), True, {})
+        return auth.begin_2fa()
+
+    @app.post("/api/compte/2fa/confirmer")
+    def twofa_confirm(body: TwoFABody, request: Request, sess: Any = Depends(require_session)) -> dict[str, Any]:
+        codes = auth.confirm_2fa(body.code, keep_sid=sess.sid)
+        audit("owner", "2fa activee", ip_of(request), codes is not None, {})
+        if codes is None:
+            raise HTTPException(400, "code incorrect ou activation expirée (15 min) : recommencer")
+        return {"ok": True, "codes_recuperation": codes,
+                "note": "Notez ces codes hors ligne : ils ne seront plus jamais affichés. Chacun ne sert qu'une fois."}
+
+    @app.post("/api/compte/2fa/codes")
+    def twofa_codes(body: TwoFABody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
+        if not auth.twofa_enabled():
+            raise HTTPException(400, "double authentification inactive")
+        reauth_or_401(body, request, "2fa nouveaux codes")
+        audit("owner", "2fa nouveaux codes", ip_of(request), True, {})
+        return {"ok": True, "codes_recuperation": auth.new_recovery_codes(),
+                "note": "Les anciens codes ne fonctionnent plus."}
+
+    @app.post("/api/compte/2fa/desactiver")
+    def twofa_disable(body: TwoFABody, request: Request, sess: Any = Depends(require_session)) -> dict[str, Any]:
+        reauth_or_401(body, request, "2fa desactivee")
+        auth.disable_2fa(keep_sid=sess.sid)
+        audit("owner", "2fa desactivee", ip_of(request), True, {})
+        return {"ok": True}
+
+    @app.post("/api/compte/appareils/revoquer")
+    def device_revoke(body: DeviceBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
+        ok = auth.revoke(body.id)
+        audit("owner", "appareil revoque", ip_of(request), ok, {"id": body.id[:16]})
+        return {"ok": ok}
+
+    @app.post("/api/compte/appareils/revoquer_autres")
+    def device_revoke_others(request: Request, sess: Any = Depends(require_session)) -> dict[str, Any]:
+        n = auth.revoke_others(sess.sid)
+        audit("owner", "autres appareils revoques", ip_of(request), True, {"n": n})
+        return {"ok": True, "fermees": n}
 
     # ---------------------------------------------------------------- lecture
     @app.get("/api/session")
@@ -353,7 +424,7 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
 
     @app.post("/api/control/activate_real")
     def activate_real(body: RealBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
-        ok = auth.verify_reauth(body.password, ip_of(request))
+        ok = auth.verify_reauth(body.password, ip_of(request), body.code)
         audit("owner", "demande activation réel", ip_of(request), ok, {})
         if not ok:
             raise HTTPException(401, "ré-authentification échouée")
@@ -374,7 +445,7 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
 
     @app.post("/api/control/liquidation_confirm")
     def liq_conf(body: LiquidationBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
-        ok = auth.verify_reauth(body.password, ip_of(request))
+        ok = auth.verify_reauth(body.password, ip_of(request), body.code)
         if not ok:
             raise HTTPException(401, "ré-authentification échouée")
         return command("liquidation_confirm", {"password_ok": True, "confirmation": body.confirmation,

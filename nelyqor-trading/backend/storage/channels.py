@@ -42,6 +42,19 @@ API_MIGRATIONS: list[str] = [
         id INTEGER PRIMARY KEY, ts INTEGER, actor TEXT, action TEXT, ip TEXT, ok INTEGER, details TEXT
     )
     """,
+    # phase 8 : sessions par appareil, persistantes (survivent au redémarrage de l'API), révocables une à une.
+    # L'identifiant de session n'est stocké que sous forme d'empreinte (sha256) : une copie de api.db ne permet
+    # pas de se connecter. `pw_fp` lie la session au mot de passe en vigueur : un nouveau mot de passe les ferme.
+    """
+    CREATE TABLE owner_sessions (
+        sid_hash TEXT PRIMARY KEY, csrf TEXT, created INTEGER, last_seen INTEGER, ip TEXT, device TEXT,
+        pw_fp TEXT, revoked INTEGER DEFAULT 0
+    );
+    CREATE TABLE owner_2fa (
+        id INTEGER PRIMARY KEY CHECK (id = 1), secret TEXT, pending_secret TEXT, pending_ts INTEGER,
+        enabled INTEGER DEFAULT 0, last_step INTEGER, recovery TEXT, updated INTEGER
+    )
+    """,
 ]
 
 MAX_COMMAND_ID = 64
