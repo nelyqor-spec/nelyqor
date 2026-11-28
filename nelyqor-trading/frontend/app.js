@@ -284,9 +284,73 @@ const views = {
     <div class="card mute">Aucun dépôt ni retrait n'est possible depuis le robot. Les apports se font manuellement sur Bitvavo.</div>
     <h2>Apparence ${q("theme")}</h2>
     <div class="card seg" id="theme">${["auto", "clair", "sombre"].map((t) => `<button class="btn ${theme() === t ? "primary" : ""}" data-theme-set="${t}">${t[0].toUpperCase() + t.slice(1)}</button>`).join("")}</div>
+    <h2>Sécurité du compte</h2>
+    ${await securityCard()}
     <button class="btn" id="btn-logout">Se déconnecter</button>`;
   },
 };
+
+// Compte propriétaire (phase 8) : double authentification, codes de récupération, appareils connectés.
+// Les sessions sont tenues par le SERVEUR : chaque appareil voit le même robot, les mêmes données, en direct.
+async function securityCard() {
+  const c = await api("/api/compte");
+  const devs = (c.appareils || []).map((d) => `<div class="row"><span>${esc(d.appareil)}${d.actuelle ? " · <b>cet appareil</b>" : ""}<br><span class="mute">vu ${paris(d.vue_ms)} · ${esc(d.ip)}</span></span>
+    ${d.actuelle ? "" : `<button class="btn warn" data-revoke="${esc(d.id)}">Déconnecter</button>`}</div>`).join("");
+  return `<div class="card">
+    <div class="row"><span>Identifiant</span><b>${c.identifiant_configure ? "configuré" : "non configuré (scripts/set_password.py)"}</b></div>
+    <div class="row"><span>Double authentification</span>${c.active ? `<b class="good">active</b>` : `<b class="bad">inactive</b>`}</div>
+    ${c.second_facteur_bloque ? `<p class="bad">Second facteur BLOQUÉ : ${esc(c.echecs_second_facteur_24h)} codes faux en 24 h avec le bon mot de passe. Quelqu'un connaît probablement votre mot de passe : changez-le sur le serveur (scripts/revoquer_acces.sh --mot-de-passe), puis débloquez (scripts/compte_admin.py --debloquer-2fa).</p>`
+      : c.echecs_second_facteur_24h ? `<p class="warn">${esc(c.echecs_second_facteur_24h)} code(s) faux en 24 h avec le bon mot de passe.</p>` : ""}
+    ${c.active ? `<div class="row"><span>Codes de récupération restants</span><b class="${c.codes_recuperation_restants < 3 ? "bad" : ""}">${esc(c.codes_recuperation_restants)}</b></div>
+      <button class="btn" id="btn-2fa-codes">Nouveaux codes de récupération…</button>
+      <button class="btn warn" id="btn-2fa-off">Désactiver la double authentification…</button>`
+    : `<p class="help">Recommandé : un code à 6 chiffres (application « Mots de passe » de l'iPhone, Google Authenticator, 2FAS…) sera demandé à chaque connexion et pour les actions sensibles.</p>
+      <button class="btn primary" id="btn-2fa-on">Activer la double authentification…</button>`}
+  </div>
+  <div class="card"><b>Appareils connectés</b>${devs || `<p class="mute">Aucun.</p>`}
+    <p class="mute">Session : ${esc(c.duree_session_h)} h au plus, fermée après ${esc(c.inactivite_max_h)} h d'inactivité. Un nouveau mot de passe ferme toutes les sessions.</p>
+    ${(c.appareils || []).length > 1 ? `<button class="btn warn" id="btn-revoke-others">Déconnecter tous les autres appareils</button>` : ""}</div>`;
+}
+
+function showRecovery(codes, note) {
+  sheet(`<h2>Codes de récupération</h2><p class="warn">${esc(note)}</p>
+    <pre class="codes">${codes.map(esc).join("\n")}</pre>
+    <p class="help">À utiliser à la place du code à 6 chiffres si le téléphone est perdu. Conservez-les hors de l'iPhone (papier, gestionnaire de mots de passe).</p>`, "J'ai noté les codes");
+}
+
+function bindSecurity() {
+  const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = () => run(fn); };
+  on("btn-2fa-on", async () => {
+    sheet(`<h2>Activer la double authentification</h2><input id="tfa-pw" type="password" placeholder="Mot de passe" autocomplete="current-password">
+      <button class="btn primary" id="tfa-next">Continuer</button>`, "Annuler");
+    $("#tfa-next").onclick = () => run(async () => {
+      const b = await post("/api/compte/2fa/debut", { password: $("#tfa-pw").value });
+      sheet(`<h2>1. Ajouter le compte dans l'application</h2>
+        <p><a class="btn primary" href="${esc(b.uri)}">Ouvrir dans l'application d'authentification</a></p>
+        <p class="help">Ou saisir la clé à la main (compte « Nelyqor », type « basé sur le temps ») :</p><pre class="codes">${esc(b.secret.replace(/(.{4})/g, "$1 ").trim())}</pre>
+        <h2>2. Recopier le code affiché</h2><input id="tfa-code" inputmode="numeric" autocomplete="one-time-code" placeholder="Code à 6 chiffres">
+        <button class="btn primary" id="tfa-ok">Vérifier et activer</button>`, "Annuler");
+      $("#tfa-ok").onclick = () => run(async () => {
+        const r = await post("/api/compte/2fa/confirmer", { code: $("#tfa-code").value });
+        showRecovery(r.codes_recuperation, r.note); render();
+      });
+    });
+  });
+  const reauthSheet = (title, warn, label, path, after) => {
+    sheet(`<h2>${esc(title)}</h2>${warn ? `<p class="warn">${esc(warn)}</p>` : ""}<input id="ra-pw" type="password" placeholder="Mot de passe" autocomplete="current-password">
+      <input id="ra-code" inputmode="numeric" autocomplete="one-time-code" placeholder="Code à 6 chiffres ou code de récupération">
+      <button class="btn danger" id="ra-go">${esc(label)}</button>`, "Annuler");
+    $("#ra-go").onclick = () => run(async () => { after(await post(path, { password: $("#ra-pw").value, code: $("#ra-code").value })); });
+  };
+  on("btn-2fa-codes", () => reauthSheet("Nouveaux codes de récupération", "Les anciens codes ne fonctionneront plus.", "Générer", "/api/compte/2fa/codes",
+    (r) => { showRecovery(r.codes_recuperation, r.note); render(); }));
+  on("btn-2fa-off", () => reauthSheet("Désactiver la double authentification", "Le compte ne sera plus protégé que par le mot de passe. Les autres appareils seront déconnectés.", "Désactiver", "/api/compte/2fa/desactiver",
+    () => { sheet("<p>✔ Double authentification désactivée.</p>"); render(); }));
+  on("btn-revoke-others", async () => { const r = await post("/api/compte/appareils/revoquer_autres"); sheet(`<p>✔ ${esc(r.fermees)} autre(s) appareil(s) déconnecté(s).</p>`); render(); });
+  document.querySelectorAll("[data-revoke]").forEach((b) => { b.onclick = () => run(async () => {
+    const r = await post("/api/compte/appareils/revoquer", { id: b.dataset.revoke }); sheet(`<p>${r.ok ? "✔ Appareil déconnecté." : "✖ Déjà déconnecté."}</p>`); render();
+  }); });
+}
 
 function sheet(html, close = "Fermer") {
   const s = $("#sheet"); s.innerHTML = `<div role="dialog" aria-modal="true">${html}<button class="btn" id="sheet-close">${esc(close)}</button></div>`; s.hidden = false;
@@ -329,6 +393,7 @@ function bind() {
     applyTheme(b.dataset.themeSet); render();
   }; });
   bindHelp($("#view"));
+  bindSecurity();
   on("btn-pause", () => cmd("/api/control/pause"));
   on("btn-resume", async () => {
     const r = await post("/api/control/resume"); const res = demo ? r : await waitCommand(r.command_id);
@@ -371,12 +436,12 @@ function bind() {
     sheet(`<h2>Liquidation manuelle</h2><p class="warn">Vend toutes les positions au marché. Distinct de l'arrêt d'urgence.</p>
       ${(est?.lignes || []).map((l) => `<div class="row"><span>${esc(l.market)}</span><span>${eur(l.net_eur)} net (frais ${eur(l.frais_eur)})${l.poussiere_invendable ? " · poussière" : ""}</span></div>`).join("") || "<p>Aucune position.</p>"}
       <div class="row"><span>Total estimé</span><b>${eur(est?.net_total_eur)}</b></div><p class="reason">${esc(est?.avertissement)}</p>
-      <input id="liq-pw" type="password" placeholder="Mot de passe" autocomplete="current-password"><input id="liq-sp" type="password" placeholder="Phrase de signature (jamais envoyée)" autocomplete="off"><input id="liq-cf" placeholder="Tapez LIQUIDER">
+      <input id="liq-pw" type="password" placeholder="Mot de passe" autocomplete="current-password"><input id="liq-code" inputmode="numeric" autocomplete="one-time-code" placeholder="Code à 6 chiffres (si double authentification)"><input id="liq-sp" type="password" placeholder="Phrase de signature (jamais envoyée)" autocomplete="off"><input id="liq-cf" placeholder="Tapez LIQUIDER">
       <button class="btn danger" id="liq-go">Confirmer la liquidation</button>`);
     $("#liq-go").onclick = () => run(async () => {
       const fields = { confirmation: $("#liq-cf").value, estimate_id: est?.id || "", mode: est?.mode || "" };
       const sig = await signed("liquidation_confirm", fields, $("#liq-sp").value, $("#liq-pw").value);
-      await cmd("/api/control/liquidation_confirm", { password: $("#liq-pw").value, ...fields, ...sig });
+      await cmd("/api/control/liquidation_confirm", { password: $("#liq-pw").value, code: $("#liq-code").value, ...fields, ...sig });
     });
   });
   on("btn-real", async () => {
@@ -388,24 +453,28 @@ function bind() {
       <label class="chk"><input type="checkbox" id="r3"> La 2FA est activée sur mon compte Bitvavo</label>
       <label class="chk"><input type="checkbox" id="r4"> J'accepte le risque de perte totale</label>
       <input id="r-pw" type="password" placeholder="Mot de passe" autocomplete="current-password">
+      <input id="r-code" inputmode="numeric" autocomplete="one-time-code" placeholder="Code à 6 chiffres (si double authentification)">
       <input id="r-sp" type="password" placeholder="Phrase de signature (jamais envoyée)" autocomplete="off">
       <p class="mute">Recopiez exactement : <b>${esc(st.phrase_activation_reel)}</b></p><input id="r-cf" autocomplete="off">
       <button class="btn danger" id="r-go">Activer le réel</button>`);
     $("#r-go").onclick = () => run(async () => {
       const fields = { confirmation: $("#r-cf").value, declare_retrait_desactive: $("#r1").checked, declare_ip_fixe: $("#r2").checked, declare_2fa: $("#r3").checked, accepte_risque_perte_totale: $("#r4").checked };
       const sig = await signed("activate_real", fields, $("#r-sp").value, $("#r-pw").value);
-      await cmd("/api/control/activate_real", { password: $("#r-pw").value, ...fields, ...sig });
+      await cmd("/api/control/activate_real", { password: $("#r-pw").value, code: $("#r-code").value, ...fields, ...sig });
     });
   });
 }
 
 function showLogin() {
   $("#tabs").hidden = true; $("#mode").innerHTML = ""; $("#mode").className = "mode";
-  $("#view").innerHTML = `<div class="login card"><h1>Nelyqor</h1><input id="pw" type="password" placeholder="Mot de passe" autocomplete="current-password">
+  $("#view").innerHTML = `<div class="login card"><h1>Nelyqor</h1>
+    <input id="user" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Identifiant">
+    <input id="pw" type="password" placeholder="Mot de passe" autocomplete="current-password">
+    <input id="code" inputmode="numeric" autocomplete="one-time-code" placeholder="Code à 6 chiffres (si activé)">
     <button class="btn primary" id="go">Se connecter</button><p id="err" class="bad"></p><p class="mute"><a href="?demo=1" style="color:var(--accent)">Voir le mode démo (données fictives)</a></p></div>`;
   $("#go").onclick = async () => {
     try {
-      const r = await fetch("/api/login", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: $("#pw").value }) });
+      const r = await fetch("/api/login", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username: $("#user").value, password: $("#pw").value, code: $("#code").value }) });
       const b = await r.json(); if (!r.ok) throw new Error(b.error);
       csrf = b.csrf; sessionStorage.setItem("csrf", csrf); start();
     } catch (e) { $("#err").textContent = e.message; }

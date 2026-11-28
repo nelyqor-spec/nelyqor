@@ -88,3 +88,4 @@ table { width: 100%; border-collapse: collapse; font-size: 13px; } td, th { padd
 .gauge { position: relative; height: 12px; border-radius: 6px; background: var(--card2); margin: 8px 0 4px; overflow: visible; }
 .gauge .fill { height: 100%; border-radius: 6px; background: var(--good); } .gauge .fill.hi { background: var(--warn); }
 .gauge .mark { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--text); }
+.codes{font-family:ui-monospace,Menlo,monospace;font-size:1.05rem;letter-spacing:.08em;white-space:pre-wrap;user-select:all;background:var(--card2,rgba(127,127,127,.12));padding:.6rem;border-radius:8px}

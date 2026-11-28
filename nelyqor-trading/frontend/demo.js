@@ -11,6 +11,9 @@ const data = {
 };
 export function DEMO(path) {
   if (path.startsWith("/api/control/")) return Promise.resolve({ ok: false, reasons: ["mode démo : aucune commande n'est envoyée"] });
+  if (path.startsWith("/api/compte/")) return Promise.reject(new Error("mode démo : aucun réglage de sécurité n'est modifié"));
+  if (path === "/api/compte") return Promise.resolve({ active: false, codes_recuperation_restants: 0, identifiant_configure: true, duree_session_h: 12, inactivite_max_h: 2,
+    appareils: [{ id: "demo000000000000", appareil: "iPhone · Safari", ip: "—", ouverte_ms: Date.now() - 3600e3, vue_ms: Date.now(), expire_ms: Date.now() + 7200e3, actuelle: true }] });
   if (path.startsWith("/api/export/fiscal")) return Promise.resolve({ total_prix_cession: 0, total_plus_values: 0, sous_seuil_305: true, avertissement: "Démo.", note_valorisation: "" });
   return Promise.resolve(structuredClone(data[path.split("?")[0]] ?? {}));
 }

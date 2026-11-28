@@ -53,13 +53,15 @@ Testé en conditions réelles (`scripts/incident_check.sh`) : sauvegarde des vra
 moteur **ou l'API** tourne, et si la copie de sécurité de l'état courant échoue (rien n'est alors modifié).
 
 ## Mise à jour / rollback
+Automatisé depuis la phase 8 (`scripts/mise_a_jour.sh`, détail : `docs/SAUVEGARDES.md`) :
 ```bash
-git fetch && git log --oneline HEAD..origin/<branche>     # relire
-scripts/backup.sh backups
-git checkout <nouveau_commit> && docker compose up -d --build
-# rollback :
-git checkout <ancien_commit> && docker compose up -d --build   # (+ restore si migration de schéma)
+sudo scripts/mise_a_jour.sh --verifier        # relire ce qui arrive
+sudo scripts/mise_a_jour.sh --appliquer       # sauvegarde vérifiée, construction, santé, retour AUTOMATIQUE si échec
+sudo scripts/mise_a_jour.sh --revenir         # retour manuel (image conservée, sans reconstruction)
+sudo scripts/mise_a_jour.sh --revenir --avec-donnees   # + restauration de la sauvegarde d'avant la mise à jour
 ```
+« retour automatique non sain : INTERVENTION REQUISE » : `docker compose ps`, `docker compose logs --tail 100`,
+`sudo scripts/mise_a_jour.sh --historique`, puis `--revenir <commit sain> --avec-donnees`.
 
 ## Révocation de la clé API
 1. Bitvavo › API › supprimer la clé (effet immédiat).

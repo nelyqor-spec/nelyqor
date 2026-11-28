@@ -278,6 +278,30 @@ check "kill -9 api : /api/health revient" wait_for 60 engine_alive_http
 LOGIN_HTTP=$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
   -d "{\"password\":\"$PW\"}" "http://localhost:$PORT/api/login")
 check "api : connexion avec le mot de passe factice (secret lisible par l'utilisateur 10001)" [ "$LOGIN_HTTP" = 200 ]
+# phase 8 (contre-expertise) : sessions par appareil PERSISTANTES dans api.db (volume api_data) — survivent au
+# redémarrage de l'API, puis refusées après révocation (« Déconnecter tous les autres appareils »)
+login_sid() {  # cookie de session d'une nouvelle connexion (jeton CSRF dans $WORK/login.json)
+  curl -s -D - -o "$WORK/login.json" -H 'Content-Type: application/json' -H "User-Agent: $1" \
+    -d "{\"password\":\"$PW\"}" "http://localhost:$PORT/api/login" \
+    | sed -n 's/^[Ss]et-[Cc]ookie: nq_session=\([^;]*\).*/\1/p' | tr -d '\r'
+}
+session_is() { [ "$(curl -s -o /dev/null -w '%{http_code}' -H "Cookie: nq_session=$1" "http://localhost:$PORT/api/session")" = "$2" ]; }
+both_alive() { session_is "$SID_A" 200 && session_is "$SID_B" 200; }
+devices_listed() { local c; c=$(curl -s -H "Cookie: nq_session=$SID_A" "http://localhost:$PORT/api/compte"); \
+  echo "$c" | grep -q iPhone && echo "$c" | grep -q Mac; }
+revoked_ok() { session_is "$SID_B" 401 && session_is "$SID_A" 200; }
+sid_not_in_db() { ! dc exec -T api python -c "import sys; sys.exit(0 if sys.argv[1].encode() in open('/apidata/api.db','rb').read() else 1)" "$SID_A"; }
+SID_A=$(login_sid "Mozilla/5.0 (iPhone) Safari")
+CSRF_A=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['csrf'])" "$WORK/login.json" 2>/dev/null)
+SID_B=$(login_sid "Mozilla/5.0 (Macintosh) Safari")
+dc restart api > /dev/null 2>&1
+wait_for 60 engine_alive_http > /dev/null 2>&1
+check "sessions : survivent au redémarrage de l'API (api.db persistante)" both_alive
+check "sessions : deux appareils listés (iPhone, Mac)" devices_listed
+curl -s -o /dev/null -X POST -H "Cookie: nq_session=$SID_A" -H "X-CSRF-Token: $CSRF_A" \
+  "http://localhost:$PORT/api/compte/appareils/revoquer_autres"
+check "sessions : autre appareil refusé après révocation, appareil courant conservé" revoked_ok
+check "sessions : identifiant de session absent en clair de api.db" sid_not_in_db
 
 # ------------------------------------------------------------------ 5. interruptions réseau
 NET="${PROJ}_default"

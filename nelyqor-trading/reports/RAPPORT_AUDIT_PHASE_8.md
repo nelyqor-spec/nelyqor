@@ -1,6 +1,6 @@
 # NELYQOR TRADING — Rapport d'audit phase 8 : mise en service et validation prospective
 
-Date : 28/11/2026. Branche de travail `claude/new-session-cv44ga` ; `main` contient la fusion de la PR n° 1.
+Date : 28/11/2026. Branche de travail `claude/new-session-cv44ga` ; `main` contient les fusions des PR n° 1 et n° 3.
 
 **Règles respectées pendant toute la phase** :
 - aucun argent réel, aucun ordre réel, aucun emprunt, aucun dépôt ni retrait ;
@@ -16,9 +16,9 @@ Le Short reste exclusivement expérimental.
 
 | | État au 28/11/2026 |
 |---|---|
-| **Développement** | **terminé** pour le périmètre de la phase 8 : WebSocket horodaté, bilan financier, apprentissage en ombre, documentation (§ 2 à § 6). Testé hors ligne et en CI |
+| **Développement** | **terminé** pour le périmètre de la phase 8 : WebSocket horodaté, bilan financier, apprentissage en ombre, compte sécurisé (double authentification, appareils), sauvegardes externalisées, mises à jour avec retour arrière, documentation (§ 2 à § 6 bis). Testé hors ligne et en CI. Les ajouts du § 6 bis ont passé une contre-expertise indépendante (§ 6 ter) et sont fusionnés dans `main` (PR n° 4) |
 | **Installation réellement effectuée** | **aucune** sur un serveur définitif : il faut votre choix de machine et votre éventuelle commande (§ 4) |
-| **Simulation opérationnelle** | **pas encore** : les évaluations planifiées sur `main` attendent la reprise de l'import (défaut N11 corrigé sur la branche, votre autorisation requise, § 10). La **simulation permanente 24 h/24** démarrera sur le serveur définitif |
+| **Simulation opérationnelle** | **en partie** : les évaluations prospectives automatiques tournent sur `main` depuis la reprise du 28/11 (§ 1 ter : v1, v2, v3 et E1 valides, rejeu 0 divergence). La **simulation permanente 24 h/24 du robot** (comptes de 100 €) démarrera sur le serveur définitif, pas encore commandé |
 | **Rentabilité financière** | **à démontrer** : quelques jours de données prospectives seulement ; critères fixés à 6 et 12 mois ; aucune conclusion possible |
 
 ---
@@ -33,20 +33,18 @@ Le Short reste exclusivement expérimental.
    - `main` ancêtre direct de la branche.
 2. **Fusion** de la PR n° 1 par « merge commit » : **818f421** (28/11, 09:13 UTC), après votre autorisation explicite.
 3. **Pré-remplissage** des données (`nelyqor-donnees` sur `main`) : ✅ run 46129551977 : **COMPLET**. 423 marchés EUR, dont 392 à jour (93 %) ; 160 avec au moins 1 000 jours d'historique ; 259 Mo.
-4. **Import unique du journal** : ❌ run 46134632301 (`seed_run_id=46121817643`, `force`) : **v3 INVALIDE**, 6 divergences de rejeu.
+4. **Premier import du journal** : ❌ run 46134632301 (`seed_run_id=46121817643`, `force`) : **v3 INVALIDE**, 6 divergences de rejeu.
    - v1, v2 et E1 sont valides ; chaînes intactes.
    - L'archive n'a **pas** été créée ; l'issue n° 2 a été ouverte automatiquement.
    - Aucun nouvel import n'a été lancé.
-   - **Cause trouvée** (§ 1 bis) : défaut du téléchargeur des bougies. Il est corrigé sur la branche ; la reprise
-     attend votre autorisation (§ 10).
+   - **Cause trouvée** (§ 1 bis) : défaut du téléchargeur des bougies, corrigé ; reprise réussie (§ 1 ter).
 5. **Planification** : actifs sur `main` depuis la fusion :
    - `nelyqor-prospective` (02:17 et 14:43 UTC) ;
    - `nelyqor-events` (horaire) ;
    - `nelyqor-microstructure` (09:37).
 
-   Tant que la reprise n'est pas faite, chaque évaluation planifiée échoue **sans dommage** : contrôle « aucun état
-   antérieur », archive non écrite, commentaire sur l'issue n° 2. Les créneaux ainsi manqués sont comptés, jamais
-   reconstitués.
+   Avant la reprise, une évaluation planifiée échouait **sans dommage** (archive non écrite, commentaire sur
+   l'issue n° 2). Les créneaux ainsi manqués sont comptés, jamais reconstitués.
 6. **Prédictions manquées** : jamais reconstituées. Les créneaux d'avant la fusion sont comptés et publiés comme
    manqués.
 
@@ -77,6 +75,21 @@ Le Short reste exclusivement expérimental.
   - Les trous de ce cache ne sont **pas** comblés (≈ 0,07 % des bougies), pour préserver le rejeu exact des décisions
     déjà enregistrées. C'est une limite documentée (N12).
 - Aucune génération figée n'a été modifiée, et aucune prédiction n'a été reconstituée.
+
+## 1 ter. Reprise sur `main` : validée (28/11)
+
+Après votre autorisation, la PR n° 3 (phase 8) a été fusionnée (**d2d67c5**) une fois vérifiés : 744 tests, CI de
+déploiement et d'incidents verte, sécurité des workflows, empreintes figées, aucun fichier figé modifié. Ensuite :
+
+| Étape | Run | Résultat |
+|---|---|---|
+| Reprise des données (`seed_data_run_id = 46136919562`) | 46150255747 | ✅ empreinte sha256 vérifiée, cache exact extrait **sans modification**, enregistré sur `main`. « INCOMPLET » attendu : ce cache date de l'évaluation du 27-28/11 et la fraîcheur se mesure à moins de 3 h ; la mise à jour incrémentale de l'évaluation suivante l'a complété (+6 bougies par marché) |
+| Import du journal (`seed_run_id = 46121817643`, `force`) | 46150465037 | ✅ **aucun problème détecté** : v1 valide ; v2 valide (56 lignes, chaîne intacte) ; **v3 valide, rejeu 0 divergence** (126 lignes) ; E1 valide (15 lignes) |
+| Archive durable | même run | ✅ branche `prospective-journal` **créée** (ajout seul) |
+| Planification | `nelyqor-events` 46150737631, microstructure 46135272552 | ✅ vertes sur `main` ; la prochaine évaluation planifiée (14:43 UTC) sera la première à repartir seule de l'archive |
+
+Créneaux manqués : publiés, jamais reconstitués. Pour v3, 252 décisions sur 378 sont comptées manquées depuis le
+27/11 00:00 : l'évaluation est quotidienne et les jours d'échec ne sont pas rattrapés.
 
 ## 2. Fiabilité des données : WebSocket Bitvavo horodaté par l'échange
 
@@ -192,7 +205,7 @@ Tests : `tests/test_phase8_apprentissage.py` (9 tests).
   - `docs/GUIDE_PROPRIETAIRE.md` (langage simple) ;
   - `docs/INSTALLATION.md` (commandes exactes) ;
   - `scripts/install_serveur.sh`.
-- **Vérifications sur le serveur** : `docs/VERIFICATION_SERVEUR.md`, 18 points, tous **« à faire »** :
+- **Vérifications sur le serveur** : `docs/VERIFICATION_SERVEUR.md`, 23 points (dont 19 à 23 : compte, appareils, sauvegarde externalisée, mise à jour), tous **« à faire »** :
   - Docker et démarrage automatique ;
   - pare-feu et SSH, connexions sécurisées, HTTPS ou Tailscale ;
   - redémarrage après incident ; sauvegarde et restauration ;
@@ -202,9 +215,84 @@ Tests : `tests/test_phase8_apprentissage.py` (9 tests).
   - disque ; bilan.
 
   Aucun de ces points n'est déclaré validé.
-- **Recette iPhone** : `docs/RECETTE_IPHONE.md`, **33 étapes**. Les étapes 31 à 33, nouvelles, vérifient que le robot
+- **Recette iPhone** : `docs/RECETTE_IPHONE.md`, **37 étapes**. Les étapes 31 à 33, nouvelles, vérifient que le robot
   continue téléphone éteint et application fermée, et que les alertes arrivent sur l'écran verrouillé. **À faire
   avec vous.**
+
+## 6 bis. Compte sécurisé, plusieurs appareils, sauvegardes externalisées, mises à jour (exigences du 28/11)
+
+Tout est conçu **dans l'architecture existante** : l'API reste sans accès au moteur ni aux clés ; aucun nouveau
+secret Docker ; aucune génération figée touchée.
+
+1. **Compte propriétaire** (N13) :
+   - **identifiant** + mot de passe scrypt. L'identifiant est la 2e ligne facultative du secret existant, donc les
+     installations actuelles restent compatibles ;
+   - **double authentification TOTP** (RFC 6238, vecteurs officiels testés, bibliothèque standard) : anti-rejeu,
+     tolérance d'un pas d'horloge, activation en 2 temps (le code de l'application prouve l'enregistrement) ;
+   - **10 codes de récupération** à usage unique, stockés en empreinte seulement ;
+   - exigée à la connexion **et** pour l'activation du réel et la liquidation ;
+   - un code manquant ou faux reçoit le même message qu'un mauvais mot de passe et compte comme un échec
+     (verrouillage par adresse inchangé) ;
+   - défaut **R6 corrigé** au passage (phrase de signature ≠ mot de passe en vigueur ; écriture atomique).
+2. **Accès synchronisé depuis plusieurs appareils** (N14) :
+   - toutes les données vivent sur le serveur, donc chaque appareil voit le même robot en direct ;
+   - les sessions par appareil sont enregistrées dans `api.db` (identifiant en sha256) et survivent au redémarrage
+     de l'API ;
+   - un nouveau mot de passe les ferme toutes ;
+   - liste et déconnexion d'un appareil, ou de tous les autres, depuis l'application ;
+   - `revoquer_acces.sh --sessions / --2fa` sur le serveur (téléphone et codes perdus).
+3. **Sauvegardes automatiques, chiffrées, externalisées** (N15) :
+   - copie nocturne hors du serveur des seuls fichiers chiffrés et authentifiés, vers une destination **choisie par
+     vous** : stockage en ligne via rclone, NAS par SSH ou disque monté ;
+   - le dernier jeu est **relu depuis la destination** et contrôlé (identique, sha256, HMAC) ;
+   - alerte en cas d'échec ; rappel hebdomadaire tant que rien n'est configuré.
+4. **Mises à jour sans réinstallation ni perte** et **retour à une version précédente** (N16, `scripts/mise_a_jour.sh`) :
+   - sauvegarde vérifiée d'abord, et conservation de l'image en service ;
+   - construction avant tout arrêt, puis contrôle de santé ;
+   - **retour automatique** si la nouvelle version n'est pas saine ;
+   - retour manuel (`--revenir`, avec ou sans les données d'avant la mise à jour) ;
+   - refus d'une version qui activerait le réel par défaut ou qui n'est pas sur `main`.
+5. **Preuves** :
+   - `tests/test_phase8_compte.py` (21) ;
+   - `tests/test_phase8_externalisation.py` (5), sauvegarde planifiée de la phase 7 complétée ;
+   - `tests/test_phase8_mise_a_jour.py` (6 scénarios, vrai dépôt git, Docker simulé) ;
+   - parcours réel dans Chromium au format iPhone 13 : activation, codes affichés, 2e appareil refusé sans code puis
+     admis avec un code de récupération, révocation effective ;
+   - suite complète : **776 tests**, ruff, mypy.
+6. **Non validé sur machine réelle** : lignes 19 à 23 de `docs/VERIFICATION_SERVEUR.md` et étapes 34 à 37 de la
+   recette iPhone. Elles sont **à faire** : Safari réel, app « Mots de passe », vraie destination externe, vraie
+   mise à jour Docker.
+
+Guide du propriétaire : `docs/SAUVEGARDES.md`.
+
+## 6 ter. Contre-expertise indépendante avant fusion (28/11)
+
+À votre demande, un relecteur distinct, sans contexte préalable, a examiné en lecture seule tout le § 6 bis
+(d2d67c5..ff02093). Il a fait des essais concrets, dont 8 requêtes simultanées et des scénarios Docker.
+
+**Résultat** : **aucun P0**, aucun contournement de la double authentification ; **2 P1** et **10 P2**, tous corrigés
+avec un test de non-régression (`docs/REGISTRE_DEFAUTS.md`, C8-1 à C8-12 ; C8-13 accepté et documenté) :
+- **P1, mise à jour** : le contrôle de santé pouvait lire le battement de l'ANCIEN moteur et valider une version
+  défaillante. Il exige maintenant un battement écrit après le démarrage du nouveau moteur et 4 succès consécutifs.
+  Une version qui tombe après une minute est retirée automatiquement (test).
+- **P1, externalisation** : un NAS figé pouvait bloquer toutes les sauvegardes suivantes sans alerte. Corrigé par
+  des délais SSH, une durée bornée à 30 min, une limite systemd de 2 h et une alerte.
+- **P2** :
+  - double authentification : rejeu simultané, force brute distribuée, oracle temporel, confirmation sans limite ;
+  - secrets écrits brièvement lisibles ;
+  - externalisation : copies tronquées jamais refaites, rétention rclone récursive, destination injectable ;
+  - mise à jour : drapeau du réel codé en dur non détecté, construction modifiant le code en service, mauvaise
+    sauvegarde au retour ciblé.
+
+**Preuves après corrections** (d18f309) :
+
+| Contrôle | Run | Résultat |
+|---|---|---|
+| Tests, ruff, mypy, empreintes figées | 46155055257 | ✅ 792 tests |
+| Déploiement en Docker réel + recette PWA Chromium | 46155055244 | ✅ **105 / 0 / 0**, dont 4 nouveaux contrôles de sessions (survie au redémarrage de l'API, 2 appareils listés, révocation effective, identifiant absent en clair de `api.db`) ; PWA 44/44 |
+| Incidents en Docker réel | 46155055301 | ✅ |
+
+Aucun fichier figé n'a été modifié depuis `main`. Le drapeau du réel n'apparaît que dans les contrôles et les tests.
 
 ## 6. Registre des défauts (`docs/REGISTRE_DEFAUTS.md`)
 
@@ -221,7 +309,6 @@ sur le serveur.
 
 **Mission de corrections après la phase 8** :
 - P1 :
-  - R6 : `set_password` atomique ;
   - R5 : verrouillage SSH ;
   - N2 : alerte si une proposition d'apprentissage est altérée ;
   - N5 : coût d'exécution des ordres au marché ;
@@ -240,6 +327,10 @@ sur le serveur.
 | Import du journal sur `main` | 46134632301 | ❌ v3 INVALIDE (cause N11, § 1 bis) |
 | Diagnostic des caches / sonde des bornes | 46135687867 / 46136440611 | cause établie |
 | Export du cache exact | 46136919562 | ✅ artefact vérifiable |
+| Fusion PR n° 3 (d2d67c5) : déploiement / incidents / CI | 46137259482 / 46137259492 / 46137325231 | ✅ |
+| Reprise des données sur `main` | 46150255747 | ✅ sha256 vérifié |
+| Import du journal sur `main` | 46150465037 | ✅ v1, v2, v3, E1 valides ; rejeu 0 divergence ; archive créée |
+| Compte, appareils, sauvegardes, mises à jour (§ 6 bis) | local | ✅ 776 tests (CI de la branche à chaque poussée) |
 
 ## 8. Coûts
 
@@ -260,30 +351,34 @@ sur le serveur.
 
 ## 10. Vos prochaines manipulations
 
-**La procédure est interrompue : votre intervention est nécessaire.**
+**La procédure est interrompue : votre intervention est nécessaire** (décisions et dépense qui vous reviennent).
 
-**Manipulation 1** (votre décision) : m'autoriser à **créer puis fusionner une PR n° 2** de
-`claude/new-session-cv44ga` vers `main`. Elle contient tout le travail de la phase 8 :
-- téléchargeur corrigé ;
-- import à l'identique des données ;
-- WebSocket horodaté ;
-- bilan et apprentissage en ombre ;
-- documents et workflows de diagnostic.
+Objectif : **simulation permanente le 1er décembre**. C'est encore possible si la machine est disponible le 30/11 :
+l'installation guidée prend environ 1 h, les vérifications et la recette environ 2 h.
 
-Avant de fusionner, je vérifierai la CI, la sécurité des workflows et les empreintes figées.
+**Manipulation 1** : faite. Fusion autorisée le 28/11 et réalisée après la contre-expertise et une CI entièrement
+verte (§ 6 ter).
 
-**Ensuite, je déroulerai seul** :
-1. `nelyqor-donnees` sur `main`, avec `seed_data_run_id = 46136919562` (cache exact, empreinte vérifiée) ;
-2. `nelyqor-prospective` sur `main`, avec `seed_run_id = 46121817643` et `force = true`. Attendu :
-   - v1, v2, v3 et E1 valides ;
-   - rejeu à 0 divergence ;
-   - création de `prospective-journal`.
+**Manipulation 2** (votre décision et votre dépense) : choisir la machine (`docs/GUIDE_PROPRIETAIRE.md`, § 2 ;
+recommandé : Hetzner CX23, ≈ 7,19 € TTC/mois, à revérifier) et la commander **vous-même**, puis me prévenir. Rien
+n'est commandé sans vous.
 
-   En cas d'échec, j'arrête et je vous rends compte, sans nouvel essai à l'aveugle ;
-3. vérification de la planification, puis fermeture de l'issue n° 2 si tout est vert.
+**Manipulation 3** (gratuite, votre choix) : choisir la **destination des sauvegardes externes**
+(`docs/SAUVEGARDES.md`, § 2). Exemple : un stockage en ligne déjà à vous, avec ses 15 Go gratuits.
 
-**Manipulation 2** (plus tard, votre décision et votre dépense) : choisir la machine
-(`docs/GUIDE_PROPRIETAIRE.md`, § 2) et me dire quand elle est prête. Nous ferons ensemble :
-- l'installation ;
-- les 18 vérifications de `docs/VERIFICATION_SERVEUR.md` ;
-- la recette iPhone en 33 étapes.
+**Ensuite, ensemble** :
+1. l'installation ;
+2. le mot de passe, l'identifiant et la phrase de signature, saisis par vous seul ;
+3. l'activation de la double authentification ;
+4. les 23 vérifications de `docs/VERIFICATION_SERVEUR.md` ;
+5. la recette iPhone en 37 étapes.
+
+La simulation permanente ne sera déclarée opérationnelle qu'une fois tout cela vert, **en simulation uniquement**.
+Les phases 9 et 10 amélioreront ensuite l'intelligence financière (registre : N5, N6, N7…), toujours en ombre et
+validées sur des données inédites.
+
+**Pendant ce temps, sans vous** : les évaluations prospectives planifiées continuent sur `main`.
+- Le garde de rattrapage saute toute évaluation planifiée moins de 20 h après une réussite. L'import de 13:41 UTC en
+  est une, donc les créneaux du 28/11 à 14:43 et du 29/11 à 02:17 sont sautés.
+- La **première évaluation entièrement automatique** est celle du **29/11 à 14:43 UTC**.
+- Je la vérifierai et je fermerai l'issue n° 2 si elle est verte.

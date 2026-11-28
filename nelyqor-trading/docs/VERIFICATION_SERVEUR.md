@@ -29,6 +29,11 @@ Pour chaque ligne :
 | 16 | Vitesse réelle d'analyse | `sudo docker compose run --rm --no-deps -e NELYQOR_ROLE=lab engine python scripts/bench_bitvavo.py --minutes 5` | décision sur tout l'univers < 2 s de CPU ; latence REST et WS mesurées depuis CE serveur | ☐ à faire |
 | 17 | Disque | `df -h /` et `systemctl list-timers 'nelyqor-*'` | < 50 % utilisé ; minuteries `nelyqor-backup` et `nelyqor-disque` actives | ☐ à faire |
 | 18 | Bilan de la simulation | dans l'application ou `curl` authentifié sur `/api/bilan` | bilan publié depuis moins d'une heure, capital FICTIF | ☐ à faire |
+| 19 | Double authentification | application › Réglages › Sécurité : activer, puis se déconnecter et se reconnecter | connexion refusée sans code ; acceptée avec le code de l'iPhone ; un code de récupération fonctionne une seule fois | ☐ à faire |
+| 20 | Sessions multi-appareils | se connecter depuis l'iPhone ET un ordinateur ; `sudo docker compose restart api` ; puis « Déconnecter » l'ordinateur depuis l'iPhone | les deux restent connectés après le redémarrage de l'API ; l'ordinateur revient à l'écran de connexion après révocation | ☐ à faire |
+| 21 | Sauvegarde externalisée | `secrets/backup_remote` configuré (docs/SAUVEGARDES.md § 2), puis `sudo scripts/sauvegarde_auto.sh` | dernière ligne `EXTERNALISÉE … relus et vérifiés` ; fichiers `*.enc` visibles dans la destination | ☐ à faire |
+| 22 | Restauration depuis la copie externe | rapatrier un jeu (§ 2 du guide) dans un dossier vide, puis `scripts/backup_mac.py verify` et l'essai à blanc de la ligne 10 | authentification ok ; restauration réussie | ☐ à faire |
+| 23 | Mise à jour et retour | `sudo scripts/mise_a_jour.sh --appliquer` (quand une version existe), puis `--revenir`, puis `--appliquer` | « MISE À JOUR RÉUSSIE » ; « RETOUR RÉUSSI » ; historique (`--historique`) cohérent ; simulation sans perte (onglet Capital) | ☐ à faire |
 
 **Règle** : une ligne ❌ est corrigée puis revérifiée. La simulation permanente n'est déclarée opérationnelle que
-lorsque les 18 lignes sont ✅ et que la recette iPhone (`docs/RECETTE_IPHONE.md`, 33 étapes) est faite.
+lorsque les 23 lignes sont ✅ et que la recette iPhone (`docs/RECETTE_IPHONE.md`, 37 étapes) est faite.
