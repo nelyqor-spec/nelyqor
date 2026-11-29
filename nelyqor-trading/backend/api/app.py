@@ -676,7 +676,7 @@ def read_lab(path: Path) -> dict[str, Any] | None:
 
 
 def read_news(path: Path) -> dict[str, Any]:
-    vide = {"disponible": False, "actualites": [], "regles": {},
+    vide = {"disponible": False, "actualites": [], "regles": {}, "traduction": {"disponible": False, "moteur": None},
             "note": "Aucune actualité collectée pour l'instant (service « news » arrêté ou en démarrage)."}
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))

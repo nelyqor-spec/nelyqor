@@ -8,7 +8,8 @@ from __future__ import annotations
 import re
 
 _FR = set("le la les un une des du de et est sont pour dans sur avec par au aux ce cette ces qui que pas plus "
-          "selon après avant entre leur leurs été être fait sous vers chez ou mais donc".split())
+          "selon après avant entre leur leurs été être fait sous vers chez ou mais donc en à il elle son sa ses "
+          "nous vous ont était va millions milliards hausse baisse".split())
 _EN = set("the a an of and is are for in on with by to from this that these which who not more after before "
           "between their been be has have was were its as at will says said over into amid".split())
 _DE = set("der die das und ist sind für mit von auf nicht ein eine den dem zu".split())

@@ -51,6 +51,14 @@ fs.mkdirSync(outDir, { recursive: true });
   const ac = await pg.evaluate(() => ({ t: document.querySelector("#view").innerText, ext: [...document.querySelectorAll("#view img")].filter((im) => new URL(im.src).origin !== location.origin).length,
     liens: [...document.querySelectorAll("#news-list a")].every((a) => a.href.startsWith("https://") && a.rel.includes("noopener")) }));
   checks.push(["onglet Actualités : liste ou état vide explicite, aucune image externe, liens HTTPS noopener", /Actualités/.test(ac.t) && (/Impact/.test(ac.t) || /Aucune actualité/.test(ac.t)) && ac.ext === 0 && ac.liens]);
+  // actualités en français : cartes compactes qui se déplient (ou état vide explicite si aucune collecte)
+  const nx = await pg.$$("[data-nx]");
+  let depl = true;
+  if (nx.length) {
+    await nx[0].click(); await pg.waitForTimeout(150);
+    depl = await pg.$eval("article.news", (a) => !a.querySelector(".news-more").hidden && a.classList.contains("open"));
+  }
+  checks.push([`actualités : cartes compactes dépliables (${nx.length} carte(s))`, depl && (nx.length > 0 || /Aucune actualité/.test(ac.t))]);
   await pg.click("[data-tab=marches]"); await pg.waitForTimeout(500);
   const nAll = await pg.$$eval("[data-mk]", (l) => l.length);
   await pg.fill("#mk-q", "zzzz-introuvable"); await pg.waitForTimeout(200);

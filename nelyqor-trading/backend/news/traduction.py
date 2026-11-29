@@ -38,7 +38,7 @@ log = get_logger("traduction")
 MODEL_NAME = "translate-en_fr-1_9"
 MODEL_URL = "https://argos-net.com/v1/translate-en_fr-1_9.argosmodel"
 # Empreinte du paquet officiel (mesurée par le workflow nelyqor-traduction sur le fichier publié par Argos Open Tech).
-MODEL_SHA256_EPINGLEE = ""
+MODEL_SHA256_EPINGLEE = "3a65ed83364f4e7b06e30f9dd823db1934899ed3ce839e63f46dc7b09dc797b4"  # 65 472 327 octets
 MODEL_SHA256 = os.environ.get("NELYQOR_MODELE_TRADUCTION_SHA256", MODEL_SHA256_EPINGLEE)
 MODEL_MAX_BYTES = 300 * 1024 * 1024
 RETRY_AFTER_S = 6 * 3600
@@ -198,8 +198,15 @@ class ModeleLocal:
             toks = [self.sp.encode(p, out_type=str) for p in phrases]
             outs = self.tr.translate_batch(toks, beam_size=2, max_decoding_length=256,
                                            repetition_penalty=1.1, no_repeat_ngram_size=4)
-            res.append(" ".join(self.sp.decode(o.hypotheses[0]) for o in outs).strip())
+            res.append(" ".join(detok(o.hypotheses[0]) for o in outs).strip())
         return res
+
+
+def detok(pieces: list[str]) -> str:
+    """Pièces SentencePiece -> texte : « ▁ » marque un début de mot (le décodeur de la bibliothèque laissait ces
+    marques dans le texte avec ce modèle : mesuré par le workflow nelyqor-traduction)."""
+    t = "".join(pieces).replace("\u2581", " ")
+    return re.sub(r"\s+", " ", t).strip()
 
 
 # ------------------------------------------------------------------ installation du modèle (téléchargement vérifié)
@@ -297,14 +304,18 @@ def verifier(dest: Path) -> int:  # pragma: no cover - exécuté par le workflow
     temoins = ["Bitcoin rises above $100,000 as ETF inflows hit a record.",
                "Exchange XYZ hacked, 40 million in bitcoin stolen.",
                "The SEC approved the first spot Ether ETF on Tuesday."]
-    ok = True
+    from .langue import detecter
+
+    ok = sha == MODEL_SHA256
+    tout = []
     for s in temoins:
         fr = m.traduire([s])[0]
         why = controle(s, fr)
         print(f"{s!r} -> {fr!r} ; contrôle : {why or 'ok'}")
-        from .langue import detecter
-
-        ok = ok and why is None and detecter(fr) == "fr"
+        ok = ok and why is None and "\u2581" not in fr
+        tout.append(fr)
+    print("langue détectée :", detecter(" ".join(tout)), "; empreinte conforme :", sha == MODEL_SHA256)
+    ok = ok and detecter(" ".join(tout)) == "fr"
     print("RÉSULTAT:", "OK" if ok else "ÉCHEC")
     return 0 if ok else 1
 

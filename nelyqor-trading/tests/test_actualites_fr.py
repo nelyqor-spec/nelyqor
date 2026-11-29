@@ -299,3 +299,8 @@ def test_versions_coherentes_et_coquille_revalidee():
     assert "nelyqor-shell-${VERSION}" in (fe / "sw.js").read_text()
     caddy = (ROOT / "Caddyfile").read_text()
     assert 'header @coquille Cache-Control "no-cache"' in caddy and "*.js *.css" in caddy
+
+
+def test_detokenisation_sans_marques_sentencepiece():
+    assert T.detok(["▁Bitcoin", "▁monte", "▁au", "-", "dessus", "▁de", "▁100", "▁000", "▁$"]) == "Bitcoin monte au-dessus de 100 000 $"
+    assert "▁" not in T.detok(["▁La", "▁SEC", "▁a", "▁approuvé"])

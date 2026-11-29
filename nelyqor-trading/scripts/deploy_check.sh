@@ -166,6 +166,8 @@ services:
     image: $IMAGE
   news:   # refonte graphique : service des actualités (image de TEST, jamais le tag de production)
     image: $IMAGE
+    environment:
+      NELYQOR_TRADUCTION: "0"   # le modèle réel est vérifié par le workflow nelyqor-traduction
   laboratoire:   # mise à jour « Stratégies » : un seul passage SANS téléchargement (aucun appel à Bitvavo en test)
     image: $IMAGE
     command: ["sh", "-c", "python -m backend.laboratoire.service --une-fois --sans-telechargement && exec sleep infinity"]
@@ -311,7 +313,7 @@ check "sessions : identifiant de session absent en clair de api.db" sid_not_in_d
 news_isolated() { local c m; c=$(cid news); [ -n "$c" ] && running news || return 1
   m=$(docker inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' "$c"); ! echo "$m" | grep -qE '/run/secrets|/engine|/commands|/state'; }
 news_api_ok() { local code; code=$(curl -s -o "$WORK/news.json" -w '%{http_code}' -H "Cookie: nq_session=$SID_A" "http://localhost:$PORT/api/actualites")
-  [ "$code" = 200 ] && python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if 'actualites' in d and 'disponible' in d else 1)" "$WORK/news.json"; }
+  [ "$code" = 200 ] && python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if 'actualites' in d and 'disponible' in d and 'traduction' in d else 1)" "$WORK/news.json"; }
 check "actualités : service « news » en marche, sans secret ni base du moteur" news_isolated
 check "actualités : /api/actualites répond (session requise, flux ou état vide)" news_api_ok
 news_cannot_reach_stack() {  # depuis le conteneur news : l'API, le moteur et Caddy sont INJOIGNABLES
@@ -324,6 +326,9 @@ for h,p in (('api',8000),('engine',8000),('caddy',80),('172.30.57.10',80)):
         pass
 sys.exit(1 if bad else 0)"; }
 check "actualités : réseau isolé (API, moteur et Caddy injoignables depuis le service news)" news_cannot_reach_stack
+shell_revalidated() { curl -sI "http://localhost:$PORT/app.js" | grep -qi '^cache-control: no-cache' &&
+  curl -sI "http://localhost:$PORT/" | grep -qi '^cache-control: no-cache'; }
+check "PWA : coquille (HTML, JS, CSS) toujours revalidée, jamais de mélange de versions" shell_revalidated
 check "actualités : /api/actualites refusée sans session" bash -c "[ \"\$(curl -s -o /dev/null -w '%{http_code}' http://localhost:$PORT/api/actualites)\" = 401 ]"
 # mise à jour « Stratégies » : laboratoire isolé, profils, explication des décisions, capital fictif
 labo_isolated() { local c m; c=$(cid laboratoire); [ -n "$c" ] && running laboratoire || return 1
