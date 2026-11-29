@@ -1,11 +1,11 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261202-1";
-import { ICON, LOGO } from "./icons.js?v=20261202-1";
-import { signCommand } from "./sig.js?v=20261202-1";
-import { UNITES, chandeliers, decimales, fusionDirect, nomStrategie, prixFmt, scenarios } from "./position.js?v=20261202-1";
-import { IMPACT, IMPORTANCE, MAJORS_N, PERIODES, badgeColor, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261202-1";
-import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261202-1";
+import { DEMO } from "./demo.js?v=20261202-2";
+import { ICON, LOGO } from "./icons.js?v=20261202-2";
+import { signCommand } from "./sig.js?v=20261202-2";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, nbBougies, nomStrategie, periodePossible, prixFmt, scenarios } from "./position.js?v=20261202-2";
+import { IMPACT, IMPORTANCE, MAJORS_N, PERIODES, badgeColor, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261202-2";
+import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261202-2";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -161,6 +161,8 @@ function majCard(m) {
     ${(m.historique || []).length ? `<details><summary>Historique des mises à jour</summary>${m.historique.slice(0, 10).map((h) => `<div class="row"><span class="mute">${esc(h.date.slice(0, 16).replace("T", " "))}</span><span>${esc(h.de)} → ${esc(h.vers)} · ${esc(MAJ_HIST[h.statut] || h.statut)}</span></div>`).join("")}</details>` : ""}
     <p class="reason">Version vérifiée (branche principale de GitHub et tests réussis), sauvegarde avant installation, trading réel jamais activé par une mise à jour.</p></div>`;
 }
+// PATCH 10 — période affichée indépendante de l'unité des chandeliers (défaut cohérent : 1 min → 1 h, 15 min → 24 h…)
+function perG(u) { const p = ui.posPeriode; return p && periodePossible(p, u) ? p : PERIODE_DEFAUT[u]; }
 // PATCH 10 — heure des dernières données réelles (cours et bougies) ; bougie « en cours » = non clôturée
 const hms = (t) => new Date(t).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 function majTexte(g, u, direct) {
@@ -183,13 +185,14 @@ function bindPosition() {
   const back = $("#pos-back"); if (back) back.onclick = () => go(ui.posBack || "accueil");
   document.querySelectorAll("[data-ptab]").forEach((b) => { b.onclick = () => { ui.posTab = b.dataset.ptab; render(); }; });
   document.querySelectorAll("[data-unite]").forEach((b) => { b.onclick = () => { ui.posUnite = b.dataset.unite; ui.posVue = null; render(); }; });
+  document.querySelectorAll("[data-periode-g]").forEach((b) => { b.onclick = () => { ui.posPeriode = b.dataset.periodeG; ui.posVue = null; render(); }; });
   ui.posChart = null;
   const cv = $("#pos-chart");
   if (!cv || !ui.posData) return;
   const u = ui.posUnite || "15m";
   const tip = $("#pos-tip");
   const v = ui.posVue || {};
-  ui.posChart = chandeliers(cv, bougiesPos(u), niveauxPos(), { unite: u, dec: decimales, n: v.n, fin: v.auBout ? null : v.fin,
+  ui.posChart = chandeliers(cv, bougiesPos(u), niveauxPos(), { unite: u, dec: decimales, n: v.n || nbBougies(perG(u), u), fin: v.auBout ? null : v.fin,
     maintenant: () => Date.now(), vue: (x) => { ui.posVue = x; },
     lecture: (b, enCours) => { tip.innerHTML = `<b>${esc(dateHeure(b[0]))}</b>${enCours ? ` <span class="pill sim">en cours</span>` : ""} O ${prixFmt(b[1])} · H ${prixFmt(b[2])} · B ${prixFmt(b[3])} · C <b>${prixFmt(b[4])}</b>`; } });
   const w = $("#pos-chart-wrap"), fs = $("#pos-fs"), fx = $("#pos-fs-x");
@@ -424,6 +427,7 @@ const views = {
       const u = ui.posUnite || "15m";
       body = `<div class="unites">${UNITES.map(([k, l]) => `<button type="button" class="${k === u ? "on" : ""}" data-unite="${k}">${l}</button>`).join("")}
         <button type="button" class="icon-btn" id="pos-fs" aria-label="Plein écran">⤢</button></div>
+        <div class="unites periodes-g" aria-label="Période affichée"><span class="mute">Période</span>${PERIODES_G.map(([k, l]) => `<button type="button" class="${k === perG(u) ? "on" : ""}" data-periode-g="${k}"${periodePossible(k, u) ? "" : " disabled"}>${l}</button>`).join("")}</div>
         <div class="pos-chart-wrap" id="pos-chart-wrap"><canvas id="pos-chart" aria-label="graphique en chandeliers"></canvas><button type="button" class="fs-close" id="pos-fs-x" aria-label="Quitter le plein écran">✕</button>
         <div class="pos-tip" id="pos-tip">Touchez le graphique pour lire une bougie ; pincez pour zoomer, glissez pour vous déplacer.</div></div>
         <p class="reason" id="pos-maj">${majTexte(g, u, ui.posDirect)}</p>

@@ -359,3 +359,22 @@ démo : aucun débordement horizontal, aucune erreur JavaScript.
 Tests : `tests/test_patch10_graphiques.py` (3 tests). L'attente du test du PATCH 9 sur les requêtes est mise à jour
 (changement voulu). Suite complète : 934 réussis, 1 ignoré. Affichage vérifié sur iPhone 13 (portrait, plein écran,
 paysage) avec des prix de l'ordre de PUMP : aucun débordement, aucune erreur JavaScript.
+
+**Complément PATCH 10 — ordre des bougies, période d'affichage, étiquettes.**
+- **Heures dans l'ordre inverse (15 min, et aussi 1 et 5 min) : cause confirmée.** Bitvavo renvoie les bougies de la plus
+  récente à la plus ancienne, et la version installée (PATCH 9) les publiait telles quelles.
+  - Le moteur les trie par horodatage croissant et garde **un seul** chandelier par horodatage.
+  - L'iPhone refait le même tri et le même dédoublonnage (`preparerBougies`) avant tout dessin : la plus récente est
+    toujours à droite.
+- **Période affichée indépendante de l'unité** des chandeliers :
+  - périodes : 1 h, 6 h, 24 h, 7 j, 30 j, 90 j ;
+  - une période n'est proposée que si elle donne de 6 à 300 chandeliers ;
+  - défauts : 1 min → 1 h, 5 min → 6 h, 15 min → 24 h, 1 h → 7 j, 4 h → 30 j, 1 j → 90 j.
+- **Étiquettes** d'entrée, de stop, d'objectif ET du cours actuel écartées d'au moins 20 px, avec un petit trait de rappel
+  vers leur ligne. Les graduations de l'axe s'effacent sous l'étiquette du cours.
+- **Tests** : six unités livrées à l'envers et avec doublon → ordre croissant, sans doublon, plus récente à droite.
+  Passage à minuit (date affichée). Dernier chandelier = cours actuel. Périodes par défaut valides.
+- **Vérification iPhone 13** : les six unités, sélection des périodes, lecture tactile de la bougie la plus récente à
+  droite, plein écran portrait et paysage.
+
+Suite complète : 935 réussis, 1 ignoré.

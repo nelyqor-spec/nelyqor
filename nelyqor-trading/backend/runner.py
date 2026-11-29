@@ -820,7 +820,10 @@ class Engine:
                 for iv, every in GRAPH_REFRESH_MS:
                     if now - g["ts"].get(iv, 0) >= every:
                         rows = await self.rest.candles(mk, iv, limit=300)
-                        g["bougies"][iv] = sorted([[int(r[0]), *(float(x) for x in r[1:6])] for r in rows])[-300:]
+                        # Bitvavo renvoie la plus RÉCENTE d'abord : tri croissant + un seul chandelier par horodatage
+                        # (le dernier reçu), pour que la bougie la plus récente soit toujours à droite
+                        uniques = {int(r[0]): [int(r[0]), *(float(x) for x in r[1:6])] for r in rows}
+                        g["bougies"][iv] = [uniques[t] for t in sorted(uniques)][-300:]
                         g["ts"][iv] = now
                 st = self.states.get(mk)
                 self.db.kv_set(f"graphique_{mk}", {"ts": now, "prix": float(st.last_price) if st and st.last_price

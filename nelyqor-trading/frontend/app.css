@@ -373,3 +373,5 @@ button.tx { display: flex; background: none; border: 0; border-top: 1px solid va
 /* PATCH 10 : plein écran sans défilement de la page ; graphique plus haut en paysage */
 body.no-scroll { overflow: hidden; }
 @media (orientation: landscape) { .pos-chart-wrap.fs { padding: 8px env(safe-area-inset-right) 8px env(safe-area-inset-left); } }
+.periodes-g { margin-top: 2px; } .periodes-g .mute { flex: none; font-size: 12px; margin-right: 2px; }
+.periodes-g button:disabled { opacity: .35; }

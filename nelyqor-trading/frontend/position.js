@@ -67,8 +67,28 @@ export function libelleTemps(t, pas) {
   if (d.getHours() === 0 && d.getMinutes() === 0) return j(d);
   return d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
 }
+// Bougies triées par horodatage CROISSANT, une seule par horodatage (la dernière reçue) : la plus récente à droite
+export function preparerBougies(bg) {
+  const m = new Map();
+  for (const b of bg || []) if (Array.isArray(b) && Number.isFinite(Number(b[0]))) m.set(Number(b[0]), b.map(Number));
+  return [...m.keys()].sort((a, b) => a - b).map((t) => m.get(t));
+}
+// Périodes d'affichage, indépendantes de l'unité des chandeliers ; réglage par défaut cohérent par unité
+export const PERIODES_G = [["1h", "1 h", 36e5], ["6h", "6 h", 216e5], ["24h", "24 h", 864e5], ["7j", "7 j", 6048e5],
+  ["30j", "30 j", 2592e6], ["90j", "90 j", 7776e6]];
+export const PERIODE_DEFAUT = { "1m": "1h", "5m": "6h", "15m": "24h", "1h": "7j", "4h": "30j", "1d": "90j" };
+// une période n'est proposée que si elle donne entre 6 et 300 chandeliers dans l'unité choisie
+export function periodePossible(per, unite) {
+  const p = PERIODES_G.find((x) => x[0] === per), n = p ? p[2] / DUREES[unite] : 0;
+  return n >= 6 && n <= 300;
+}
+export function nbBougies(per, unite) {
+  const p = PERIODES_G.find((x) => x[0] === per);
+  return p ? Math.round(p[2] / DUREES[unite]) : 60;
+}
 // Bougie EN FORMATION mise à jour avec le dernier cours RÉEL (ticker) s'il tombe dans sa période ; jamais de bougie créée
-export function fusionDirect(bougies, unite, direct) {
+export function fusionDirect(bg, unite, direct) {
+  const bougies = preparerBougies(bg);
   if (!bougies.length || !direct || !(direct.prix > 0)) return bougies;
   const last = bougies[bougies.length - 1], dur = DUREES[unite];
   if (!(direct.ms >= last[0] && direct.ms < last[0] + dur)) return bougies;
@@ -80,7 +100,7 @@ export function chandeliers(canvas, bougies0, niveaux0, opts = {}) {
   const ctx = canvas.getContext("2d");
   const C = { up: "#22c55e", down: "#ef4444", grid: "rgba(148,163,184,.12)", txt: "#94a3b8", blue: "#3b82f6",
     green: "#22c55e", red: "#ef4444", cur: "#34d399", stat: "#86efac" };
-  let bougies = bougies0, niveaux = niveaux0;
+  let bougies = preparerBougies(bougies0), niveaux = niveaux0;
   const st = { n: Math.min(opts.n || 60, bougies.length), fin: opts.fin && opts.fin <= bougies.length ? opts.fin : bougies.length, cx: null };
   const FONT = "11px -apple-system, system-ui, sans-serif";
   let AXE = 60;
@@ -101,13 +121,17 @@ export function chandeliers(canvas, bougies0, niveaux0, opts = {}) {
     AXE = Math.ceil(Math.max(44, ...gp.ticks.map((p) => ctx.measureText(fmt(p)).width), cur ? ctx.measureText(fmt(cur.prix, decCur)).width : 0)) + 14;
     const pw = W - AXE, ph = H - 24, TOP = 10, Y = (p) => TOP + (ph - TOP) - ((p - lo) / (hi - lo)) * (ph - TOP), bw = pw / st.n;
     const yCur = cur ? Y(cur.prix) : null;
+    // étiquettes des niveaux : jamais superposées (écartées d'au moins 20 px), la ligne reste au vrai prix
+    const pos = new Map(), tri = lv.slice().sort((a, b) => Y(a.prix) - Y(b.prix));
+    tri.forEach((l, i) => { let y = Y(l.prix); if (i) y = Math.max(y, pos.get(tri[i - 1]) + 20); pos.set(l, Math.min(y, ph - 9)); });
+    for (let i = tri.length - 2; i >= 0; i--) pos.set(tri[i], Math.min(pos.get(tri[i]), pos.get(tri[i + 1]) - 20));
     let yPrec = -1e9;
     for (const p of gp.ticks) { // grille + axe des prix ; pas de chevauchement avec l'étiquette du cours
       const y = Y(p);
       if (Math.abs(y - yPrec) < 22) continue;
       yPrec = y;
       ctx.strokeStyle = C.grid; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(pw, y); ctx.stroke();
-      if (y > 6 && y < ph - 2 && (yCur === null || Math.abs(y - yCur) > 15)) { ctx.fillStyle = C.txt; ctx.fillText(fmt(p), pw + 7, y); }
+      if (y > 6 && y < ph - 2 && (yCur === null || Math.abs(y - (cur ? pos.get(cur) : yCur)) > 15)) { ctx.fillStyle = C.txt; ctx.fillText(fmt(p), pw + 7, y); }
     }
     const ent = lv.find((l) => l.type === "entree"), cible = lv.find((l) => l.type === "tp" || l.type === "stat"), sl = lv.find((l) => l.type === "stop");
     if (ent && cible) { ctx.fillStyle = "rgba(34,197,94,.10)"; ctx.fillRect(0, Y(Math.max(ent.prix, cible.prix)), pw, Math.abs(Y(ent.prix) - Y(cible.prix))); }
@@ -124,18 +148,15 @@ export function chandeliers(canvas, bougies0, niveaux0, opts = {}) {
       } else ctx.fillRect(x - w / 2, y0, w, h);
       ctx.globalAlpha = 1;
     });
-    // étiquettes des niveaux : jamais superposées (écartées d'au moins 20 px), la ligne reste au vrai prix
-    const pos = new Map(), tri = lv.filter((l) => l.type !== "prix").sort((a, b) => Y(a.prix) - Y(b.prix));
-    tri.forEach((l, i) => { let y = Y(l.prix); if (i) y = Math.max(y, pos.get(tri[i - 1]) + 20); pos.set(l, Math.min(y, ph - 9)); });
-    for (let i = tri.length - 2; i >= 0; i--) pos.set(tri[i], Math.min(pos.get(tri[i]), pos.get(tri[i + 1]) - 20));
     for (const l of lv) { // niveaux : pointillés, étiquette à droite
-      const y = Y(l.prix), ye = l.type === "prix" ? y : Math.max(9, pos.get(l)), col = { entree: C.blue, tp: C.green, stat: C.stat, stop: C.red, prix: C.cur }[l.type];
+      const y = Y(l.prix), ye = Math.max(9, pos.get(l)), col = { entree: C.blue, tp: C.green, stat: C.stat, stop: C.red, prix: C.cur }[l.type];
       ctx.strokeStyle = col; ctx.lineWidth = l.type === "prix" ? 1 : 1.4;
       ctx.setLineDash(l.type === "prix" ? [2, 3] : l.actif === false || l.type === "stat" ? [2, 4] : [6, 4]);
       ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(pw, y); ctx.stroke(); ctx.setLineDash([]); ctx.lineWidth = 1;
       const val = fmt(l.prix, Math.max(gp.dec, opts.dec(l.prix)));
       const t = l.type === "prix" ? val : `${l.label} ${val}`, tw = ctx.measureText(t).width + 10;
       const xl = l.type === "prix" ? pw + 1 : Math.max(0, pw - tw - 4);
+      if (Math.abs(ye - y) > 1) { ctx.strokeStyle = col; ctx.beginPath(); ctx.moveTo(l.type === "prix" ? pw : xl + tw, y); ctx.lineTo(l.type === "prix" ? pw + 4 : xl + tw + 4, ye); ctx.stroke(); }
       ctx.fillStyle = col; ctx.globalAlpha = l.type === "prix" ? 1 : 0.9;
       ctx.fillRect(xl, ye - 9, l.type === "prix" ? AXE - 1 : tw, 18); ctx.globalAlpha = 1;
       ctx.fillStyle = l.type === "prix" || l.type === "stat" ? "#04121a" : "#fff";
@@ -185,7 +206,7 @@ export function chandeliers(canvas, bougies0, niveaux0, opts = {}) {
     // nouvelles données SANS réinitialiser le zoom ni la position (collé au présent si on y était)
     maj(nb, nn) {
       const auBout = st.fin === bougies.length;
-      bougies = nb || bougies; niveaux = nn || niveaux;
+      bougies = nb ? preparerBougies(nb) : bougies; niveaux = nn || niveaux;
       st.n = Math.min(st.n, bougies.length) || Math.min(60, bougies.length);
       st.fin = auBout ? bougies.length : Math.min(st.fin, bougies.length);
       redessiner();
