@@ -311,6 +311,16 @@ news_api_ok() { local code; code=$(curl -s -o "$WORK/news.json" -w '%{http_code}
   [ "$code" = 200 ] && python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if 'actualites' in d and 'disponible' in d else 1)" "$WORK/news.json"; }
 check "actualités : service « news » en marche, sans secret ni base du moteur" news_isolated
 check "actualités : /api/actualites répond (session requise, flux ou état vide)" news_api_ok
+news_cannot_reach_stack() {  # depuis le conteneur news : l'API, le moteur et Caddy sont INJOIGNABLES
+  dc exec -T news python -c "import socket,sys
+bad=[]
+for h,p in (('api',8000),('engine',8000),('caddy',80),('172.30.57.10',80)):
+    try:
+        socket.create_connection((h,p),timeout=3).close(); bad.append(h)
+    except OSError:
+        pass
+sys.exit(1 if bad else 0)"; }
+check "actualités : réseau isolé (API, moteur et Caddy injoignables depuis le service news)" news_cannot_reach_stack
 check "actualités : /api/actualites refusée sans session" bash -c "[ \"\$(curl -s -o /dev/null -w '%{http_code}' http://localhost:$PORT/api/actualites)\" = 401 ]"
 
 # ------------------------------------------------------------------ 5. interruptions réseau

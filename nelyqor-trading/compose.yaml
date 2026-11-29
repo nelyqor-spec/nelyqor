@@ -113,6 +113,9 @@ services:
       NELYQOR_NEWS_INTERVAL_S: ${NELYQOR_NEWS_INTERVAL_S:-900}
     volumes:
       - news_data:/news
+    # réseau PROPRE (audit avant fusion) : accès à internet pour les flux publics, AUCUN accès au moteur, à l'API,
+    # à Caddy ni à un autre conteneur de la pile (ils sont sur le réseau « default »)
+    networks: [actualites]
     deploy:
       resources:
         limits: {cpus: "0.25", memory: 200M}
@@ -189,6 +192,7 @@ networks:
   default:
     ipam:
       config: [{subnet: 172.30.57.0/24}]   # adresse fixe de Caddy (--forwarded-allow-ips de l'API)
+  actualites: {}   # service « news » seul (isolé du moteur et de l'API)
 
 volumes:
   engine_state:

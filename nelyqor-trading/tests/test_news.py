@@ -106,6 +106,7 @@ def test_engine_never_depends_on_news():
     comp = (root / "compose.yaml").read_text()
     news = comp.split("\n  news:\n")[1].split("\n  caddy:\n")[0]
     assert "secrets:" not in news and "engine_data" not in news and "commands" not in news
+    assert "networks: [actualites]" in news  # réseau propre : aucun accès au moteur ni à l'API
     assert "news_data:/news:ro" in comp  # API : lecture seule
     engine = comp.split("\n  engine:\n")[1].split("\n  api:\n")[0]
     assert "news" not in engine
