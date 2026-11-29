@@ -284,3 +284,18 @@ def test_reel_modele_local_empreinte_epinglee_et_traduction(tmp_path, monkeypatc
         assert detecter(c["titre_fr"] + " " + (c["extrait_fr"] or "")) == "fr"
         assert c["resume_fr"] and 2 <= len(c["resume_fr"]) <= 4
     assert "40" in out["actualites"][0]["titre_fr"] or "40" in out["actualites"][1]["titre_fr"]
+
+
+# ------------------------------------------------------------------ cache navigateur : jamais de mélange de versions
+def test_versions_coherentes_et_coquille_revalidee():
+    import re
+    fe = ROOT / "frontend"
+    v = re.search(r'const VERSION = "([^"]+)"', (fe / "sw.js").read_text()).group(1)
+    html = (fe / "index.html").read_text()
+    assert f'href="app.css?v={v}"' in html and f'src="app.js?v={v}"' in html
+    app = (fe / "app.js").read_text()
+    imports = re.findall(r'from "\./([a-z]+\.js)(\?v=[^"]*)?"', app)
+    assert imports and all(q == f"?v={v}" for _, q in imports), imports
+    assert "nelyqor-shell-${VERSION}" in (fe / "sw.js").read_text()
+    caddy = (ROOT / "Caddyfile").read_text()
+    assert 'header @coquille Cache-Control "no-cache"' in caddy and "*.js *.css" in caddy

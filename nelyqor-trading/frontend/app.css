@@ -284,3 +284,22 @@ ul.why { margin: 6px 0; padding-left: 18px; } ul.why li { margin: 4px 0; line-he
 .pil h3 { margin: 0 0 4px; font-size: 15px; display: flex; justify-content: space-between; gap: 8px; align-items: center; }
 .cap-add { display: flex; gap: 8px; align-items: center; } .cap-add input { flex: 1; min-width: 0; }
 .cap-add button.btn { width: auto; flex: none; margin: 0; padding: 12px 14px; }
+
+/* ---------------------------------------------------------------- actualités compactes et dépliables (FR) */
+.card.news { padding: 10px 12px; margin: 8px 0; }
+.news-row { display: flex; gap: 10px; align-items: center; width: 100%; background: none; border: 0; padding: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.card.news .news-tile { width: 40px; height: 40px; border-radius: 11px; }
+.card.news .news-tile img { width: 26px; height: 26px; } .card.news .news-tile svg { width: 21px; height: 21px; }
+.news-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.card.news .news-title { font-size: 15px; font-weight: 650; line-height: 1.28; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.card.news.open .news-title { -webkit-line-clamp: unset; display: block; }
+.card.news .news-meta { font-size: 12px; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 5px; }
+.imp { font-size: 11px; font-weight: 750; padding: 1px 7px; border-radius: 999px; background: var(--card2); color: var(--mute); flex: none; }
+.imp.good { background: var(--good-bg); color: var(--good); } .imp.bad { background: var(--alert-bg); color: var(--bad); } .imp.info { background: var(--chip); color: var(--chip-text); }
+.dotimp { width: 7px; height: 7px; border-radius: 50%; background: var(--line); flex: none; }
+.dotimp.warn { background: var(--warn); } .dotimp.info { background: var(--accent); }
+.vo { font-size: 10px; font-weight: 700; border: 1px solid var(--line); border-radius: 5px; padding: 0 4px; }
+.news-chev { flex: none; color: var(--mute); transition: transform .15s; } .news-chev svg { width: 18px; height: 18px; }
+.card.news.open .news-chev { transform: rotate(90deg); }
+.news-more { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 6px; }
+.news-more .reason { margin: 6px 0; } ul.why.resume li { font-size: 14px; }

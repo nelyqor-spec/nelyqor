@@ -28,8 +28,8 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.13", cache: pip, cache-dependency-path: nelyqor-trading/requirements.lock}
       - run: pip install -r requirements.lock
-      - name: Modèle réel : empreinte, traduction témoin, contrôle de fidélité
+      - name: "Modèle réel — empreinte, traduction témoin, contrôle de fidélité"
         run: python -m backend.news.traduction "$RUNNER_TEMP/traduction"
-      - name: Chaîne complète (empreinte épinglée, cache, enrichissement) sur le modèle réel
+      - name: "Chaîne complète (empreinte épinglée, cache, enrichissement) sur le modèle réel"
         env: {NELYQOR_TRADUCTION_REELLE: "1"}
         run: python -m pytest tests/test_actualites_fr.py -q -p no:warnings -k reel

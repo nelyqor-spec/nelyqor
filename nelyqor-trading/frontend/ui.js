@@ -56,7 +56,8 @@ export function relTime(ms, now = Date.now()) {
 }
 
 export const IMPACT = {
-  positif: ["Positif", "good"], negatif: ["Négatif", "bad"], neutre: ["Neutre", "info"], indetermine: ["Indéterminé", ""],
+  haussier: ["Haussier", "good"], baissier: ["Baissier", "bad"], neutre: ["Neutre", "info"], indetermine: ["Indéterminé", ""],
+  positif: ["Haussier", "good"], negatif: ["Baissier", "bad"], // flux d'une version précédente
 };
 export const IMPORTANCE = { elevee: ["Importance élevée", "warn"], moyenne: ["Importance moyenne", "info"], faible: ["Importance faible", ""] };
 
@@ -65,7 +66,8 @@ export function filterNews(items, filtre = "toutes", mine = []) {
   const m = new Set((mine || []).map((x) => baseOf(x)));
   return (items || []).filter((n) => {
     if (filtre === "importantes") return n.importance === "elevee";
-    if (filtre === "risques") return n.impact === "negatif";
+    if (filtre === "risques") return n.impact === "baissier" || n.impact === "negatif";
+    if (filtre === "haussieres") return n.impact === "haussier" || n.impact === "positif";
     if (filtre === "mescryptos") return (n.cryptos || []).some((c) => m.has(String(c).toUpperCase()));
     return true;
   });

@@ -52,6 +52,10 @@
 	# servir un JavaScript piégé qui capterait la phrase de signature saisie dans l'iPhone.
 	handle {
 		root * /srv/frontend
+		# toujours revalider la coquille (HTML, CSS, JS, service worker, manifeste) : jamais un mélange d'anciennes et
+		# de nouvelles versions après une mise à jour ; les ressources versionnées (?v=) changent d'adresse
+		@coquille path / /index.html /sw.js /manifest.webmanifest *.js *.css
+		header @coquille Cache-Control "no-cache"
 		file_server
 	}
 }

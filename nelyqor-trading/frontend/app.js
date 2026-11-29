@@ -1,10 +1,10 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js";
-import { ICON, LOGO } from "./icons.js";
-import { signCommand } from "./sig.js";
-import { IMPACT, IMPORTANCE, MAJORS_N, badgeColor, baseOf, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js";
-import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js";
+import { DEMO } from "./demo.js?v=20261129-2";
+import { ICON, LOGO } from "./icons.js?v=20261129-2";
+import { signCommand } from "./sig.js?v=20261129-2";
+import { IMPACT, IMPORTANCE, MAJORS_N, badgeColor, baseOf, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261129-2";
+import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261129-2";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -21,7 +21,7 @@ let tab = "accueil";
 let lastStatus = null;
 let NOMS = null;
 const store = { get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (_) { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) { /* privé */ } } };
-const ui = { mFiltre: "tous", mQ: "", mOpen: new Set(), mData: null, nFiltre: "toutes", nData: null, held: [] };
+const ui = { mFiltre: "tous", mQ: "", mOpen: new Set(), mData: null, nFiltre: "toutes", nData: null, nOpen: new Set(), held: [] };
 
 async function api(path, opts = {}) {
   if (demo) return DEMO(path);
@@ -280,8 +280,8 @@ const views = {
     const f = ui.nFiltre;
     const fb = (k, t) => `<button data-nfiltre="${k}" class="${f === k ? "on" : ""}">${t}</button>`;
     return `${pageHead(icoBox(ICON.robot), "Actualités", "Actualités détectées et filtrées par le robot", q("actus"))}
-    <div class="filters">${fb("toutes", "Toutes")}${fb("importantes", "Importantes")}${fb("risques", "Risques")}${fb("mescryptos", "Mes cryptos")}</div>
-    <p class="reason">${esc(n.note || "")}${n.genere_ms ? ` Mise à jour : ${esc(relTime(n.genere_ms))}.` : ""}</p>
+    <div class="filters">${fb("toutes", "Toutes")}${fb("importantes", "Importantes")}${fb("risques", "Baissières")}${fb("haussieres", "Haussières")}${fb("mescryptos", "Mes cryptos")}</div>
+    <p class="reason">${esc(n.note || "")}${n.genere_ms ? ` Mise à jour : ${esc(relTime(n.genere_ms))}.` : ""}${n.traduction && !n.traduction.disponible ? " Traduction momentanément indisponible : certains textes restent en langue originale (VO)." : ""} Touchez une actualité pour l'analyse complète.</p>
     <div id="news-list">${newsList()}</div>
     ${n.regles && Object.keys(n.regles).length ? `<button class="btn ghost" id="btn-news-rules">${ICON.info} Comment l'impact et l'importance sont-ils établis ?</button>` : ""}`;
   },
@@ -481,6 +481,18 @@ function newsTile(n) {
   return `<span class="news-tile">${ic}</span>`;
 }
 
+// Date de PUBLICATION (déclarée par la source) et date de RÉCUPÉRATION par le robot : toujours distinctes.
+const dateLigne = (a) => `${a.date_publication_ms ? `Publié ${relTime(a.date_publication_ms)}` : "Date de publication inconnue"}`;
+function tradNote(a) {
+  const t = (a.traduction || {}).statut;
+  if (t === "original_fr") return "Article en français (texte original).";
+  if (t === "traduit" || t === "cache") return `Traduction automatique locale${a.traduction.moteur && t === "traduit" ? ` (${esc(a.traduction.moteur)})` : ""} : titre et extrait seulement.`;
+  if (t === "rejetee") return "Traduction rejetée par le contrôle de fidélité : texte original affiché.";
+  if (t === "langue_non_prise_en_charge") return "Langue non prise en charge : texte original affiché.";
+  if (t === "en_attente") return "Traduction en cours : texte original affiché pour l'instant.";
+  return "Traduction indisponible : texte original affiché.";
+}
+
 function newsList() {
   const n = ui.nData || {};
   if (!n.disponible) return `<div class="card empty">${ICON.news}<p>${esc(n.note || "Aucune actualité disponible.")}</p></div>`;
@@ -490,13 +502,25 @@ function newsList() {
     const [il, ic] = IMPACT[a.impact] || IMPACT.indetermine;
     const [pl, pc] = IMPORTANCE[a.importance] || IMPORTANCE.faible;
     const url = safeHttps(a.url);
-    return `<article class="card" data-news="${esc(a.id)}"><div class="news-head">${newsTile(a)}<div style="flex:1;min-width:0">
-      <p class="news-title">${esc(a.titre)}</p>
-      <div class="news-meta">${esc(a.source)} · ${esc(relTime(a.date_ms))} <span title="${esc(a.date_type)}">(${paris(a.date_ms)})</span></div></div></div>
-      <div class="chips"><span class="chip ${ic}">Impact : ${il}</span><span class="chip ${pc}">${pl}</span>${(a.cryptos || []).map((c) => `<span class="chip">${esc(c)}</span>`).join("")}${(a.themes || []).map((t) => `<span class="chip">${esc(t)}</span>`).join("")}</div>
-      ${a.extrait ? `<p class="news-sum"><span class="mute">Extrait de la source :</span> ${esc(a.extrait)}</p>` : ""}
-      ${(a.analyse || []).length ? `<div class="robot-box">${ICON.robot}<div><b>Analyse du robot</b><ul>${a.analyse.map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div></div>` : ""}
-      ${url ? `<a class="link" href="${esc(url)}" target="_blank" rel="noopener noreferrer nofollow"><span>Lire l'article original</span>${ICON.external}</a>` : `<p class="reason">Lien non sécurisé (non HTTPS) : non proposé.</p>`}
+    const open = ui.nOpen.has(a.id);
+    const titre = a.titre_fr || a.titre;
+    const fr = !!a.titre_fr;
+    const cr = (a.cryptos || []).slice(0, 3);
+    return `<article class="card news${open ? " open" : ""}" data-news="${esc(a.id)}">
+      <button type="button" class="news-row" data-nx="${esc(a.id)}" aria-expanded="${open}">
+        ${newsTile(a)}
+        <span class="news-main"><span class="news-title"${fr ? "" : ' lang="en"'}>${esc(titre)}</span>
+          <span class="news-meta"><span class="imp ${ic}">${il}</span><span class="dotimp ${pc}" title="${esc(pl)}"></span>${esc(a.source)} · ${esc(relTime(a.date_publication_ms || a.date_ms))}${cr.length ? " · " + cr.map((c) => esc(c)).join(" ") : ""}${fr ? "" : ` · <span class="vo">VO</span>`}</span></span>
+        <span class="news-chev" aria-hidden="true">${ICON.chevron}</span></button>
+      <div class="news-more"${open ? "" : " hidden"}>
+        ${(a.resume_fr || []).length ? `<ul class="why resume">${a.resume_fr.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : `${a.extrait ? `<p class="news-sum" lang="en"><span class="mute">Extrait (original) :</span> ${esc(a.extrait)}</p>` : ""}`}
+        <p class="reason"><b>Impact potentiel ${esc(il.toLowerCase())}</b> — ${esc(a.impact_explication || "règle non disponible pour cet article")}. Ni prévision, ni conseil.</p>
+        <p class="reason"><b>Fiabilité</b> : ${esc((a.fiabilite || {}).libelle || "")}${(a.editeurs || []).length ? ` (${a.editeurs.map((e) => esc(e)).join(", ")})` : ""}</p>
+        ${(a.analyse || []).length ? `<p class="reason"><b>Constats du robot</b> : ${a.analyse.map((x) => esc(x)).join(" · ")}</p>` : ""}
+        <p class="reason">${dateLigne(a)}${a.date_publication_ms ? ` (${paris(a.date_publication_ms)})` : ""} · récupéré par le robot ${esc(relTime(a.date_recuperation_ms))}${a.date_recuperation_ms ? ` (${paris(a.date_recuperation_ms)})` : ""}</p>
+        <p class="reason">${tradNote(a)}${fr && a.titre_fr !== a.titre ? ` Titre original : <span lang="en">« ${esc(a.titre)} »</span>` : ""}</p>
+        ${url ? `<a class="link" href="${esc(url)}" target="_blank" rel="noopener noreferrer nofollow"><span>Lire l'article original</span>${ICON.external}</a>` : `<p class="reason">Lien non sécurisé (non HTTPS) : non proposé.</p>`}
+      </div>
     </article>`;
   }).join("");
 }
@@ -505,11 +529,23 @@ function bindLists() {
   const q = $("#mk-q");
   if (q) q.oninput = () => { ui.mQ = q.value; $("#mk-list").innerHTML = marketList(); bindListItems(); };
   document.querySelectorAll("[data-mfiltre]").forEach((b) => { b.onclick = () => { ui.mFiltre = b.dataset.mfiltre; document.querySelectorAll("[data-mfiltre]").forEach((x) => x.classList.toggle("on", x === b)); $("#mk-list").innerHTML = marketList(); bindListItems(); }; });
-  document.querySelectorAll("[data-nfiltre]").forEach((b) => { b.onclick = () => { ui.nFiltre = b.dataset.nfiltre; document.querySelectorAll("[data-nfiltre]").forEach((x) => x.classList.toggle("on", x === b)); $("#news-list").innerHTML = newsList(); }; });
+  document.querySelectorAll("[data-nfiltre]").forEach((b) => { b.onclick = () => { ui.nFiltre = b.dataset.nfiltre; document.querySelectorAll("[data-nfiltre]").forEach((x) => x.classList.toggle("on", x === b)); $("#news-list").innerHTML = newsList(); bindNews(); }; });
+  bindNews();
   const rules = $("#btn-news-rules");
   if (rules) rules.onclick = () => { const r = (ui.nData && ui.nData.regles) || {}; sheet(`<h2>Impact et importance</h2>${Object.entries(r).map(([k, v]) => `<p class="help"><b>${esc(k[0].toUpperCase() + k.slice(1))}</b> : ${esc(v)}</p>`).join("")}`); };
   bindListItems();
 }
+// Actualités : chaque carte se déplie sur place (aucun rechargement, la position de lecture est conservée).
+function bindNews() {
+  document.querySelectorAll("[data-nx]").forEach((b) => { b.onclick = () => {
+    const k = b.dataset.nx; const art = b.closest("article"); const more = art && art.querySelector(".news-more");
+    if (!more) return;
+    const open = more.hidden;
+    more.hidden = !open; art.classList.toggle("open", open); b.setAttribute("aria-expanded", String(open));
+    if (open) ui.nOpen.add(k); else ui.nOpen.delete(k);
+  }; });
+}
+
 function bindListItems() {
   document.querySelectorAll("[data-mk-open]").forEach((b) => { b.onclick = () => { const k = b.dataset.mkOpen; if (ui.mOpen.has(k)) ui.mOpen.delete(k); else ui.mOpen.add(k); $("#mk-list").innerHTML = marketList(); bindListItems(); }; });
   document.querySelectorAll("[data-fav]").forEach((b) => { b.onclick = () => { store.set("favoris", toggleFavori(store.get("favoris", []), b.dataset.fav)); $("#mk-list").innerHTML = marketList(); bindListItems(); }; });

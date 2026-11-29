@@ -59,7 +59,9 @@ console.log(JSON.stringify({
 }));""")
     assert (out["imp"], out["risk"], out["mine"], out["all"]) == (1, 1, 1, 2)
     assert out["https"] == "https://ex.com/a" and out["js"] is None and out["http"] is None
-    assert out["labels"] == ["positif", "negatif", "neutre", "indetermine"] and out["rel"] == "il y a 3 h"
+    # mise à jour « Actualités en français » : 4 classes d'impact ; anciens libellés relus pour compatibilité
+    assert out["labels"] == ["haussier", "baissier", "neutre", "indetermine", "positif", "negatif"]
+    assert out["rel"] == "il y a 3 h"
     assert out["lp"] is None and out["lp2"] is True and out["badge"]
 
 
