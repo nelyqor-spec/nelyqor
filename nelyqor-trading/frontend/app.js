@@ -1,10 +1,11 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261130-2";
-import { ICON, LOGO } from "./icons.js?v=20261130-2";
-import { signCommand } from "./sig.js?v=20261130-2";
-import { IMPACT, IMPORTANCE, MAJORS_N, PERIODES, badgeColor, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261130-2";
-import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261130-2";
+import { DEMO } from "./demo.js?v=20261201-1";
+import { ICON, LOGO } from "./icons.js?v=20261201-1";
+import { signCommand } from "./sig.js?v=20261201-1";
+import { UNITES, chandeliers, nomStrategie, prixFmt, scenarios } from "./position.js?v=20261201-1";
+import { IMPACT, IMPORTANCE, MAJORS_N, PERIODES, badgeColor, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261201-1";
+import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261201-1";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -47,7 +48,8 @@ async function noms() {
 function coin(sym, sm = false) {
   const b = baseOf(sym);
   if (NOMS && NOMS[b]) return `<img class="coin${sm ? " sm" : ""}" src="crypto/${esc(b.toLowerCase())}.svg" alt="" loading="lazy">`;
-  return `<span class="coin badge${sm ? " sm" : ""}" style="background:${badgeColor(b)}" aria-hidden="true">${esc(b.slice(0, 4))}</span>`;
+  const t = b.slice(0, 4);  // PATCH 9 : symbole de 4 lettres réduit pour rester DANS le cercle (ex. PUMP)
+  return `<span class="coin badge${sm ? " sm" : ""}${t.length >= 4 ? " l4" : ""}" style="background:${badgeColor(b)}" aria-hidden="true">${esc(t)}</span>`;
 }
 
 // La signature utilise la PHRASE DE SIGNATURE, distincte du mot de passe de connexion et jamais envoyée :
@@ -159,6 +161,26 @@ function majCard(m) {
     ${(m.historique || []).length ? `<details><summary>Historique des mises à jour</summary>${m.historique.slice(0, 10).map((h) => `<div class="row"><span class="mute">${esc(h.date.slice(0, 16).replace("T", " "))}</span><span>${esc(h.de)} → ${esc(h.vers)} · ${esc(MAJ_HIST[h.statut] || h.statut)}</span></div>`).join("")}</details>` : ""}
     <p class="reason">Version vérifiée (branche principale de GitHub et tests réussis), sauvegarde avant installation, trading réel jamais activé par une mise à jour.</p></div>`;
 }
+function bindPosition() {
+  document.querySelectorAll("[data-pos]").forEach((b) => { b.onclick = () => {
+    ui.pos = b.dataset.pos; ui.posTab = "graphique"; if (tab !== "position") ui.posBack = tab; go("position");
+  }; });
+  const back = $("#pos-back"); if (back) back.onclick = () => go(ui.posBack || "accueil");
+  document.querySelectorAll("[data-ptab]").forEach((b) => { b.onclick = () => { ui.posTab = b.dataset.ptab; render(); }; });
+  document.querySelectorAll("[data-unite]").forEach((b) => { b.onclick = () => { ui.posUnite = b.dataset.unite; render(); }; });
+  const cv = $("#pos-chart");
+  if (!cv || !ui.posData) return;
+  const u = ui.posUnite || "15m", bg = ((ui.posData.graphique || {}).bougies || {})[u] || [];
+  const tip = $("#pos-tip");
+  const fmtH = (t) => new Date(t).toLocaleString("fr-FR", u === "1d" ? { day: "2-digit", month: "2-digit" } : u === "4h" ? { day: "2-digit", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
+  const ch = chandeliers(cv, bg, ui.posNiveaux || [], { fmt: (p) => prixFmt(p).replace("\u00a0€", ""), heure: fmtH,
+    lecture: (b) => { tip.innerHTML = `<b>${esc(dateHeure(b[0]))}</b> O ${prixFmt(b[1])} · H ${prixFmt(b[2])} · B ${prixFmt(b[3])} · C <b>${prixFmt(b[4])}</b>`; } });
+  const fs = $("#pos-fs");
+  if (fs) fs.onclick = () => { $("#pos-chart-wrap").classList.toggle("fs"); ch.dessiner(); };
+  const w = $("#pos-chart-wrap");
+  const fx = $("#pos-fs-x");
+  if (fx) fx.onclick = () => { w.classList.remove("fs"); ch.dessiner(); };
+}
 function bindMaj(cmd) {
   const b = $("#btn-maj");
   if (!b) return;
@@ -258,21 +280,36 @@ function alertsCard(st, pf, inc) {
 }
 
 function protLine(r) {
-  if (r.statut === "actif") return `<span class="prot-ok">✔ Stop actif chez l'échange${r.declencheur ? " · déclenchement " + esc(r.declencheur) : ""}</span>`;
+  if (r.statut === "actif") return `<span class="prot-ok">✔ Stop actif chez l'échange${r.declencheur ? " · déclenchement " + prixFmt(r.declencheur) : ""}</span>`;
   return `<span class="prot-ko">⚠ NON PROTÉGÉE${r.statut === "inconnue" ? " (protection non confirmée)" : ""}</span>`;
 }
 
-function positionsCard(pf) {
+// PATCH 9 — cartes de positions (maquette validée) : logo, cours, prix moyen d'achat, rendement latent, stratégie,
+// protection, flèche vers la fiche. Un stop théorique n'est jamais présenté comme actif.
+const pxOf = (mk, m) => { const r = ((mk && mk.rows) || []).find((x) => x.market === m); return r && r.price ? Number(r.price) : null; };
+function positionsCard(pf, mk) {
   const rows = positionRows(pf);
-  return `<div class="card" id="positions"><div class="card-t">${ICON.wallet}<span class="grow">Positions ouvertes</span>${q("positions")}</div>
-    ${rows.length ? rows.map((r) => `<div class="pos ${r.statut === "actif" ? "ok" : "ko"}" data-market="${esc(r.marche)}" data-statut="${r.statut}">
-      <div class="pos-head">${coin(r.marche, true)}<b>${esc(r.marche)}</b>${r.mode === "real" ? ` <span class="pill real">RÉEL</span>` : ""}</div>
+  return `<div class="card" id="positions"><div class="card-t">${ICON.wallet}<span class="grow">Positions ouvertes (${rows.length})</span>${q("positions")}</div>
+    ${rows.length ? rows.map((r) => {
+      const cur = pxOf(mk, r.marche), avg = Number(r.cout_moyen_eur), lat = cur && avg > 0 ? cur / avg - 1 : null;
+      const ok = r.statut === "actif";
+      return `<button type="button" class="pos ${ok ? "ok" : "ko"}" data-market="${esc(r.marche)}" data-statut="${r.statut}" data-pos="${esc(r.marche)}">
+      <div class="pos-head">${coin(r.marche)}<div class="pos-id"><b>${esc(r.marche)}</b>${r.mode === "real" ? ` <span class="pill real">RÉEL</span>` : ""}
+        <span class="mute">${ICON.markets} ${esc(r.strategie ? nomStrategie(r.strategie) : "stratégie inconnue")}</span></div>
+        <span class="pill ${ok ? "ok" : "inc"}">${ok ? `${ICON.shield} Protégée` : `${ICON.alert} Non protégée`}</span>${ICON.chevron}</div>
+      <div class="pos-px"><b>${cur ? prixFmt(cur) : "cours indisponible"}</b>${lat !== null ? `<b class="${cls(lat)}">${spct(lat)}</b>` : ""}</div>
+      <div class="row mute"><span>Qté : ${r.quantite ? Number(r.quantite).toLocaleString("fr-FR", { maximumFractionDigits: 8 }) : "—"}</span><span>Entrée : ${prixFmt(r.cout_moyen_eur)}</span></div>
       <div class="prot">${protLine(r)}</div>
-      <div class="row mute"><span>${r.quantite ? `quantité ${esc(r.quantite)}` : ""}${r.cout_moyen_eur ? ` · prix moyen d'achat ${eur(r.cout_moyen_eur)}` : ""}</span>
-        <span>${r.strategie ? esc(r.strategie) : ""}${r.stop_vise && Number(r.stop_vise) ? ` · stop visé ${esc(Number(r.stop_vise).toPrecision(6))} (calcul, pas une protection)` : ""}</span></div>
-      ${r.statut !== "actif" && r.raison ? `<p class="reason">${esc(r.raison)}</p>` : ""}</div>`).join("")
-    : `<p class="mute">Aucune position ouverte.</p>`}
+      ${!ok ? `<p class="reason bad">⚠ NON PROTÉGÉE : ${esc(r.raison || "raison non publiée par le robot")}${r.stop_vise && Number(r.stop_vise) ? ` — stop visé ${prixFmt(r.stop_vise)} : calcul, PAS un ordre actif` : ""}</p>` : ""}</button>`;
+    }).join("") : `<p class="mute">Aucune position ouverte.</p>`}
   </div>`;
+}
+function clotureesCard(c) {
+  const l = (c && c.positions) || [];
+  if (!l.length) return "";
+  return `<div class="card" id="cloturees"><div class="card-t">${ICON.swap}<span class="grow">Positions clôturées</span></div>
+    ${l.slice(0, 8).map((x) => `<button type="button" class="tx" data-pos="${esc(x.marche)}">${coin(x.marche, true)}<div class="id"><b>${esc(x.marche)}</b><span>${paris(x.ouverture_ms)} → ${paris(x.cloture_ms)}</span></div>
+      <div class="amt"><b class="${cls(x.resultat_eur)}">${eur(x.resultat_eur)}</b><div class="mute">${x.rendement !== null ? spct(x.rendement) : ""} · frais ${eur(x.frais_eur)}</div></div></button>`).join("")}</div>`;
 }
 
 function txRow(x) {
@@ -332,11 +369,84 @@ function labCard(suivi) {
 
 // ---------------------------------------------------------------- vues
 const views = {
+  // PATCH 9 — fiche détaillée d'une position (maquette validée) : Graphique, Détails, Analyse, Historique
+  async position() {
+    const m = ui.pos;
+    const [d, pf] = await Promise.all([api(`/api/positions/${encodeURIComponent(m)}`), api("/api/portfolio").catch(() => ({}))]);
+    ui.posData = d;
+    const row = positionRows(pf).find((r) => r.marche === m);
+    const det = (pf.positions_detail || {})[m] || {};
+    const g = d.graphique || {}, o = d.ouverture || null, od = (o && o.details) || {};
+    const cur = g.prix || pxOf(ui.mkCache, m), avg = Number(det.cout_moyen_eur || 0), qte = Number(det.quantite || 0);
+    const actif = !!(row && row.statut === "actif");
+    const stopPx = actif ? Number(row.declencheur) : Number((d.meta || {}).stop || od.stop || 0);
+    const objectif = od.objectifs && od.objectifs.prix_favorable ? Number(od.objectifs.prix_favorable) : null;
+    const sc = scenarios({ qte, cout: det.cout_eur || (qte && avg ? qte * avg : null), frais: d.frais_taux, stop: stopPx, stopActif: actif, tp: null, objectif });
+    const lat = cur && avg ? cur / avg - 1 : null, latEur = cur && qte ? qte * cur - Number(det.cout_eur || 0) : null;
+    const tabs = [["graphique", "Graphique"], ["details", "Détails"], ["analyse", "Analyse"], ["historique", "Historique"]];
+    const t = ui.posTab || "graphique";
+    const age = o ? Math.max(0, Date.now() - o.ts) : null;
+    const duree = age === null ? "—" : age < 3600e3 ? `${Math.round(age / 60e3)} min` : age < 86400e3 ? `${(age / 3600e3).toFixed(1).replace(".", ",")} h` : `${(age / 86400e3).toFixed(1).replace(".", ",")} j`;
+    const ln = (ic, k, v) => `<div class="drow">${ic}<span>${k}</span><b>${v}</b></div>`;
+    let body = "";
+    if (t === "graphique") {
+      const u = ui.posUnite || "15m";
+      body = `<div class="unites">${UNITES.map(([k, l]) => `<button type="button" class="${k === u ? "on" : ""}" data-unite="${k}">${l}</button>`).join("")}
+        <button type="button" class="icon-btn" id="pos-fs" aria-label="Plein écran">⤢</button></div>
+        <div class="pos-chart-wrap" id="pos-chart-wrap"><canvas id="pos-chart" aria-label="graphique en chandeliers"></canvas><button type="button" class="fs-close" id="pos-fs-x" aria-label="Quitter le plein écran">✕</button>
+        <div class="pos-tip" id="pos-tip">Touchez le graphique pour lire une bougie ; pincez pour zoomer, glissez pour vous déplacer.</div></div>
+        ${(g.bougies && (g.bougies[u] || []).length) ? "" : `<p class="mute">Bougies pas encore publiées par le moteur pour cette unité (mise à jour chaque minute, positions détenues seulement).</p>`}
+        <p class="reason">Ligne bleue : prix moyen d'entrée. Rouge : stop ${actif ? "ACTIF chez l'échange" : "visé, NON actif"}. ${objectif ? "Vert pointillé : objectif STATISTIQUE (pas un ordre)." : ""} Aucun Take Profit fixe : sortie dynamique.</p>`;
+    } else if (t === "details") {
+      body = `<div class="card dl">
+        ${ln(ICON.markets, "Prix d'entrée (moyen)", prixFmt(avg))}${ln(ICON.coins, "Prix actuel", prixFmt(cur))}
+        ${ln(ICON.target, "Sortie prévue (Take Profit)", "aucune · sortie dynamique")}
+        ${objectif ? ln(ICON.target, "Objectif statistique (non actif)", prixFmt(objectif)) : ""}
+        ${ln(ICON.shield, `Sortie de sécurité (Stop Loss)`, stopPx ? `${prixFmt(stopPx)} ${actif ? "· actif" : "· NON actif"}` : "—")}
+        ${ln(ICON.wallet, "Montant engagé (frais inclus)", eur(det.cout_eur))}${ln(ICON.layers, "Quantité", det.quantite ? Number(det.quantite).toLocaleString("fr-FR", { maximumFractionDigits: 8 }) : "—")}
+        ${ln(ICON.scale, "Gain / perte latent", latEur !== null ? `<span class="${cls(latEur)}">${eur(latEur)} (${spct(lat)})</span>` : "—")}
+        ${ln(ICON.coins, "Frais estimés (vente)", cur && qte ? "≈ " + eur(qte * cur * Number(d.frais_taux || 0)) : "—")}
+        ${ln(ICON.markets, "Stratégie utilisée", `<span class="pill sim">${esc(nomStrategie((o && o.strategie) || (row && row.strategie)))}</span>`)}
+        ${ln(ICON.info, "Ouverture de la position", o ? paris(o.ts) : "non enregistrée (position antérieure au patch 9)")}${ln(ICON.info, "Durée de détention", duree)}</div>`;
+    } else if (t === "analyse") {
+      const sortie = (o && o.sortie) || {};
+      body = o ? `<div class="card raison"><h3>${ICON.robot} Raison de la position</h3>
+          <p>Achat décidé par le moteur le ${paris(o.ts)} (stratégie ${esc(o.strategie)}, ordre ${esc(o.type_ordre || "")}, ${eur(o.montant_eur)}).</p>
+          <ul class="why">${(o.raisons || []).map((x) => `<li>${esc(x)}</li>`).join("") || "<li>Signal de la stratégie confirmé ; aucune réserve enregistrée.</li>"}</ul></div>
+        <div class="card dl"><h3>Indicateurs enregistrés à l'achat</h3>
+          ${ln("", "Espérance nette par signal (après frais)", od.esperance_nette !== undefined ? spct(od.esperance_nette) : "—")}
+          ${ln("", "Signaux passés indépendants", esc(od.n_signaux_independants ?? "—"))}${ln("", "Solidité statistique (t)", esc(od.t_statistique ?? "—"))}
+          ${ln("", "Régime du marché", esc(od.regime ?? "—"))}${ln("", "Coût aller-retour estimé", od.cout_aller_retour !== undefined ? pct(od.cout_aller_retour) : "—")}
+          ${ln("", "Niveau de risque (expérimental)", o.risque !== null && o.risque !== undefined ? `${Math.round(o.risque)}/100` : "—")}
+          ${ln("", "Confiance (expérimentale)", o.confiance !== null && o.confiance !== undefined ? `${Math.round(o.confiance)}/100` : "—")}
+          ${od.taille_reduite ? ln("", "Taille réduite (incertitude)", `${Math.round(od.taille_reduite * 100)} %`) : ""}${ln("", "Profil", esc(od.profil ?? "—"))}</div>
+        <div class="card"><h3>Conditions de vente</h3><ul class="why"><li>Stop : cours ≤ ${stopPx ? prixFmt(stopPx) : "—"} (${actif ? "ordre actif chez l'échange" : "surveillé par le moteur, ordre NON actif"}).</li>
+          <li>Invalidation de la thèse : signal de sortie de la stratégie ${esc(o.strategie)} (après 3 bougies 1 h minimum).</li>
+          <li>Durée maximale : ${sortie.max_bougies_1h ? `${esc(sortie.max_bougies_1h)} h` : "selon la stratégie"}.</li><li>Pas de Take Profit fixe.</li></ul></div>`
+        : `<div class="card"><p class="mute">Décision d'achat non enregistrée pour cette position (ouverte avant le patch 9) : aucune explication n'est reconstituée.</p></div>`;
+      body += `<div class="card"><h3>Changements de protection</h3>${(d.stops || []).length ? d.stops.slice().reverse().map((x) => `<div class="row"><span class="mute">${paris(x.ts)}</span><span>${esc(x.type)} ${x.declencheur ? prixFmt(x.declencheur) : ""} · ${esc(x.statut)}</span></div>`).join("") : `<p class="mute">Aucun ordre de protection enregistré${actif ? "" : " : " + esc((row && row.raison) || "")}.</p>`}</div>`;
+    } else {
+      body = `<div class="card"><h3>Exécutions</h3>${(d.executions || []).slice().reverse().map((x) => `<div class="row"><span>${x.side === "buy" ? "Achat" : "Vente"} · ${paris(x.ts)}</span><span>${esc(x.amount)} × ${prixFmt(x.price)} · frais ${eur(x.fee_eur)}</span></div>`).join("") || `<p class="mute">Aucune exécution.</p>`}</div>
+        <div class="card"><h3>Positions clôturées sur ${esc(m)}</h3>${(d.cloturees || []).map((x) => `<div class="row"><span>${paris(x.ouverture_ms)} → ${paris(x.cloture_ms)}</span><b class="${cls(x.resultat_eur)}">${eur(x.resultat_eur)}${x.rendement !== null ? ` (${spct(x.rendement)})` : ""}</b></div>`).join("") || `<p class="mute">Aucune position clôturée sur ce marché.</p>`}</div>`;
+    }
+    ui.posNiveaux = [{ type: "entree", prix: avg, label: "Entrée" }, stopPx ? { type: "stop", prix: stopPx, label: actif ? "Stop Loss" : "Stop visé (non actif)", actif } : null,
+      objectif ? { type: "stat", prix: objectif, label: "Objectif stat." } : null, cur ? { type: "prix", prix: Number(cur), label: "" } : null].filter(Boolean);
+    const scard = (k, titre, v, sous, note) => `<div class="scen ${k}"><span>${titre}</span>${v}${sous ? `<small>${sous}</small>` : ""}${note ? `<em>${note}</em>` : ""}</div>`;
+    return `<div class="pos-top"><button class="icon-btn" id="pos-back" aria-label="Retour">${ICON.back}</button><h1>Détail de la position</h1><span></span></div>
+      <div class="pos-hero">${coin(m)}<div><b>${esc(m)}</b><span class="mute">${ICON.markets} ${esc(nomStrategie((o && o.strategie) || (row && row.strategie)))} · ${actif ? `<span class="good">${ICON.shield} Position protégée</span>` : `<span class="bad">${ICON.alert} NON protégée</span>`}</span></div></div>
+      <div class="pos-price"><b>${prixFmt(cur)}</b>${lat !== null ? `<span class="pill ${lat >= 0 ? "ok" : "inc"}">${spct(lat)}</span>` : ""}</div>
+      ${!actif && row ? `<p class="reason bad">⚠ NON PROTÉGÉE : ${esc(row.raison || "raison non publiée")}</p>` : ""}
+      <div class="ptabs">${tabs.map(([k, l]) => `<button type="button" class="${k === t ? "on" : ""}" data-ptab="${k}">${l}</button>`).join("")}</div>
+      ${body}
+      ${sc ? `<div class="scens">${scard("sc-fav", "Meilleur scénario", sc.fav ? `<b class="good">${spct(sc.fav.pct)}</b>` : "<b>—</b>", sc.fav ? `(${sc.fav.eur >= 0 ? "+" : ""}${eur(sc.fav.eur)})` : "", sc.fav ? "objectif statistique, pas un ordre" : "aucun objectif fixe")}
+        ${scard("sc-def", "Pire scénario", sc.def ? `<b class="bad">${spct(sc.def.pct)}</b>` : "<b>—</b>", sc.def ? `(${eur(sc.def.eur)})` : "", sc.def ? (sc.def.actif ? "au stop actif ; non garanti (glissement)" : "au stop visé NON actif ; non garanti") : "stop inconnu")}
+        ${scard("sc-rat", "Ratio Risque / Gain", `<b>${sc.ratio ? "1 : " + sc.ratio.toFixed(2).replace(".", ",") : "—"}</b>`, "", "frais de vente inclus")}</div>` : ""}`;
+  },
   async accueil() {
     const [st, pf, mk, inc, o, , cb] = await Promise.all([api("/api/status"), api("/api/portfolio"), api("/api/markets").catch(() => ({})),
       api("/api/incidents").catch(() => ({})), api("/api/orders").catch(() => ({ fills: [] })), noms(),
       api(`/api/portfolio/courbe?periode=${encodeURIComponent(periodeCur())}`).catch(() => null)]);
-    lastStatus = st; banner(st);
+    lastStatus = st; banner(st); ui.mkCache = mk;
     ui.held = positionRows(pf).map((r) => r.marche);
     const reel = modeInfo(st).kind === "real";
     const nAl = alertsFrom(st, pf).length;
@@ -354,7 +464,7 @@ const views = {
       ${pf.pnl_note ? `<p class="reason">${esc(pf.pnl_note)}${pf.valorisation_ts ? ` (valorisation : ${esc(pf.valorisation_ts)})` : ""}</p>` : ""}
       <button class="link" data-goto="capital" id="go-capital"><span>Détail financier, protections et historique</span>${ICON.chevron}</button>
     </div>
-    ${positionsCard(pf)}
+    ${positionsCard(pf, mk)}
     <div class="card" id="dernieres"><div class="card-t">${ICON.swap}<span class="grow">Dernières transactions</span></div>
       ${fills.length ? fills.map(txRow).join("") : `<p class="mute">Aucune transaction exécutée pour l'instant.</p>`}
       ${(o.fills || []).length > 5 ? `<button class="link" data-goto="capital"><span>Tout l'historique</span>${ICON.chevron}</button>` : ""}</div>
@@ -506,7 +616,8 @@ const views = {
       <div class="row"><span>Hébergement estimé ${q("hebergement")}</span><span>${eur(pf.cout_hebergement_estime_eur)}</span></div>
       <div class="row"><span>Résultat économique (après hébergement)</span><b class="${cls(pf.resultat_economique_eur)}">${eur(pf.resultat_economique_eur)}</b></div>
       <p class="reason">Calcul inchangé : résultat total moins le coût estimé du serveur.</p></div>
-    ${positionsCard(pf)}
+    ${positionsCard(pf, ui.mkCache || await api("/api/markets").catch(() => ({})))}
+    ${clotureesCard(await api("/api/positions/cloturees").catch(() => null))}
     <div class="card"><div class="card-t">${ICON.shield}<span class="grow">Protections chez l'échange</span></div>${Object.entries(prot).map(protRow).join("") || `<p class="mute">Aucune position à protéger.</p>`}
       ${protReal.length ? `<p><b class="bad">Positions RÉELLES</b></p>${protReal.map(protRow).join("")}` : ""}
       <p class="reason">Une position n'est « protégée » qu'après confirmation par l'échange. Un stop-loss ne garantit pas le prix d'exécution (glissement, gaps).</p></div>
@@ -744,7 +855,7 @@ async function run(fn) { try { await fn(); } catch (e) { if (e.message !== "auth
 function go(t) { tab = t; render(); window.scrollTo(0, 0); }
 
 async function render() {
-  const nav = tab === "capital" ? "accueil" : tab;
+  const nav = tab === "capital" || tab === "position" ? "accueil" : tab;
   document.querySelectorAll(".tabs [data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === nav));
   try { $("#view").innerHTML = await views[tab](); } catch (e) { if (e.message !== "auth") $("#view").innerHTML = `<div class="card bad">Erreur : ${esc(e.message)}</div>`; return; }
   bind();
@@ -762,6 +873,7 @@ function bind() {
   }; });
   bindHelp($("#view"));
   bindCourbe();
+  bindPosition();
   bindMaj(cmd);
   bindSecurity();
   bindLists();
@@ -888,6 +1000,7 @@ function start() {
   document.querySelectorAll(".tabs [data-tab]").forEach((b) => { b.onclick = () => go(b.dataset.tab); });
   render();
   setInterval(() => { if (tab === "accueil" && $("#sheet").hidden) render(); }, 30000);
+  setInterval(() => { if (tab === "position" && $("#sheet").hidden && !document.querySelector(".pos-chart-wrap.fs")) render(); }, 60000);  // cours en direct
   setInterval(() => { if (tab === "reglages" && ui.majEnCours && $("#sheet").hidden) render(); }, 5000);  // progression
 }
 

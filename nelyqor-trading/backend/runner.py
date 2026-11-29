@@ -776,6 +776,64 @@ class Engine:
                 self.db.kv_set("used_command_nonces", used, self.clock.now_ms())
         return why
 
+    # ------------------------------------------------------------ PATCH 9 : fiche détaillée des positions (affichage)
+    def _archiver_ouverture(self, mode: str, mk: str, now: int, p: Any) -> None:
+        """Conserve la décision RÉELLE qui a ouvert la position (raisons, risque, statistiques, objectifs statistiques,
+        stop visé, règles de sortie de la stratégie) pour la fiche et l'historique. Affichage seulement ; ne lève jamais."""
+        try:
+            strat = next((x for x in self.strategies if x.name == p.strategy), None)
+            params = dict(getattr(strat, "p", {}) or {})
+            garder = ("regime", "esperance_nette", "ecart_type", "n_signaux_independants", "cout_aller_retour",
+                      "spread_bps", "t_statistique", "taille_reduite", "objectifs", "stop", "minimum_protegeable",
+                      "contrainte_liante", "profil", "fraction_retenue")
+            rec = {"mode": mode, "marche": mk, "ts": now, "strategie": p.strategy, "action": p.action,
+                   "montant_eur": str(p.amount_quote), "type_ordre": p.order_type, "raisons": list(p.reasons)[-8:],
+                   "risque": p.risk, "confiance": p.confidence, "avantage_prudent": p.edge,
+                   "details": {k: p.details.get(k) for k in garder if k in p.details},
+                   "sortie": {"max_bougies_1h": params.get("max_bars"), "stop_atr": 2.5, "take_profit_fixe": None}}
+            arch = list(self.db.kv_get("positions_ouvertures", []) or [])
+            self.db.kv_set("positions_ouvertures", (arch + [json.loads(json.dumps(rec, default=str))])[-300:], now)
+        except Exception:  # noqa: BLE001
+            log.exception("archivage de la décision d'ouverture impossible", extra={"data": {"market": mk}})
+
+    async def publish_graphs(self) -> None:
+        """Bougies des positions DÉTENUES pour la fiche (1 min, 5 min, 15 min, 1 h, 4 h, 1 j). Ressources bornées :
+        1 min toutes les minutes, 5 et 15 min toutes les 5 min, 1 h / 4 h / 1 j depuis l'historique déjà en mémoire
+        (aucune requête) ; au plus 3 requêtes Bitvavo publiques par position et par minute. Ne lève jamais."""
+        now = self.clock.now_ms()
+        held = set(self.held_positions("simulation")) | (set(self.held_positions("real")) if self.real_exec else set())
+        cache: dict[str, Any] = getattr(self, "_graph_cache", {})
+        self._graph_cache = cache
+        for mk in list(cache):
+            if mk not in held:
+                cache.pop(mk)
+        old = set(self.db.kv_get("graphiques_marches", []) or [])
+        for mk in sorted(held)[:10]:
+            try:
+                g = cache.setdefault(mk, {"ts": {}, "bougies": {}})
+                for iv, every in (("1m", 60_000), ("5m", 300_000), ("15m", 300_000)):
+                    if now - g["ts"].get(iv, 0) >= every:
+                        rows = await self.rest.candles(mk, iv, limit=300)
+                        g["bougies"][iv] = [[int(r[0]), *(float(x) for x in r[1:6])] for r in rows][-300:]
+                        g["ts"][iv] = now
+                df = self.candles.get(mk)
+                if df is not None and len(df):
+                    d = df.copy()
+                    d.index = pd.to_datetime(d.index, unit="ms", utc=True)
+                    for iv, rule in (("1h", None), ("4h", "4h"), ("1d", "1D")):
+                        x = d if rule is None else d.resample(rule, label="left", closed="left").agg(
+                            {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}).dropna()
+                        g["bougies"][iv] = [[int(t.value // 1_000_000), float(r.open), float(r.high), float(r.low),
+                                             float(r.close), float(r.volume)] for t, r in x.tail(300).iterrows()]
+                st = self.states.get(mk)
+                self.db.kv_set(f"graphique_{mk}", {"ts": now, "prix": float(st.last_price) if st and st.last_price
+                                                   else None, "bougies": g["bougies"]}, now)
+            except Exception as e:  # noqa: BLE001 — affichage seulement : jamais bloquant
+                log.warning("graphique de position indisponible", extra={"data": {"market": mk, "err": type(e).__name__}})
+        for mk in old - held:
+            self.db.exec("DELETE FROM kv WHERE k=?", (f"graphique_{mk}",))
+        self.db.kv_set("graphiques_marches", sorted(held), now)
+
     # ------------------------------------------------------------ PATCH 8 : mise à jour demandée depuis l'iPhone
     def update_request(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Le moteur ne met RIEN à jour lui-même (aucun accès à Docker ni au système) : il vérifie la signature du
@@ -1388,6 +1446,7 @@ class Engine:
                     if r.accepted:
                         self._achats_du_cycle = getattr(self, "_achats_du_cycle", 0) + 1
                         meta[mk] = {"entry_ts": now, "strategy": p.strategy, "stop": str(p.details.get("stop", 0))}
+                        self._archiver_ouverture(mode, mk, now, p)
                         cash -= p.amount_quote
                         auth_spent += p.amount_quote
                     break  # une seule entrée par marché et par cycle
@@ -1877,6 +1936,7 @@ class Engine:
                 await self.manage_positions(ex)
             self._achats_du_cycle = 0
             await self.decide()
+            await self.publish_graphs()  # PATCH 9 : fiche des positions (affichage seulement, jamais bloquant)
             if self._achats_du_cycle and self.exec is not None:
                 # PATCH 6 : protection posée ET relue IMMÉDIATEMENT après un achat (ou une exécution partielle),
                 # sans attendre le cycle suivant ; une position non protégeable est notifiée tout de suite

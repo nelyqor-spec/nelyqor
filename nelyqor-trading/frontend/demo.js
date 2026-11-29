@@ -72,7 +72,18 @@ data["/api/portfolio/courbe"] = { periode: "7j", mode: "simulation", capital_ini
   points: hist.map((x) => ({ ...x, ref: "100" })),
   marqueurs: [{ t: hist[40].t, cote: "achat", marche: "BTC-EUR", montant_eur: "20.00", prix: "84000" },
     { t: hist[90].t, cote: "vente", marche: "ETH-EUR", montant_eur: "12.40", prix: "3100" }] };
+// fiche de position de démonstration (FICTIVE) : bougies synthétiques étiquetées démo
+const bougiesDemo = (n, pas, p0) => { let p = p0; return Array.from({ length: n }, (_, i) => { const o = p; p = +(p * (1 + Math.sin(i / 7) * 0.004 + 0.0004)).toFixed(2); return [now - (n - i) * pas, o, Math.max(o, p) * 1.002, Math.min(o, p) * 0.998, p, 10]; }); };
+const POS = { marche: "BTC-EUR", mode: "simulation", frais_taux: "0.0025", meta: { strategy: "trend_following", stop: "81234.5" },
+  graphique: { ts: now, prix: 85400, bougies: Object.fromEntries([["1m", 6e4], ["5m", 3e5], ["15m", 9e5], ["1h", 36e5], ["4h", 144e5], ["1d", 864e5]].map(([k, v]) => [k, bougiesDemo(120, v, 83500)])) },
+  ouverture: { ts: now - 5 * 3600e3, strategie: "trend_following", type_ordre: "limit", montant_eur: "42.00", raisons: ["démo : exemple fictif de raison enregistrée"],
+    risque: 32, confiance: 61, details: { esperance_nette: 0.0041, n_signaux_independants: 37, t_statistique: 1.4, regime: "haussier", cout_aller_retour: 0.006, profil: "agressif",
+      objectifs: { prix_favorable: 89100 }, stop: 81234.5 }, sortie: { max_bougies_1h: 48 } },
+  stops: [{ ts: now - 5 * 3600e3, statut: "awaitingTrigger", type: "stopLoss", declencheur: "81234.5" }],
+  executions: [{ ts: now - 5 * 3600e3, side: "buy", amount: "0.0005", price: "84000", fee_eur: "0.11" }], cloturees: [] };
 export function DEMO(path) {
+  if (path === "/api/positions/cloturees") return Promise.resolve({ positions: [] });
+  if (path.startsWith("/api/positions/")) return Promise.resolve(structuredClone(POS));
   if (path.startsWith("/api/robot/piliers/")) return Promise.resolve(structuredClone(PIL));
   if (path.startsWith("/api/control/")) return Promise.resolve({ ok: false, reasons: ["mode démo : aucune commande n'est envoyée"] });
   if (path.startsWith("/api/compte/")) return Promise.reject(new Error("mode démo : aucun réglage de sécurité n'est modifié"));

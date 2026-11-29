@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import time
 from datetime import datetime
@@ -552,6 +553,35 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                                                **body.model_dump(include={"signature", "sig_ts", "sig_nonce", "sig_fields"})},
                        request)
 
+    # ------------------------------------------------------------ PATCH 9 : fiche détaillée d'une position
+    @app.get("/api/positions/cloturees")
+    def positions_cloturees(_: Any = Depends(require_session)) -> dict[str, Any]:
+        mode = (database.kv_get("engine_heartbeat") or {}).get("mode", "simulation")
+        return {"mode": mode, "positions": _cloturees(database, mode)[-100:][::-1]}
+
+    @app.get("/api/positions/{market}")
+    def position_detail(market: str, _: Any = Depends(require_session)) -> dict[str, Any]:
+        """Données RÉELLES seulement : bougies publiées par le moteur, décision d'achat enregistrée à l'ouverture,
+        état de protection relu par le moteur, ordres de protection, exécutions et positions clôturées."""
+        if not re.fullmatch(r"[A-Z0-9]{1,15}-EUR", market):
+            raise HTTPException(400, "marché invalide")
+        mode = (database.kv_get("engine_heartbeat") or {}).get("mode", "simulation")
+        ouv = [o for o in (database.kv_get("positions_ouvertures", []) or [])
+               if isinstance(o, dict) and o.get("marche") == market and o.get("mode") == mode]
+        stops = [{"ts": int(r["ts"]), "statut": r["status"], "type": r["order_type"], "quantite": r["amount"],
+                  "declencheur": (json.loads(r["details"] or "{}") or {}).get("trigger_amount"),
+                  "maj_ms": r["updated_ms"]}
+                 for r in database.q("SELECT * FROM intents WHERE mode=? AND market=? AND side='sell' AND order_type IN "
+                                     "('stopLoss','stopLossLimit') ORDER BY ts", (mode, market))]
+        fills = [dict(r) for r in database.q("SELECT id, ts, side, amount, price, fee_eur FROM fills WHERE mode=? AND "
+                                             "market=? ORDER BY ts", (mode, market))]
+        return {"marche": market, "mode": mode, "graphique": database.kv_get(f"graphique_{market}"),
+                "ouverture": ouv[-1] if ouv else None, "ouvertures": ouv[-20:],
+                "protection": (database.kv_get(f"protections_{mode}", {}) or {}).get(market),
+                "meta": (database.kv_get(f"position_meta_{mode}", {}) or {}).get(market),
+                "stops": stops[-30:], "executions": fills[-100:], "cloturees": _cloturees(database, mode, market)[-30:][::-1],
+                "frais_taux": _frais_simulation()}
+
     # ------------------------------------------------------------ PATCH 8 : mises à jour depuis l'iPhone
     @app.get("/api/mises_a_jour")
     def mises_a_jour(_: Any = Depends(require_session)) -> dict[str, Any]:
@@ -687,6 +717,47 @@ def _meminfo() -> dict[str, float] | None:
 
 def _months_since(ts_ms: int) -> float:
     return max(0.0, (time.time() * 1000 - ts_ms) / (30.44 * 86_400_000))
+
+
+def _frais_simulation() -> str:
+    """Taux de frais « taker » de la simulation (config/strategies.json) : estimations de la fiche, frais inclus."""
+    try:
+        cfg = json.loads((Path(__file__).resolve().parents[2] / "config" / "strategies.json").read_text())
+        return str(cfg["simulation"]["fee_taker"])
+    except Exception:  # noqa: BLE001
+        return "0.0025"
+
+
+def _cloturees(database: Any, mode: str, market: str | None = None) -> list[dict[str, Any]]:
+    """Positions CLÔTURÉES reconstituées depuis le journal des exécutions (aucune estimation) : de la première
+    exécution d'achat jusqu'à la vente qui ramène la quantité à zéro. Frais inclus."""
+    out: list[dict[str, Any]] = []
+    cur: dict[str, dict[str, Any]] = {}
+    q = ("SELECT ts, market, side, amount, price, fee_eur FROM fills WHERE mode=? AND (? IS NULL OR market=?) "
+         "ORDER BY ts")
+    for f in database.q(q, (mode, market, market)):
+        mk, a, px, fee = f["market"], D(f["amount"]), D(f["price"]), D(f["fee_eur"] or "0")
+        t = cur.setdefault(mk, {"marche": mk, "ouverture_ms": int(f["ts"]), "qte": D(0), "achats_eur": D(0),
+                                "ventes_eur": D(0), "frais_eur": D(0), "n": 0})
+        t["n"] += 1
+        t["frais_eur"] += fee
+        if f["side"] == "buy":
+            t["qte"] += a
+            t["achats_eur"] += a * px
+        else:
+            t["qte"] -= a
+            t["ventes_eur"] += a * px
+            if t["qte"] <= D("1e-12"):
+                res = t["ventes_eur"] - t["achats_eur"] - t["frais_eur"]
+                out.append({"marche": mk, "ouverture_ms": t["ouverture_ms"], "cloture_ms": int(f["ts"]),
+                            "achats_eur": str(t["achats_eur"].quantize(D("0.01"))),
+                            "ventes_eur": str(t["ventes_eur"].quantize(D("0.01"))),
+                            "frais_eur": str(t["frais_eur"].quantize(D("0.0001"))),
+                            "resultat_eur": str(res.quantize(D("0.01"))),
+                            "rendement": str((res / t["achats_eur"]).quantize(D("0.0001"))) if t["achats_eur"] else None,
+                            "executions": t["n"]})
+                cur.pop(mk)
+    return out
 
 
 def lire_etat_maj(path: Path) -> dict[str, Any]:

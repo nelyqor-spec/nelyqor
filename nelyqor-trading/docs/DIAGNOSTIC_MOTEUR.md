@@ -280,3 +280,47 @@ s'exécute ; l'ordre limité expire au bout de 15 minutes.
 
 Tests : `tests/test_patch7_graphique_actus.py` (7 tests). Suite complète : 911 réussis, 1 ignoré. Le modèle de traduction réel
 est contrôlé par le workflow `nelyqor-traduction`, avec des phrases témoins difficiles (Chainlink, Tether, staking, BTC…).
+
+## PATCH 9 — Fiche détaillée des positions (maquette validée) et corrections visuelles
+
+Aucun changement des stratégies ni des décisions financières.
+
+**Moteur (affichage seulement, ne lève jamais).**
+- Bougies des positions **détenues** publiées pour 1 min, 5 min, 15 min, 1 h, 4 h et 1 j (300 au plus). Requêtes Bitvavo
+  publiques :
+  - 1 min : chaque minute ;
+  - 5 min et 15 min : toutes les 5 min ;
+  - 1 h, 4 h et 1 j : depuis l'historique déjà en mémoire, sans requête ;
+  - au plus 3 requêtes par position et par minute, 10 positions au plus. Les bougies des positions vendues sont effacées.
+- La **décision d'achat réelle** est archivée à l'ouverture (`positions_ouvertures`, 300 dernières) : raisons,
+  risque, confiance, espérance nette, signaux, t, régime, coûts, objectifs statistiques, stop visé, règles de sortie.
+  Les positions ouvertes avant ce patch n'ont pas de décision archivée : la fiche le dit, sans rien reconstituer.
+
+**API (lecture seule).**
+- `GET /api/positions/{marché}` : bougies, décision d'ouverture, état de protection, ordres de protection, exécutions,
+  positions clôturées.
+- `GET /api/positions/cloturees` : positions reconstituées **depuis le journal des exécutions**, frais inclus.
+
+**iPhone.**
+- Cartes de position cliquables : logo, cours, prix moyen d'achat, rendement latent, stratégie, « Protégée » ou
+  « Non protégée », flèche. Une position non protégée affiche toujours sa raison exacte et précise si le stop visé est un
+  calcul, PAS un ordre actif.
+- Fiche à 4 onglets (Graphique, Détails, Analyse, Historique).
+- Chandeliers sur canvas, sans bibliothèque externe :
+  - zoom par pincement ou molette, déplacement, lecture tactile, plein écran ;
+  - lignes : entrée en bleu, stop en rouge (pointillé fin s'il n'est **pas** actif), prix actuel, objectif **statistique**
+    en vert clair pointillé (« pas un ordre ») ;
+  - zones de gain et de perte potentiels.
+- Aucun Take Profit fixe n'existe dans le moteur actif : la fiche indique « sortie dynamique ».
+- Scénarios **après frais de vente** :
+  - favorable : objectif statistique, étiqueté comme tel ;
+  - défavorable : au stop, actif ou visé, « non garanti (glissement) » ;
+  - ratio rendement/risque.
+- Prix : 6 chiffres significatifs sous 1 €, donc PUMP s'affiche 0,002365 € au lieu de 0,00 €. Un prix positif n'est jamais
+  affiché nul.
+- Logos à 4 lettres (PUMP) réduits pour rester dans leur cercle.
+- Positions clôturées consultables (Capital, et onglet Historique de la fiche). Version du cache de l'application :
+  20261201-1.
+
+Tests : `tests/test_patch9_positions.py` (4 tests). Suite complète : 931 réussis, 1 ignoré. Contrôle iPhone 13 en mode
+démo : aucun débordement horizontal, aucune erreur JavaScript.
