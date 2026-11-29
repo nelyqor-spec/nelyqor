@@ -108,7 +108,7 @@ export PORT ROOT_DIR
 
 cleanup() {
   dc logs --no-color --timestamps > "$OUT/compose_logs.txt" 2>&1 || true
-  for s in engine api caddy fakebitvavo news; do dc logs --no-color "$s" > "$OUT/log_$s.txt" 2>&1 || true; done
+  for s in engine api caddy fakebitvavo news laboratoire; do dc logs --no-color "$s" > "$OUT/log_$s.txt" 2>&1 || true; done
   if [ "$KEEP" = 0 ]; then dc down -v --remove-orphans > /dev/null 2>&1 || true; fi
   docker run --rm --user 0 -v "$WORK:/w" "$IMAGE" sh -c 'rm -rf /w/secrets' > /dev/null 2>&1 || true
   rm -rf "$WORK"
@@ -166,6 +166,9 @@ services:
     image: $IMAGE
   news:   # refonte graphique : service des actualités (image de TEST, jamais le tag de production)
     image: $IMAGE
+  laboratoire:   # mise à jour « Stratégies » : un seul passage SANS téléchargement (aucun appel à Bitvavo en test)
+    image: $IMAGE
+    command: ["sh", "-c", "python -m backend.laboratoire.service --une-fois --sans-telechargement && exec sleep infinity"]
   caddy:
     ports: !override ["127.0.0.1:${PORT}:80"]
     volumes:
@@ -322,6 +325,46 @@ for h,p in (('api',8000),('engine',8000),('caddy',80),('172.30.57.10',80)):
 sys.exit(1 if bad else 0)"; }
 check "actualités : réseau isolé (API, moteur et Caddy injoignables depuis le service news)" news_cannot_reach_stack
 check "actualités : /api/actualites refusée sans session" bash -c "[ \"\$(curl -s -o /dev/null -w '%{http_code}' http://localhost:$PORT/api/actualites)\" = 401 ]"
+# mise à jour « Stratégies » : laboratoire isolé, profils, explication des décisions, capital fictif
+labo_isolated() { local c m; c=$(cid laboratoire); [ -n "$c" ] && running laboratoire || return 1
+  m=$(docker inspect -f '{{range .Mounts}}{{.Destination}}:{{.RW}} {{end}}' "$c")
+  ! echo "$m" | grep -qE '/run/secrets|/engine|/commands|/state|/display' && echo "$m" | grep -q '/news:false'; }
+check "laboratoire : service en marche, sans secret ni base du moteur, actualités en lecture seule" labo_isolated
+labo_cannot_reach_stack() {
+  dc exec -T laboratoire python -c "import socket,sys
+bad=[]
+for h,p in (('api',8000),('engine',8000),('caddy',80),('172.30.57.10',80)):
+    try:
+        socket.create_connection((h,p),timeout=3).close(); bad.append(h)
+    except OSError:
+        pass
+sys.exit(1 if bad else 0)"; }
+check "laboratoire : réseau isolé (API, moteur et Caddy injoignables)" labo_cannot_reach_stack
+api_json() { curl -s -H "Cookie: nq_session=$SID_A" "http://localhost:$PORT$1"; }
+labo_api_ok() { api_json /api/laboratoire > "$WORK/labo.json"; python3 -c "import json,sys; d=json.load(open(sys.argv[1]))
+sys.exit(0 if d.get('laboratoire') and d['laboratoire'].get('version') and 'filtres' in d else 1)" "$WORK/labo.json"; }
+check "laboratoire : rapport lu par l'API en lecture seule (/api/laboratoire)" wait_for 90 labo_api_ok
+robot_ok() { api_json /api/robot > "$WORK/robot.json"; python3 -c "import json,sys; d=json.load(open(sys.argv[1])); e=d.get('explication') or {}
+sys.exit(0 if d['profil']['actif']=='equilibre' and len(d['profil']['catalogue'])==4 and e.get('horaires') and 'pourquoi' in e else 1)" "$WORK/robot.json"; }
+check "stratégies : explication du cycle publiée, profil Équilibré par défaut" wait_for 120 robot_ok
+post_json() { curl -s -X POST -H "Cookie: nq_session=$SID_A" -H "X-CSRF-Token: $CSRF_A" -H "Content-Type: application/json" \
+  -d "$2" "http://localhost:$PORT$1"; }
+post_json /api/control/profil '{"profil":"prudent"}' > /dev/null
+profil_ok() { api_json /api/robot | python3 -c "import json,sys; d=json.load(sys.stdin); sys.exit(0 if d['profil']['actif']=='prudent' and (d.get('explication') or {}).get('profil',{}).get('nom')=='prudent' else 1)"; }
+check "stratégies : profil Prudent appliqué par le moteur (commande, explication)" wait_for 90 profil_ok
+post_code() { curl -s -o /dev/null -w '%{http_code}' -X POST -H "Cookie: nq_session=$SID_A" -H "X-CSRF-Token: $CSRF_A" \
+  -H "Content-Type: application/json" -d "$2" "http://localhost:$PORT$1"; }
+check "stratégies : profil inconnu refusé (422)" test "$(post_code /api/control/profil '{"profil":"x"}')" = 422
+EQ0=$(api_json /api/portfolio | python3 -c "import json,sys; print(json.load(sys.stdin)['apports_nets_eur'])" 2>/dev/null)
+post_json /api/control/capital_fictif '{"montant":"50","confirmation":true}' > /dev/null
+capital_ok() { api_json /api/portfolio | python3 -c "import json,sys; from decimal import Decimal as D; d=json.load(sys.stdin)
+sys.exit(0 if D(d['apports_nets_eur'])==D('${EQ0:-0}')+50 else 1)"; }
+check "capital fictif : +50 € comptés comme apport (pas comme gain), historique conservé" wait_for 90 capital_ok
+check "capital fictif : refusé sans confirmation (422)" test "$(post_code /api/control/capital_fictif '{"montant":"10"}')" = 422
+check "filtres : activation d'un filtre non validé refusée (409)" test "$(post_code /api/control/filtres '{"filtres":["technique"]}')" = 409
+reel_locked() { api_json /api/status | python3 -c "import json,sys; d=json.load(sys.stdin); sys.exit(0 if not d.get('reel_autorise_serveur') and d.get('etat')!='REEL_AUTORISE' else 1)"; }
+check "réel toujours verrouillé après les nouvelles commandes" reel_locked
+post_json /api/control/profil '{"profil":"equilibre"}' > /dev/null
 
 # ------------------------------------------------------------------ 5. interruptions réseau
 NET="${PROJ}_default"

@@ -261,3 +261,26 @@ button.btn svg, a.btn svg, .link svg, .back svg { width: 20px; height: 20px; fle
 @media (max-width: 360px) { .mk { gap: 8px; } .mk .coin { width: 32px; height: 32px; } }
 @media (max-width: 360px) { .mk svg.spark { display: none; } .mk .px b { font-size: 14px; } }
 .details svg.spark { display: block; width: 120px; height: 34px; }
+
+/* ---------------------------------------------------------------- onglet Stratégies (profils, raisonnement, laboratoire) */
+@media (max-width: 400px) { .tabs button { font-size: 9.5px; letter-spacing: -.02em; } .tabs button svg { width: 21px; height: 21px; } .tabs button.tab-stop { font-size: 10.5px; } }
+.profils { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 8px 0 4px; }
+.profil { text-align: left; border: 1px solid var(--line); border-radius: 16px; padding: 12px; background: var(--card2); color: var(--text); min-height: 84px;
+  display: flex; flex-direction: column; gap: 4px; font: inherit; }
+.profil b { font-size: 15px; } .profil span { font-size: 12.5px; color: var(--mute); line-height: 1.35; }
+.profil.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 0 18px rgba(34, 211, 238, .25); background-image: linear-gradient(160deg, rgba(34, 211, 238, .14), transparent 60%); }
+.profil .lvl { display: flex; gap: 3px; margin-top: auto; } .profil .lvl i { flex: 1; height: 4px; border-radius: 4px; background: var(--line); }
+.profil .lvl i.f { background: var(--accent); }
+.profil.agressif .lvl i.f { background: var(--warn); }
+ul.why { margin: 6px 0; padding-left: 18px; } ul.why li { margin: 4px 0; line-height: 1.4; }
+.coins-row { display: flex; flex-wrap: wrap; gap: 8px; margin: 6px 0; }
+.coins-row button.chip { font: inherit; font-size: 12.5px; padding: 5px 10px 5px 6px; cursor: pointer; }
+.dot-l { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: var(--mute); }
+.dot-l.favorable { background: var(--good); } .dot-l.defavorable { background: var(--bad); } .dot-l.neutre { background: var(--accent); }
+.opp { display: flex; gap: 10px; align-items: flex-start; padding: 9px 0; } .opp + .opp { border-top: 1px solid var(--line); }
+.opp .grow { flex: 1; min-width: 0; } .opp .reason { margin: 2px 0 0; }
+.bar { height: 8px; border-radius: 8px; background: var(--line); overflow: hidden; margin: 3px 0 8px; } .bar i { display: block; height: 100%; background: var(--accent); border-radius: 8px; }
+.pil { border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; margin: 8px 0; }
+.pil h3 { margin: 0 0 4px; font-size: 15px; display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.cap-add { display: flex; gap: 8px; align-items: center; } .cap-add input { flex: 1; min-width: 0; }
+.cap-add button.btn { width: auto; flex: none; margin: 0; padding: 12px 14px; }

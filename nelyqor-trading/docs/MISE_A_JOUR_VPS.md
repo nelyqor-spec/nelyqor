@@ -125,7 +125,7 @@ Résultats possibles :
 **Services**
 
 ```bash
-sudo docker compose ps        # engine, api, caddy « healthy » ; news « Up »
+sudo docker compose ps        # engine, api, caddy « healthy » ; news et laboratoire « Up »
 ```
 
 **Trading réel toujours désactivé**
@@ -158,6 +158,18 @@ sudo docker compose exec -T news python -c "import socket; socket.create_connect
 
 - Les journaux doivent montrer « collecte des actualités » après quelques minutes.
 - La seconde commande doit **échouer** : le service des actualités ne peut pas joindre l'API (isolation voulue).
+
+**Laboratoire (à partir de la mise à jour « Stratégies »)**
+
+```bash
+sudo docker compose logs --tail 20 laboratoire
+sudo docker compose exec -T laboratoire python -c "import socket; socket.create_connection(('api',8000),3)"
+```
+
+- Le premier passage télécharge les bougies publiques puis écrit « laboratoire : évaluation terminée » (de quelques
+  minutes à une demi-heure).
+- La seconde commande doit **échouer** : le laboratoire ne peut joindre ni l'API ni le moteur.
+- Le profil de stratégie reste « Équilibré » (réglages d'origine) tant que vous n'en choisissez pas un autre.
 
 **Notifications**
 

@@ -82,7 +82,7 @@ def force_buy(eng: Engine, amount: D) -> list[tuple[D, D]]:
     """Le décideur propose un achat BTC de `amount` € ; on capture l'equity et la trésorerie qu'il reçoit."""
     seen: list[tuple[D, D]] = []
 
-    def fake_entry(m, st, df, equity, available, exposure, held, depth, held_returns=None):
+    def fake_entry(m, st, df, equity, available, exposure, held, depth, held_returns=None, **_kw):
         if m.market != "BTC-EUR":
             return []
         seen.append((equity, available))

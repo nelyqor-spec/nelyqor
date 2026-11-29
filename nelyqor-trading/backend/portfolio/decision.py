@@ -20,6 +20,7 @@ from ..market_data.universe import MarketState, spread_bps
 from ..models.regime import Regime, classify_regime
 from ..strategies.base import Strategy
 from .actions import best_action, compare_entry
+from .profils import Profil
 from .risk import (
     RiskInputs,
     breakeven_move,
@@ -145,8 +146,14 @@ class DecisionEngine:
 
     def evaluate_entry(self, m: MarketInfo, st: MarketState, df: pd.DataFrame, equity: Decimal,
                        available: Decimal, exposure: Decimal, held: HeldPosition | None,
-                       depth_quote: Decimal, held_returns: dict[str, Any] | None = None) -> list[Proposal]:
+                       depth_quote: Decimal, held_returns: dict[str, Any] | None = None,
+                       profil: Profil | None = None, filtres: set[str] | None = None) -> list[Proposal]:
+        """`profil` (simulation seulement) : sélectivité et taille des NOUVELLES entrées (backend/portfolio/profils.py).
+        None = paramètres d'origine (identiques au profil « equilibre »). Les sorties ne dépendent jamais du profil.
+        `filtres` (simulation seulement) : filtres des piliers VALIDÉS par le laboratoire et activés par le propriétaire ;
+        ils ne peuvent que refuser une entrée (backend/analyse/filtres.py)."""
         out: list[Proposal] = []
+        k = profil.incertitude_k if profil is not None else self.k
         if len(df) < 250:
             return [Proposal(m.market, "attendre", "-", reasons=["historique insuffisant (<250 bougies)"])]
         c = df["close"].to_numpy(dtype=float)
@@ -168,7 +175,7 @@ class DecisionEngine:
             mean = float(np.mean(net)) if n else 0.0
             sd = float(np.std(net, ddof=1)) if n > 1 else 1.0
             se = sd / np.sqrt(max(n, 1))
-            edge_low = mean - self.k * se  # borne basse prudente de l'espérance nette
+            edge_low = mean - k * se  # borne basse prudente de l'espérance nette
             uncertainty = float(np.clip(se / max(abs(mean), 1e-4), 0, 1)) if n >= 5 else 1.0
             ri = RiskInputs(volatility=normalize_volatility(daily_vol),
                             liquidity=normalize_liquidity(float(depth_quote), float(available) * 0.3 or 1.0),
@@ -180,7 +187,8 @@ class DecisionEngine:
                          details={"regime": str(reg), "esperance_nette": mean, "ecart_type": sd,
                                   "n_signaux_independants": n, "cout_aller_retour": rt_cost,
                                   "spread_bps": float(spread) if spread is not None else None,
-                                  "correlation_max_positions": corr_max, "label": "estimation non calibrée"})
+                                  "correlation_max_positions": corr_max, "label": "estimation non calibrée",
+                                  "profil": profil.nom if profil is not None else None})
             if n < 20:
                 p.reasons.append(f"seulement {n} signaux passés indépendants (< 20) : pas d'estimation fiable")
                 out.append(p)
@@ -189,15 +197,36 @@ class DecisionEngine:
                 p.reasons.append(f"espérance nette prudente {edge_low:.4f} <= 0 après frais, spread et incertitude")
                 out.append(p)
                 continue
+            if profil is not None and profil.refuse_baissier and reg == Regime.BEARISH.value:
+                p.reasons.append(f"profil {profil.libelle} : entrée refusée en régime baissier")
+                out.append(p)
+                continue
+            if profil is not None and rs > profil.risque_max:
+                p.reasons.append(f"profil {profil.libelle} : risque {rs:.0f}/100 > {profil.risque_max:.0f} : entrée refusée")
+                out.append(p)
+                continue
+            if filtres:
+                from ..analyse.filtres import refus
+
+                bloques = refus(filtres, df, sig.entry, horizon, rt_cost)
+                if bloques:
+                    p.reasons.append(f"filtre validé {', '.join(bloques)} : entrée refusée")
+                    out.append(p)
+                    continue
             if held is not None:
                 losing = st.last_price is not None and st.last_price < held.avg_cost
                 if losing:
                     p.reasons.append("renforcement d'une position perdante : refusé sans thèse indépendante validée")
                     out.append(p)
                     continue
-            cap_eur = position_cap(equity, rs, conf)
+            base = profil.plafond_base if profil is not None else D("0.5")
+            cap_eur = position_cap(equity, rs, conf, base_fraction=base)
             cap_frac = float(cap_eur / equity) if equity > 0 else 0.0
-            ch = choose_fraction(net, cap_frac, uncertainty=uncertainty)
+            if profil is not None:
+                ch = choose_fraction(net, cap_frac, lam=profil.lambda_cvar, gamma=profil.gamma_incertitude,
+                                     uncertainty=uncertainty, kelly_fraction=profil.kelly_fraction)
+            else:
+                ch = choose_fraction(net, cap_frac, uncertainty=uncertainty)
             f = ch["f"] * corr_factor
             p.details.update({"fraction_J": ch["f_J"], "fraction_kelly": ch["f_kelly"], "J": ch["J"],
                               "facteur_correlation": corr_factor, "fraction_retenue": f})
@@ -210,8 +239,12 @@ class DecisionEngine:
             sz = size_buy(equity=equity, available_quote=available, current_exposure=exposure,
                           position_value=(held.qty * (st.last_price or ZERO)) if held else ZERO, risk=rs,
                           confidence=conf, limits=self.limits, market=m, fee_rate=self.fee_taker,
-                          depth_quote=depth_quote, stress_loss_frac=stress, max_stress_loss_eur=equity * D("0.05"),
-                          optimizer_target=equity * D(str(round(f, 6))))
+                          depth_quote=depth_quote, stress_loss_frac=stress,
+                          max_stress_loss_eur=equity * (profil.perte_stress_max if profil is not None else D("0.05")),
+                          optimizer_target=equity * D(str(round(f, 6))),
+                          reserve_fraction=profil.reserve if profil is not None else None,
+                          cap_base_fraction=base,
+                          exposure_fraction=profil.exposition_max if profil is not None else None)
             p.reasons += sz.reasons
             p.details["contrainte_liante"] = sz.binding
             if sz.amount_quote <= 0:

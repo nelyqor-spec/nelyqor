@@ -80,6 +80,19 @@ class AckFlowBody(SignedFields):
     note: str = Field(default="", max_length=500)
 
 
+class ProfilBody(BaseModel):
+    profil: str = Field(pattern="^(prudent|equilibre|dynamique|agressif)$")
+
+
+class CapitalBody(BaseModel):
+    montant: str = Field(pattern=r"^[0-9]{1,6}([.,][0-9]{1,2})?$")
+    confirmation: bool = False
+
+
+class FiltresBody(BaseModel):
+    filtres: list[str] = Field(default_factory=list, max_length=4)
+
+
 COMMAND_RETENTION_MS = 7 * 86_400_000
 
 
@@ -332,6 +345,44 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                 suivi = None
         return {"registre": reg, "experiences": exps, "rapport_lab": report, "suivi_prospectif": suivi}
 
+    # ---------------------------------------------------------------- stratégies (mise à jour « Stratégies »)
+    def labo() -> dict[str, Any] | None:
+        return read_lab(Path(os.environ.get("NELYQOR_LABO_FILE", "/laboratoire/laboratoire.json")))
+
+    @app.get("/api/robot")
+    def robot(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """Profil, explication du dernier cycle (analysés, opportunités, raisons, refus, risque, horaires) : copie
+        d'affichage publiée par le moteur."""
+        from ..portfolio import profils as P
+
+        cur = database.kv_get("profil_strategie") or {}
+        nom = cur.get("profil") if isinstance(cur, dict) and cur.get("profil") in P.PROFILS else P.DEFAULT
+        return {"profil": {"actif": nom, "depuis_ms": cur.get("depuis_ms") if isinstance(cur, dict) else None,
+                           "catalogue": P.catalogue(), "limites": P.LIMITES_COMMUNES,
+                           "historique": (database.kv_get("profil_historique", []) or [])[-10:][::-1]},
+                "filtres_actifs": database.kv_get("filtres_actifs_simulation", []) or [],
+                "explication": database.kv_get("robot_explication"),
+                "source": "copie d'affichage publiée par le moteur (lecture seule)"}
+
+    @app.get("/api/robot/piliers/{market}")
+    def piliers(market: str, _: Any = Depends(require_session)) -> dict[str, Any]:
+        if not (3 <= len(market) <= 24) or not all(ch.isalnum() or ch == "-" for ch in market):
+            raise HTTPException(422, "marché invalide")
+        pil = (database.kv_get("piliers") or {}).get("marches", {}).get(market.upper())
+        if pil is None:
+            return {"disponible": False, "raison": "marché non analysé au dernier cycle"}
+        return pil
+
+    @app.get("/api/laboratoire")
+    def laboratoire(_: Any = Depends(require_session)) -> dict[str, Any]:
+        from ..analyse.filtres import describe
+
+        b = database.kv_get("bilan_simulation") or {}
+        return {"laboratoire": labo(), "filtres": describe(),
+                "filtres_actifs": database.kv_get("filtres_actifs_simulation", []) or [],
+                "retour_experience": database.kv_get("retour_experience"),
+                "apprentissage": b.get("apprentissage") if isinstance(b, dict) else None}
+
     @app.get("/api/orders")
     def orders(_: Any = Depends(require_session)) -> dict[str, Any]:
         it = [dict(r) for r in database.q("SELECT id,ts,mode,market,side,order_type,amount,amount_quote,price,post_only,"
@@ -459,6 +510,29 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                                                **body.model_dump(include={"signature", "sig_ts", "sig_nonce", "sig_fields"})},
                        request)
 
+    @app.post("/api/control/profil")
+    def set_profil(body: ProfilBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
+        return command("set_profile", {"profil": body.profil}, request)
+
+    @app.post("/api/control/capital_fictif")
+    def capital_fictif(body: CapitalBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
+        if not body.confirmation:
+            raise HTTPException(422, "confirmation requise")
+        return command("add_sim_capital", {"montant": body.montant.replace(",", ".")}, request)
+
+    @app.post("/api/control/filtres")
+    def set_filtres(body: FiltresBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
+        """Un filtre n'est activable que s'il est VALIDÉ par le laboratoire sur données inédites (le retirer est
+        toujours possible). Simulation seulement ; un filtre ne peut que refuser des entrées."""
+        actifs = set(database.kv_get("filtres_actifs_simulation", []) or [])
+        lab = labo() or {}
+        valides = {v["filtre"] for v in lab.get("verdicts_filtres", []) if isinstance(v, dict) and v.get("valide")}
+        nouveaux = [f for f in body.filtres if f not in actifs]
+        refuses = [f for f in nouveaux if f not in valides]
+        if refuses:
+            raise HTTPException(409, f"filtre non validé par le laboratoire : {', '.join(refuses)[:120]}")
+        return command("set_filters", {"filtres": sorted(set(body.filtres))}, request)
+
     @app.post("/api/control/ack_flow")
     def ack_flow(body: AckFlowBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
         return command("ack_flow", body.model_dump(), request)
@@ -580,6 +654,22 @@ app = create_app() if os.environ.get("NELYQOR_ROLE") == "api" else None
 
 _IMPACTS = {"positif", "negatif", "neutre", "indetermine"}
 _IMPORTANCES = {"elevee", "moyenne", "faible"}
+
+
+def read_lab(path: Path) -> dict[str, Any] | None:
+    """Rapport du laboratoire continu (service `laboratoire`, volume en LECTURE SEULE). Contenu revalidé : dictionnaire
+    JSON de taille bornée, sinon ignoré."""
+    try:
+        if not path.is_file() or path.stat().st_size > 5_000_000:
+            return None
+        d = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(d, dict):
+        return None
+    if not isinstance(d.get("verdicts_filtres", []), list):
+        d["verdicts_filtres"] = []
+    return d
 
 
 def read_news(path: Path) -> dict[str, Any]:

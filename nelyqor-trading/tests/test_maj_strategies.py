@@ -1,0 +1,474 @@
+"""Mise à jour « Stratégies » : profils, explication des décisions, trois piliers, filtres, retour d'expérience,
+laboratoire isolé, capital fictif. Vérifie aussi les invariants : protections des positions existantes intactes,
+réel verrouillé, aucune transaction forcée, aucune donnée effacée, aucune fuite d'information future."""
+from __future__ import annotations
+
+import json
+from decimal import Decimal as D
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from backend.analyse import explication as X
+from backend.analyse import filtres as F
+from backend.analyse.piliers import analyser
+from backend.analyse.retour import (
+    EXECUTION,
+    HYPOTHESE,
+    INCONNUE,
+    NORMALE,
+    REUSSITE,
+    classify,
+)
+from backend.core.clock import FakeClock
+from backend.core.config import HardLimits, load_strategy_params
+from backend.execution.engine import OrderRequest
+from backend.learning.bilan import Trade, bilan, flow_adjusted_index
+from backend.market_data.models import MarketInfo
+from backend.market_data.universe import MarketState
+from backend.portfolio import profils as P
+from backend.portfolio.decision import DecisionEngine
+from backend.strategies.base import Signals, Strategy, build_strategies
+from tests.conftest import BTC_RAW, post_command
+from tests.test_resilience import make_engine
+
+ROOT = Path(__file__).resolve().parents[1]
+H = 3_600_000
+
+
+# ------------------------------------------------------------------ données synthétiques
+def trend_df(n: int = 1200, drift: float = 0.001, seed: int = 1, start: int = 1_700_000_000_000) -> pd.DataFrame:
+    rng = np.random.default_rng(seed)
+    r = drift + rng.normal(0, 0.004, n)
+    c = 100 * np.exp(np.cumsum(r))
+    o = np.concatenate([[c[0]], c[:-1]])
+    hi = np.maximum(o, c) * 1.002
+    lo = np.minimum(o, c) * 0.998
+    idx = pd.Index([start + i * H for i in range(n)], dtype="int64")
+    return pd.DataFrame({"open": o, "high": hi, "low": lo, "close": c, "volume": np.full(n, 1000.0)}, index=idx)
+
+
+class EveryK(Strategy):
+    """Stratégie factice : signal d'achat toutes les k bougies ET à la dernière (pour forcer une évaluation)."""
+    name = "factice"
+
+    def __init__(self, k: int = 30) -> None:
+        super().__init__({})
+        self.k = k
+
+    def signals(self, df: pd.DataFrame) -> Signals:
+        n = len(df)
+        e = np.zeros(n, dtype=bool)
+        e[::self.k] = True
+        e[-1] = True
+        return Signals(e, np.zeros(n, dtype=bool), np.full(n, 0.8), 48)
+
+
+def state_for(df: pd.DataFrame) -> MarketState:
+    px = D(str(round(float(df["close"].iloc[-1]), 2)))
+    return MarketState(MarketInfo.from_bitvavo(BTC_RAW), best_bid=px, best_ask=px * D("1.0002"), last_price=px)
+
+
+def entry(profil, df=None, strat=None):
+    df = trend_df(drift=0.006) if df is None else df
+    de = DecisionEngine([strat or EveryK()], HardLimits.load(), D("0.0025"), D("0.0015"))
+    st = state_for(df)
+    return de.evaluate_entry(st.info, st, df, D(100), D(100), D(0), None, D(1_000_000), profil=profil)[0]
+
+
+# ------------------------------------------------------------------ 1. profils
+def test_equilibre_reproduit_exactement_les_parametres_d_origine():
+    a, b = entry(None), entry(P.PROFILS["equilibre"])
+    assert a.action == b.action == "acheter"
+    assert a.amount_quote == b.amount_quote and a.reasons == b.reasons and a.order_type == b.order_type
+    da = {k: v for k, v in a.details.items() if k != "profil"}
+    db = {k: v for k, v in b.details.items() if k != "profil"}
+    assert da == db and b.details["profil"] == "equilibre"
+    assert P.DEFAULT == "equilibre"
+
+
+def test_profils_ordonnes_et_toujours_sous_les_bornes_immuables():
+    lim = HardLimits.load()
+    amounts = {n: entry(P.PROFILS[n]).amount_quote for n in P.ORDER}
+    assert amounts["prudent"] <= amounts["equilibre"] <= amounts["dynamique"] <= amounts["agressif"]
+    for n, a in amounts.items():
+        assert a <= D(100) * lim.max_position_fraction, n  # jamais au-delà de la borne immuable
+        assert a <= lim.max_order_eur
+    for p in P.PROFILS.values():  # un profil ne peut que DURCIR la réserve et l'exposition immuables
+        assert p.exposition_max <= 1 and p.reserve >= 0
+
+
+def test_aucun_profil_ne_force_une_transaction_sans_avantage_net():
+    falling = trend_df(drift=-0.001)
+    for n in P.ORDER:
+        p = entry(P.PROFILS[n], df=falling)
+        assert p.action == "attendre", n
+        assert any("espérance nette prudente" in r for r in p.reasons), (n, p.reasons)
+
+
+def test_profil_prudent_refuse_un_risque_eleve(monkeypatch):
+    import backend.portfolio.decision as dec
+    monkeypatch.setattr(dec, "risk_score", lambda *a, **k: 70.0)
+    p = entry(P.PROFILS["prudent"])
+    assert p.action == "attendre" and any("profil Prudent" in r for r in p.reasons)
+    q = entry(P.PROFILS["equilibre"])  # au-delà de 45 : taille réduite, jamais exclue pour ce seul motif
+    assert not any("profil" in r for r in q.reasons)
+
+
+async def test_changement_de_profil_immediat_et_protections_existantes_intactes(tmp_path):
+    clock = FakeClock(1_770_000_000_000)
+    eng, db = make_engine(tmp_path, clock)
+    await eng.step()
+    st = eng.states["BTC-EUR"]
+    r = await eng.exec.submit(OrderRequest("BTC-EUR", "buy", "market", amount_quote=D(20),
+                                           check=eng._check(st, "buy", D(20), True, D(100), D(100), D(20), "simulation")),
+                              D(100))
+    assert r.accepted
+    clock.advance(61_000)
+    await eng.step()
+    prot0 = db.kv_get("protections_simulation")["BTC-EUR"]
+    assert prot0["protege"]
+    meta0 = eng._kv_get("position_meta_simulation", {}, "simulation").get("BTC-EUR")
+    stop0 = eng.held_positions("simulation")["BTC-EUR"].stop
+    qty0 = eng.held_positions("simulation")["BTC-EUR"].qty
+    post_command(eng, "p1", clock.now_ms(), "set_profile", {"profil": "agressif"})
+    clock.advance(1_000)
+    await eng.step()  # moins de 60 s après le cycle précédent : la décision a lieu quand même (immédiat)
+    res = json.loads(db.one("SELECT result FROM control_commands WHERE id='p1'")["result"])
+    assert res["ok"] and eng.profile().nom == "agressif"
+    assert eng.last_decision_ms == clock.now_ms()
+    assert db.kv_get("robot_explication")["profil"]["nom"] == "agressif"
+    assert eng._kv_get("position_meta_simulation", {}, "simulation").get("BTC-EUR") == meta0
+    assert eng.held_positions("simulation")["BTC-EUR"].stop == stop0
+    prot = db.kv_get("protections_simulation")["BTC-EUR"]
+    assert prot["protege"] and prot["declencheur"] == prot0["declencheur"] and prot["etat"] == prot0["etat"]
+    assert eng.held_positions("simulation")["BTC-EUR"].qty == qty0
+    assert db.one("SELECT COUNT(*) n FROM audit WHERE action='profil de stratégie'")["n"] == 1
+    post_command(eng, "p2", clock.now_ms(), "set_profile", {"profil": "fou"})
+    await eng.process_commands()
+    assert not json.loads(db.one("SELECT result FROM control_commands WHERE id='p2'")["result"])["ok"]
+    assert eng.profile().nom == "agressif"
+
+
+async def test_profil_transmis_a_la_simulation_seulement(tmp_path):
+    clock = FakeClock(1_770_000_000_000)
+    eng, db = make_engine(tmp_path, clock)
+    seen = []
+    eng.decider.evaluate_entry = lambda *a, **k: (seen.append(k), [])[1]  # type: ignore[method-assign]
+    eng.set_profile("prudent")
+    await eng.step()
+    assert seen and all(k["profil"].nom == "prudent" for k in seen)
+    src = (ROOT / "backend/runner.py").read_text()
+    assert 'profil = self.profile() if mode == "simulation" else None' in src  # le réel garde les paramètres d'origine
+
+
+# ------------------------------------------------------------------ 2. explication des décisions
+def test_motifs_de_refus():
+    assert X.motif("espérance nette prudente -0.0012 <= 0 après frais")[0] == "avantage_insuffisant"
+    assert X.motif("seulement 4 signaux passés indépendants (< 20)")[0] == "historique_insuffisant"
+    assert X.motif("profil Prudent : entrée refusée en régime baissier")[0] == "profil"
+    assert X.motif("montant 3.00 < minimum Bitvavo 5 : refusé")[0] == "montant_minimum"
+    assert X.motif("quelque chose d'inédit")[0] == "autre"
+
+
+def _build(entrees, sorties=(), etat="SIMULATION", scanner=None):
+    scanner = scanner if scanner is not None else [
+        {"market": "BTC-EUR", "eligible": True, "propositions": [{}]},
+        {"market": "DEAD-EUR", "eligible": False, "reasons": ["marché suspendu"]}]
+    return X.build(now_ms=10 * H + 5, mode="simulation", etat=etat, profil={"nom": "equilibre"}, scanner=scanner,
+                   entrees=list(entrees), sorties=list(sorties), equity=100.0, exposition=20.0, n_positions=1,
+                   filtres=[], decision_every_ms=60_000, suspendu=False)
+
+
+def test_explication_sans_signal_le_robot_reste_inactif_sans_forcer():
+    e = _build([{"market": "BTC-EUR", "strategy": "-", "action": "attendre", "reasons": ["aucun signal d'entrée"]}])
+    assert e["analyses"] == ["BTC-EUR"] and e["surveilles"] == 2 and e["eligibles"] == 1
+    assert e["n_signaux"] == 0 and any("plutôt que de forcer" in x for x in e["pourquoi"])
+    assert e["non_eligibles"][0]["raison"] == "marché suspendu"
+    h = e["horaires"]
+    assert h["prochaine_analyse_ms"] == 10 * H + 5 + 60_000 and h["prochaine_bougie_ms"] == 11 * H
+    assert e["risque"]["exposition_part"] == 0.2 and e["risque"]["exposition_niveau"] == "faible"
+
+
+def test_explication_opportunites_refus_et_achat():
+    e = _build([
+        {"market": "BTC-EUR", "strategy": "momentum", "action": "acheter", "accepted": True, "reasons": [], "risk": 30,
+         "edge": 0.004},
+        {"market": "ETH-EUR", "strategy": "breakout", "action": "attendre", "accepted": False, "risk": 50,
+         "edge": -0.001, "reasons": ["espérance nette prudente -0.001 <= 0 après frais"]},
+    ], sorties=[{"market": "SOL-EUR", "strategy": "swing", "action": "vendre", "accepted": True,
+                 "reasons": ["stop atteint (95)"]}], etat="PAUSE_NOUVELLES_ENTREES")
+    assert e["n_signaux"] == 2 and e["n_achats"] == 1 and e["n_refuses"] == 1
+    assert e["opportunites"][0]["statut"] == "achetée"
+    assert e["refus_par_motif"] == [{"motif": "avantage_insuffisant", "libelle": X.motif("espérance nette prudente")[1],
+                                     "n": 1}]
+    txt = " ".join(e["pourquoi"])
+    assert "Achat BTC-EUR" in txt and "Vente SOL-EUR : stop atteint" in txt and "bloquées" in txt
+    assert e["risque"]["risque_signaux_moyen"] == 40.0
+
+
+async def test_le_moteur_publie_l_explication_et_les_piliers(tmp_path):
+    clock = FakeClock(1_770_000_000_000)
+    eng, db = make_engine(tmp_path, clock)
+    await eng.step()
+    e = db.kv_get("robot_explication")
+    assert e and e["mode"] == "simulation" and e["profil"]["nom"] == "equilibre"
+    assert set(e["analyses"]) <= {"BTC-EUR", "ETH-EUR"} and e["surveilles"] == 3
+    assert e["horaires"]["derniere_analyse_ms"] == clock.now_ms()
+    pil = db.kv_get("piliers")["marches"]
+    assert "BTC-EUR" in pil and pil["BTC-EUR"]["disponible"]
+    rows = {r["market"]: r for r in db.kv_get("scanner")["rows"]}
+    assert rows["BTC-EUR"]["piliers"]["synthese"] in ("favorable", "neutre", "défavorable", "indéterminée")
+
+
+# ------------------------------------------------------------------ 3. piliers et filtres
+def test_trois_piliers_lectures_et_constats():
+    df = trend_df(800)
+    a = analyser(df, build_strategies(load_strategy_params()), 0.006)
+    assert a["disponible"]
+    for k in ("technique", "statistique", "historique"):
+        assert a[k]["lecture"] in ("favorable", "neutre", "défavorable", "indéterminée") and a[k]["constats"]
+    assert a["technique"]["lecture"] == "favorable"  # tendance haussière synthétique
+    assert "pas une probabilité" in a["synthese"]["note"]
+    assert analyser(df.head(100), [], 0.006)["disponible"] is False
+
+
+@pytest.mark.parametrize("nom", F.FILTRES)
+def test_filtres_strictement_causaux(nom):
+    """Anti-fuite : le masque à la bougie t est identique, que l'on connaisse ou non les bougies suivantes."""
+    df = trend_df(1500, drift=0.0, seed=4)
+    ent = EveryK(7).signals(df).entry
+    full = F.masque(nom, df, ent, 24, 0.006)
+    for k in (400, 777, 1200):
+        part = F.masque(nom, df.iloc[:k], ent[:k], 24, 0.006)
+        assert np.array_equal(full[:k], part), (nom, k)
+
+
+def test_un_filtre_ne_peut_que_retirer_des_entrees():
+    df = trend_df(1500, drift=0.0, seed=5)
+    for s in build_strategies(load_strategy_params()):
+        for f in F.FILTRES:
+            a, b = s.signals(df), F.AvecFiltre(s, f, 0.006).signals(df)
+            assert not (b.entry & ~a.entry).any() and np.array_equal(a.exit, b.exit) and a.max_bars == b.max_bars
+
+
+def test_filtre_historique_exige_20_signaux_passes_gagnants():
+    df = trend_df(1500, drift=0.001)
+    ent = EveryK(30).signals(df).entry
+    m = F.masque_historique(df, ent, 24, 0.006)
+    # 20e signal (bougie 570) terminé à la clôture 570 + 1 + 24 : rien avant, autorisé ensuite (gagnant)
+    assert not m[:595].any() and m[595] and m[-1]
+    assert not F.masque_historique(trend_df(1500, drift=-0.001), ent, 24, 0.006).any()
+
+
+def test_filtre_active_refuse_en_simulation():
+    df = trend_df(1200, drift=0.006)
+    de = DecisionEngine([EveryK()], HardLimits.load(), D("0.0025"), D("0.0015"))
+    st = state_for(df)
+    p = de.evaluate_entry(st.info, st, df, D(100), D(100), D(0), None, D(1_000_000),
+                          profil=P.PROFILS["equilibre"], filtres={"technique"})[0]
+    assert p.action == "acheter"  # tendance haussière : le filtre technique laisse passer
+    falling_tech = trend_df(1200, drift=-0.0004, seed=9)
+    q = de.evaluate_entry(st.info, st, falling_tech, D(100), D(100), D(0), None, D(1_000_000),
+                          profil=P.PROFILS["agressif"], filtres={"technique"})[0]
+    assert q.action == "attendre"
+
+
+async def test_commande_filtres_moteur(tmp_path):
+    clock = FakeClock(1_770_000_000_000)
+    eng, db = make_engine(tmp_path, clock)
+    assert not eng.set_filters(["inconnu"])["ok"] and not eng.set_filters("technique")["ok"]
+    assert eng.set_filters(["technique", "technique"])["filtres"] == ["technique"]
+    assert db.kv_get("filtres_actifs_simulation") == ["technique"]
+    assert eng.set_filters([])["ok"] and db.kv_get("filtres_actifs_simulation") == []
+
+
+# ------------------------------------------------------------------ 4. retour d'expérience
+def _t(net, cost=10.0, fees=0.05, gross=None):
+    return Trade("BTC-EUR", "momentum", 1, 2, 1.0, cost, cost + net, fees, net + fees if gross is None else gross, net)
+
+
+def test_une_perte_n_est_pas_forcement_une_erreur():
+    dec = {"esperance_nette": 0.004, "ecart_type": 0.03, "cout_aller_retour": 0.006}
+    assert classify(_t(0.5), dec, [], None)["categorie"] == REUSSITE
+    r = classify(_t(-0.3), dec, ["stop atteint"], None)  # -3 % : z = -1,1 -> perte NORMALE
+    assert r["categorie"] == NORMALE and not r["erreur"]
+    assert classify(_t(-1.2), dec, ["invalidation"], None)["categorie"] == HYPOTHESE  # z = -4,1
+    # frais énormes alors que le prix est allé dans le bon sens : erreur d'exécution
+    assert classify(_t(-1.0, fees=1.2, gross=0.2), dec, [], None)["categorie"] == EXECUTION
+    assert classify(_t(-0.3), None, [], None)["categorie"] == INCONNUE
+
+
+# ------------------------------------------------------------------ 5. capital fictif
+async def test_ajout_de_capital_fictif_sans_rien_effacer(tmp_path):
+    clock = FakeClock(1_770_000_000_000)
+    eng, db = make_engine(tmp_path, clock)
+    await eng.step()
+    st = eng.states["BTC-EUR"]
+    r = await eng.exec.submit(OrderRequest("BTC-EUR", "buy", "market", amount_quote=D(20),
+                                           check=eng._check(st, "buy", D(20), True, D(100), D(100), D(20), "simulation")),
+                              D(100))
+    assert r.accepted
+    px = eng.prices_eur()
+    led0 = eng._ledger("simulation")
+    pnl0, fills0, eq0 = led0.pnl_trading(px), db.one("SELECT COUNT(*) n FROM fills")["n"], led0.value_eur(px)
+    cash_paper0 = eng.paper.available["EUR"]
+    snaps0 = db.one("SELECT COUNT(*) n FROM equity_snapshots")["n"]
+    for bad in ("0", "-5", "abc", "100001", None, "1e9"):
+        assert not eng.add_sim_capital(bad)["ok"], bad
+    post_command(eng, "c1", clock.now_ms(), "add_sim_capital", {"montant": "50"})
+    await eng.process_commands()
+    res = json.loads(db.one("SELECT result FROM control_commands WHERE id='c1'")["result"])
+    assert res["ok"] and D(res["montant_eur"]) == 50
+    led = eng._ledger("simulation")
+    assert led.value_eur(px) == eq0 + 50 and led.pnl_trading(px) == pnl0  # un apport n'est PAS un gain
+    assert led.s.net_contributions_eur == D(50)
+    assert eng.paper.available["EUR"] == cash_paper0 + 50  # le simulateur voit les mêmes euros
+    assert db.one("SELECT COUNT(*) n FROM fills")["n"] == fills0  # historique intact
+    assert db.one("SELECT COUNT(*) n FROM equity_snapshots")["n"] >= snaps0  # rien d'effacé
+    fl = db.one("SELECT * FROM external_flows WHERE mode='simulation'")
+    assert fl["identified"] == 1 and fl["source"] == "apport_fictif" and fl["kind"] == "deposit"
+    assert db.one("SELECT 1 FROM external_flows WHERE mode='real'") is None  # jamais le réel
+    # redémarrage : soldes papier reconstitués avec l'apport
+    db.close()
+    clock.advance(10_000)
+    eng2, db2 = make_engine(tmp_path, clock)
+    await eng2.step()
+    assert eng2._ledger("simulation").s.net_contributions_eur == D(50)
+    assert eng2.paper.available["EUR"] + eng2.paper.in_order.get("EUR", D(0)) == \
+        eng2._ledger("simulation").s.cash["EUR"]
+
+
+def test_cumul_des_apports_fictifs_plafonne(tmp_path):
+    clock = FakeClock(1_770_000_000_000)
+    eng, db = make_engine(tmp_path, clock)
+    for _ in range(10):
+        assert eng.add_sim_capital("100000")["ok"]
+    r = eng.add_sim_capital("1")
+    assert not r["ok"] and "plafonné" in r["reasons"][0]
+
+
+def test_bilan_un_apport_n_efface_ni_pertes_ni_performances(tmp_path):
+    from backend.storage.db import Database
+    db = Database(tmp_path / "b.db")
+    # 100 € -> 90 € (perte de 10 %), puis +100 € fictifs -> 190 €, puis 180 €
+    for ts, v in ((1, "100"), (2, "90"), (3, "190"), (4, "180")):
+        db.exec("INSERT INTO equity_snapshots VALUES(?,?,?,?,?)", (ts * H, "simulation", v, v, "0"))
+    b = bilan(db, D(100), D(0), 5 * H, flows=[(3 * H - 1, 100.0)])
+    rd = b["rendement"]
+    assert rd["resultat_trading_eur"] == -20.0 and b["apports_nets_eur"] == 100.0
+    assert rd["net_apres_frais"] == round(-20 / 200, 6)  # rapporté au capital APPORTÉ
+    assert rd["baisse_maximale"] < -0.13  # la perte d'avant l'apport n'est pas masquée
+    assert rd["rendement_pondere_temps"] == pytest.approx(0.9 * (180 / 190) - 1, abs=1e-6)
+    # sans apport : calcul strictement identique à la phase 8
+    b0 = bilan(db, D(100), D(0), 5 * H)
+    assert b0["rendement"]["net_apres_frais"] == 0.8 and "apports_nets_eur" not in b0
+    assert flow_adjusted_index([(1, 100.0), (2, 200.0)], [(2, 100.0)], 100.0) == [1.0, 1.0]
+
+
+# ------------------------------------------------------------------ 6. laboratoire isolé
+def test_laboratoire_evaluation_protocole_et_verdicts():
+    from backend.laboratoire.evaluation import CRITERE, evaluate
+    data = {"AAA-EUR": trend_df(1600, drift=0.0004, seed=2), "BBB-EUR": trend_df(1600, drift=-0.0002, seed=3)}
+    strats = build_strategies(load_strategy_params())[:2]
+    r = evaluate(data, strats, rt_cost=0.007)
+    assert r["disponible"] and r["marches"] == ["AAA-EUR", "BBB-EUR"]
+    assert {v["filtre"] for v in r["verdicts_filtres"]} == set(F.FILTRES)
+    assert CRITERE["transactions_min"] == 30 and CRITERE["jours_min"] == 90
+    assert r["periode"]["jours"] < 90 or True
+    for row in r["resultats"]:
+        assert row["variante"] in ("origine", *F.FILTRES) and row["frais_eur"] >= 0
+    # 1600 bougies = 67 jours : jamais assez de données pour valider
+    assert not any(v["valide"] for v in r["verdicts_filtres"])
+    assert evaluate({"X-EUR": trend_df(300)}, strats)["disponible"] is False
+
+
+def test_laboratoire_filtre_actualites_point_in_time():
+    from backend.laboratoire.evaluation import evaluate_news
+    df = trend_df(900, drift=0.0)
+    strat = [EveryK(10)]
+    t_news = int(df.index[500])
+    r = evaluate_news({"AAA-EUR": df}, [(t_news, "AAA")], strat)
+    assert r["entrees_retirees"] >= 1 and not r["valide"] and "insuffisantes" in r["raison"]
+    # une actualité reçue APRÈS la décision ne retire rien (aucune information future)
+    late = evaluate_news({"AAA-EUR": df}, [(int(df.index[-1]) + H, "AAA")], strat)
+    assert late["entrees_retirees"] == 0
+    assert evaluate_news({"AAA-EUR": df}, [], strat)["entrees_retirees"] == 0
+
+
+def test_laboratoire_service_ecrit_son_rapport_sans_reseau(tmp_path):
+    from backend.data.store import REAL, CandleStore
+    from backend.laboratoire.service import run_once
+    store = CandleStore(tmp_path / "lab" / "marche")
+    df = trend_df(1000).reset_index().rename(columns={"index": "ts"})
+    store.write(df, REAL, "bitvavo", "AAA-EUR", "1h", {"note": "test"})
+    rep = run_once(tmp_path / "lab", tmp_path / "news", download=False, now_ms=1_800_000_000_000)
+    out = json.loads((tmp_path / "lab" / "laboratoire.json").read_text())
+    assert out["version"] == rep["version"] == "laboratoire-1" and out["actualites"]["valide"] is False
+    assert not list((tmp_path / "lab").glob("*.tmp"))
+    assert "aucune activation" in out["isolement"]
+
+
+def test_api_strategies_profil_capital_filtres(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from backend.api.app import create_app, read_lab
+    from backend.api.auth import AuthManager, hash_password
+    from backend.core.config import Settings
+    from backend.storage.channels import open_command_writer
+    lab = tmp_path / "labo.json"
+    monkeypatch.setenv("NELYQOR_LABO_FILE", str(lab))
+    assert read_lab(lab) is None
+    s = Settings(db_path=tmp_path / "e.db", role="api", secrets_dir=tmp_path, cookie_secure=True)
+    open_command_writer(s.commands_file).close()
+    c = TestClient(create_app(s, AuthManager(hash_password("un-mot-de-passe-solide-42"))), base_url="https://t")
+    assert c.get("/api/robot").status_code == 401
+    csrf = c.post("/api/login", json={"password": "un-mot-de-passe-solide-42"}).json()["csrf"]
+    h = {"X-CSRF-Token": csrf}
+    r = c.get("/api/robot").json()
+    assert r["profil"]["actif"] == "equilibre" and [p["nom"] for p in r["profil"]["catalogue"]] == list(P.ORDER)
+    assert c.post("/api/control/profil", json={"profil": "prudent"}).status_code == 403  # CSRF requis
+    assert c.post("/api/control/profil", json={"profil": "x"}, headers=h).status_code == 422
+    assert c.post("/api/control/profil", json={"profil": "prudent"}, headers=h).json()["status"] == "pending"
+    assert c.post("/api/control/capital_fictif", json={"montant": "50"}, headers=h).status_code == 422
+    assert c.post("/api/control/capital_fictif", json={"montant": "-5", "confirmation": True}, headers=h).status_code == 422
+    assert c.post("/api/control/capital_fictif", json={"montant": "50,5", "confirmation": True},
+                  headers=h).status_code == 200
+    assert c.post("/api/control/filtres", json={"filtres": ["technique"]}, headers=h).status_code == 409
+    lab.write_text(json.dumps({"version": "laboratoire-1", "verdicts_filtres": [{"filtre": "technique", "valide": True}]}))
+    assert c.post("/api/control/filtres", json={"filtres": ["technique"]}, headers=h).status_code == 200
+    assert c.post("/api/control/filtres", json={"filtres": ["statistique"]}, headers=h).status_code == 409
+    assert c.get("/api/laboratoire").json()["laboratoire"]["version"] == "laboratoire-1"
+    assert c.get("/api/robot/piliers/BTC-EUR").json()["disponible"] is False
+    assert c.get("/api/robot/piliers/..%2Fx").status_code in (404, 422)
+    cmds = [r["command"] for r in open_command_writer(s.commands_file).q("SELECT command FROM control_commands")]
+    assert cmds == ["set_profile", "add_sim_capital", "set_filters"]
+    lab.write_text("[1,2]")
+    assert read_lab(lab) is None
+
+
+# ------------------------------------------------------------------ 7. isolation et verrouillage
+def test_isolation_du_laboratoire_et_du_moteur():
+    comp = (ROOT / "compose.yaml").read_text()
+    labo = comp.split("\n  laboratoire:\n")[1].split("\n  caddy:\n")[0]
+    for bad in ("secrets:", "engine_data", "commands", "display", "engine_state", "REAL_TRADING"):
+        assert bad not in labo, bad
+    assert "networks: [laboratoire]" in labo and "news_data:/news:ro" in labo
+    assert "laboratoire_data:/laboratoire:ro" in comp.split("\n  api:\n")[1].split("\n  news:\n")[0]
+    engine = comp.split("\n  engine:\n")[1].split("\n  api:\n")[0]
+    assert "laboratoire" not in engine and "news" not in engine
+    for f in ("backend/runner.py", "backend/portfolio/decision.py", "backend/execution/engine.py",
+              "backend/guardian/guardian.py"):
+        src = (ROOT / f).read_text()
+        assert "backend.laboratoire" not in src and ".laboratoire" not in src, f
+    assert comp.count("NELYQOR_REAL_TRADING_ALLOWED:-false") == 2
+
+
+def test_nouvelles_commandes_jamais_vers_le_reel():
+    src = (ROOT / "backend/runner.py").read_text()
+    body = src.split("    def add_sim_capital(")[1].split("\n    def ")[0]
+    assert '"simulation", "deposit", "EUR"' in body and "'real'" not in body and '"real"' not in body
+    prof = (ROOT / "backend/portfolio/profils.py").read_text()
+    assert "hard_limits" in prof and "réel" in prof

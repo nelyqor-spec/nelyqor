@@ -109,6 +109,7 @@ def test_all_functions_kept():
               "cout_hebergement_estime_eur", "resultat_economique_eur", "historique", "protections_reelles", "/api/actualites"):
         assert k in app, k
     html = (FE / "index.html").read_text()
-    assert all(f'data-tab="{t}"' in html for t in ("accueil", "marches", "actus", "ia", "reglages")) and 'id="fab-stop"' in html
+    assert all(f'data-tab="{t}"' in html for t in ("accueil", "marches", "actus", "strategies", "ia", "reglages")) \
+        and 'id="fab-stop"' in html
     sw = (FE / "sw.js").read_text()
     assert '"ui.js"' in sw and '"icons.js"' in sw and 'NEVER = ["/api/", "/meta/"]' in sw

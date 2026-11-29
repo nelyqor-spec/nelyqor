@@ -20,14 +20,18 @@ class SizingResult:
 def size_buy(*, equity: Decimal, available_quote: Decimal, current_exposure: Decimal, position_value: Decimal,
              risk: float, confidence: float, limits: HardLimits, market: MarketInfo, fee_rate: Decimal,
              depth_quote: Decimal, stress_loss_frac: Decimal, max_stress_loss_eur: Decimal,
-             optimizer_target: Decimal | None = None, reserve_fraction: Decimal | None = None) -> SizingResult:
+             optimizer_target: Decimal | None = None, reserve_fraction: Decimal | None = None,
+             cap_base_fraction: Decimal = D("0.5"), exposure_fraction: Decimal | None = None) -> SizingResult:
+    """`reserve_fraction` et `exposure_fraction` (profil) ne peuvent que DURCIR les bornes immuables."""
     reasons: list[str] = []
     reserve = equity * max(limits.min_reserve_fraction, reserve_fraction or ZERO)
+    expo = min(limits.max_total_exposure_fraction, exposure_fraction) if exposure_fraction is not None \
+        else limits.max_total_exposure_fraction
     caps: dict[str, Decimal] = {
         "disponible_apres_reserve": available_quote - reserve,
-        "plafond_risque": position_cap(equity, risk, confidence) - position_value,
+        "plafond_risque": position_cap(equity, risk, confidence, base_fraction=cap_base_fraction) - position_value,
         "max_position": equity * limits.max_position_fraction - position_value,
-        "exposition_totale": equity * limits.max_total_exposure_fraction - current_exposure,
+        "exposition_totale": equity * expo - current_exposure,
         "max_ordre": limits.max_order_eur,
         "profondeur": depth_quote * D("0.1"),  # ne pas consommer plus de 10 % de la profondeur proche
     }

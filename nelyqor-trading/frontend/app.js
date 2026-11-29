@@ -285,6 +285,95 @@ const views = {
     <div id="news-list">${newsList()}</div>
     ${n.regles && Object.keys(n.regles).length ? `<button class="btn ghost" id="btn-news-rules">${ICON.info} Comment l'impact et l'importance sont-ils établis ?</button>` : ""}`;
   },
+  async strategies() {
+    const [r, l, pf, mk] = await Promise.all([api("/api/robot"), api("/api/laboratoire").catch(() => ({})), api("/api/portfolio").catch(() => ({})),
+      api("/api/markets").catch(() => ({ rows: [] })), noms()]);
+    ui.robot = r; ui.mData = mk;
+    const e = r.explication || null;
+    const prof = r.profil || { actif: "equilibre", catalogue: [] };
+    const lvl = { prudent: 1, equilibre: 2, dynamique: 3, agressif: 4 };
+    const card = (p) => `<button type="button" class="profil ${p.nom}${p.nom === prof.actif ? " on" : ""}" data-profil="${esc(p.nom)}" aria-pressed="${p.nom === prof.actif}">
+      <b>${esc(p.libelle)}${p.nom === prof.actif ? " ✓" : ""}</b><span>${esc(p.accroche || p.resume)}</span>
+      <span class="lvl" aria-hidden="true">${[1, 2, 3, 4].map((k) => `<i class="${k <= lvl[p.nom] ? "f" : ""}"></i>`).join("")}</span></button>`;
+    const actif = (prof.catalogue || []).find((p) => p.nom === prof.actif);
+    const h = (e && e.horaires) || {};
+    const lect = (x) => String(x || "").normalize("NFD").replace(/[̀-ͯ]/g, "");
+    const pil = ((ui.mData && ui.mData.rows) || []);
+    const pilOf = (m) => (pil.find((x) => x.market === m) || {}).piliers;
+    const coins = e ? (e.analyses || []).map((m) => { const p = pilOf(m); return `<button type="button" class="chip" data-pil="${esc(m)}">${coin(m, true)}${esc(baseOf(m))}${p ? ` <span class="dot-l ${lect(p.synthese)}" title="${esc(p.synthese)}"></span>` : ""}</button>`; }).join("") : "";
+    const opps = e ? (e.opportunites || []) : [];
+    const motifs = e ? (e.refus_par_motif || []) : [];
+    const maxM = Math.max(1, ...motifs.map((m) => m.n));
+    const rk = (e && e.risque) || {};
+    const lab = l.laboratoire || null;
+    const ret = l.retour_experience || null;
+    const vf = (lab && lab.verdicts_filtres) || [];
+    const fa = new Set(l.filtres_actifs || r.filtres_actifs || []);
+    const lib = Object.fromEntries((l.filtres || []).map((f) => [f.nom, f.libelle]));
+    const act = lab && lab.actualites;
+    return `${pageHead(icoBox(ICON.sliders), "Stratégies", "Profil, raisonnement du robot et apprentissage", "")}
+    <div class="card hero" id="profil-card"><div class="card-t">${ICON.sliders}<span class="grow">Profil de stratégie</span>${q("profil")}</div>
+      <div class="profils" role="radiogroup" aria-label="Profil de stratégie">${(prof.catalogue || []).map(card).join("")}</div>
+      ${actif ? `<p class="reason">${esc(actif.resume)}</p><div class="row"><span>Profil actif</span><b id="profil-actif">${esc(actif.libelle)}</b></div>
+      <div class="row sub"><span>Exigence statistique (k)</span><span>${esc(actif.incertitude_k)}</span></div>
+      <div class="row sub"><span>Réserve d'euros minimale</span><span>${pct(Math.max(0.1, Number(actif.reserve)))}</span></div>
+      <div class="row sub"><span>Exposition totale maximale</span><span>${pct(Math.min(0.9, Number(actif.exposition_max)))}</span></div>` : ""}
+      ${prof.depuis_ms ? `<p class="reason">Choisi ${esc(relTime(prof.depuis_ms))}. Effet immédiat sur les nouvelles décisions de la simulation.</p>` : `<p class="reason">Profil par défaut : réglages d'origine du robot.</p>`}
+      <details><summary class="mute">Ce qui ne change jamais</summary><ul class="why">${(prof.limites || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ul></details></div>
+
+    <div class="card" id="raisonnement"><div class="card-t">${ICON.robot}<span class="grow">Ce que fait le robot</span>${q("raisonnement")}</div>
+      ${e ? `<div class="row"><span>État</span>${statePill(e.etat)}</div>
+      <div class="row"><span>Dernière analyse</span><span>${esc(relTime(h.derniere_analyse_ms))}</span></div>
+      <div class="row"><span>Prochaine analyse</span><span>${h.prochaine_analyse_ms ? `vers ${new Date(h.prochaine_analyse_ms).toLocaleTimeString("fr-FR", { timeZone: "Europe/Paris", hour: "2-digit", minute: "2-digit" })}` : "non déterminable"}</span></div>
+      <div class="row"><span>Prochaine bougie horaire</span><span>${h.prochaine_bougie_ms ? new Date(h.prochaine_bougie_ms).toLocaleTimeString("fr-FR", { timeZone: "Europe/Paris", hour: "2-digit", minute: "2-digit" }) : "—"}</span></div>
+      <p class="reason">${esc(h.prochaine_analyse_note || "")} ; ${esc(h.prochaine_bougie_note || "")}.</p>
+      <h3>Pourquoi</h3><ul class="why" id="pourquoi">${(e.pourquoi || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : `<p class="mute">Aucun cycle publié pour l'instant : le moteur n'a pas encore analysé les marchés.</p>`}</div>
+
+    <div class="card" id="analysees"><div class="card-t">${ICON.search}<span class="grow">Cryptomonnaies analysées</span>${q("piliers")}</div>
+      ${e ? `<p class="mute">${e.analyses.length} analysée(s) sur ${e.eligibles} éligible(s) et ${e.surveilles} surveillée(s). Touchez une crypto pour ses trois piliers.</p>
+      <div class="coins-row">${coins || `<span class="mute">Aucune.</span>`}</div>
+      ${(e.non_eligibles || []).length ? `<p class="reason">Non éligibles : ${e.non_eligibles.map((x) => `${esc(x.raison)} (${x.n})`).join(" · ")}</p>` : ""}` : `<p class="mute">—</p>`}</div>
+
+    <div class="card" id="opportunites"><div class="card-t">${ICON.target}<span class="grow">Opportunités détectées</span><span class="pill neutral">${opps.length}</span></div>
+      ${opps.length ? opps.slice(0, 12).map((o) => `<div class="opp">${coin(o.marche, true)}<div class="grow"><div class="row" style="padding:0"><b>${esc(baseOf(o.marche))} · ${esc(o.strategie)}</b><span class="pill ${o.statut === "achetée" ? "ok" : "pause"}">${esc(o.statut)}</span></div>
+        <p class="reason">${esc(o.motif_libelle)}${o.risque !== null && o.risque !== undefined ? ` · risque ${Number(o.risque).toFixed(0)}/100` : ""}${o.avantage_prudent !== null && o.avantage_prudent !== undefined ? ` · gain prudent ${spct(o.avantage_prudent)}` : ""}</p></div></div>`).join("") : `<p class="mute">Aucun signal d'achat au dernier cycle. Rester inactif est un choix normal.</p>`}</div>
+
+    <div class="card" id="refus"><div class="card-t">${ICON.shield}<span class="grow">Signaux refusés et motifs</span><span class="pill neutral">${e ? e.n_refuses : 0}</span></div>
+      ${motifs.length ? motifs.map((m) => `<div class="row" style="border:0;padding-bottom:0"><span>${esc(m.libelle)}</span><b>${m.n}</b></div><div class="bar"><i style="width:${(100 * m.n / maxM).toFixed(0)}%"></i></div>`).join("") : `<p class="mute">Aucun signal refusé au dernier cycle.</p>`}
+      ${opps.filter((o) => o.statut !== "achetée").slice(0, 3).map((o) => `<p class="reason"><b>${esc(baseOf(o.marche))}</b> : ${esc((o.raisons || []).slice(-1)[0] || "")}</p>`).join("")}</div>
+
+    <div class="card" id="risque-estime"><div class="card-t">${ICON.alert}<span class="grow">Niveau de risque estimé</span></div>
+      <div class="row"><span>Exposition du portefeuille</span><b>${pct(rk.exposition_part)} · ${esc(rk.exposition_niveau || "—")}</b></div>
+      <div class="row"><span>Positions ouvertes</span><span>${esc(rk.positions ?? "—")}</span></div>
+      <div class="row"><span>Risque moyen des signaux</span><span>${rk.risque_signaux_moyen !== null && rk.risque_signaux_moyen !== undefined ? `${esc(rk.risque_signaux_moyen)}/100 · ${esc(rk.risque_signaux_niveau)}` : "—"}</span></div>
+      <p class="reason">${esc(rk.note || "Score expérimental, non calibré.")}</p></div>
+
+    <div class="card" id="apprentissage"><div class="card-t">${ICON.flask}<span class="grow">Apprentissage : réussites, aléas, erreurs</span>${q("retour")}</div>
+      ${ret && ret.n ? `<div class="row"><span>Transactions analysées</span><b>${ret.n}</b></div>
+        ${Object.entries(ret.par_categorie || {}).filter(([, n]) => n).map(([k, n]) => `<div class="row sub"><span>${esc((ret.libelles || {})[k] || k)}</span><b>${n}</b></div>`).join("")}
+        <ul class="why">${(ret.lecons || []).slice(0, 6).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : `<p class="mute">${esc(((ret && ret.lecons) || ["Aucune transaction terminée : rien à analyser pour l'instant."])[0])}</p>`}
+      <p class="reason">Aucune stratégie active n'est modifiée automatiquement.</p></div>
+
+    <div class="card" id="laboratoire"><div class="card-t">${ICON.cube}<span class="grow">Laboratoire isolé</span>${q("labo2")}</div>
+      ${lab && lab.disponible ? `<p class="mute">${esc(lab.source)} · ${lab.marches.length} marché(s) · période inédite de ${esc(lab.periode.jours)} jours · ${esc(relTime(lab.genere_ms))}</p>
+        ${vf.map((v) => `<div class="row"><span>${esc(lib[v.filtre] || v.filtre)}<br><span class="mute">${esc(v.raison)}</span></span>
+          ${v.valide ? `<button class="btn ${fa.has(v.filtre) ? "" : "primary"}" style="width:auto;margin:0" data-filtre="${esc(v.filtre)}" data-on="${fa.has(v.filtre) ? 1 : 0}">${fa.has(v.filtre) ? "Retirer" : "Activer"}</button>` : `<span class="pill pause">non validé</span>`}</div>`).join("")}
+        ${act ? `<div class="row"><span>${esc(lib.actualites || "Actualités")}<br><span class="mute">${esc(act.raison)} · filtre de risque, jamais une raison d'acheter</span></span><span class="pill ${act.valide ? "ok" : "pause"}">${act.valide ? "efficace" : "non validé"}</span></div>` : ""}
+        <p class="reason">Critère fixé à l'avance : amélioration significative (IC 95 %), baisse maximale non aggravée, résultat net positif après frais, au moins 30 transactions et 90 jours.</p>`
+        : `<p class="mute">${lab ? esc(lab.raison || "Rapport indisponible.") : "Le laboratoire n'a pas encore publié de rapport (premier passage dans les 24 h suivant l'installation)."}</p>`}
+      ${[...fa].length ? `<p class="reason">Filtres actifs (simulation) : ${[...fa].map((f) => esc(lib[f] || f)).join(", ")}</p>` : `<p class="reason">Aucun filtre actif : les décisions suivent les stratégies d'origine.</p>`}</div>
+
+    <div class="card capital sim" id="capital-fictif"><div class="card-t">${ICON.coins}<span class="grow">Capital de simulation</span>${q("apport")}</div>
+      <div class="row"><span>Capital fictif actuel</span><b>${eur(pf.equity_eur)}</b></div>
+      <div class="row"><span>Capital de départ</span><span>${eur(pf.capital_initial_eur)}</span></div>
+      <div class="row"><span>Apports fictifs</span><span id="apports">${eur(pf.apports_nets_eur)}</span></div>
+      <div class="row"><span>Bénéfice de trading (hors apports)</span><b class="${cls(pf.pnl_trading_eur)}">${eur(pf.pnl_trading_eur)}</b></div>
+      ${pf.mode === "real" ? `<p class="reason bad">Mode réel actif : l'apport fictif ne concerne que la simulation.</p>` : ""}
+      <div class="cap-add"><input id="apport-montant" inputmode="decimal" placeholder="Montant en euros fictifs" aria-label="Montant à ajouter" autocomplete="off">
+        <button class="btn primary" id="btn-apport">${ICON.plus} Ajouter</button></div>
+      <p class="reason">Rien n'est effacé : historique, pertes et performances restent. L'apport n'est pas compté comme un gain.</p></div>
+    <p class="mute">Aucun rendement n'est garanti. Les réglages et filtres ne sont pas des promesses de gain.</p>`;
+  },
   async ia() {
     const s = await api("/api/strategies");
     const rep = s.rapport_lab;
@@ -536,6 +625,35 @@ function bind() {
   bindHelp($("#view"));
   bindSecurity();
   bindLists();
+  // ---- onglet Stratégies : profil, piliers, filtres validés, capital fictif
+  document.querySelectorAll("[data-profil]").forEach((b) => { b.onclick = () => {
+    const p = ((ui.robot && ui.robot.profil && ui.robot.profil.catalogue) || []).find((x) => x.nom === b.dataset.profil);
+    if (!p || p.nom === ui.robot.profil.actif) return;
+    sheet(`<h2>Profil ${esc(p.libelle)}</h2><p>${esc(p.resume)}</p><p class="reason">Effet immédiat sur les NOUVELLES décisions de la simulation. Les positions ouvertes, leurs stops et leurs protections ne changent pas. Le mode réel n'est pas concerné.</p>
+      ${p.nom === "agressif" ? `<p class="bad">Profil le plus exposé : les pertes peuvent être plus fortes. Aucune transaction n'est forcée.</p>` : ""}
+      <button class="btn primary" id="profil-go">Appliquer le profil ${esc(p.libelle)}</button>`, "Annuler");
+    $("#profil-go").onclick = () => run(() => cmd("/api/control/profil", { profil: p.nom }));
+  }; });
+  document.querySelectorAll("[data-pil]").forEach((b) => { b.onclick = () => run(async () => {
+    const m = b.dataset.pil;
+    const d = await api(`/api/robot/piliers/${encodeURIComponent(m)}`);
+    if (!d || !d.disponible) return sheet(`<h2>${esc(m)}</h2><p class="mute">${esc((d && d.raison) || "Analyse indisponible.")}</p>`);
+    const blk = (t, x) => `<div class="pil"><h3><span>${t}</span><span class="pill ${x.lecture === "favorable" ? "ok" : x.lecture === "défavorable" ? "inc" : "neutral"}">${esc(x.lecture)}</span></h3><ul class="why">${(x.constats || []).map((c) => `<li>${esc(c)}</li>`).join("")}</ul></div>`;
+    sheet(`<h2>${coin(m, true)} ${esc(m)} — trois piliers</h2>${blk("1. Graphique et technique", d.technique)}${blk("2. Mathématique et statistique", d.statistique)}${blk("3. Historique propre à la crypto", d.historique)}
+      <p class="reason">Synthèse : <b>${esc(d.synthese.lecture)}</b> — ${esc(d.synthese.note)}.</p>`);
+  }); });
+  document.querySelectorAll("[data-filtre]").forEach((b) => { b.onclick = () => run(async () => {
+    const cur = new Set((ui.robot && ui.robot.filtres_actifs) || []);
+    if (b.dataset.on === "1") cur.delete(b.dataset.filtre); else cur.add(b.dataset.filtre);
+    await cmd("/api/control/filtres", { filtres: [...cur] });
+  }); });
+  on("btn-apport", async () => {
+    const v = String($("#apport-montant").value || "").trim().replace(/\s/g, "");
+    if (!/^[0-9]{1,6}([.,][0-9]{1,2})?$/.test(v) || Number(v.replace(",", ".")) < 1) return sheet(`<p class="bad">Montant invalide (de 1 à 100 000 € fictifs, deux décimales au plus).</p>`);
+    sheet(`<h2>Ajouter ${esc(v)} € fictifs ?</h2><p>Ces euros n'existent pas : c'est un apport à la SIMULATION seulement.</p><p class="reason">Historique, pertes et performances conservés. Le rendement exclut cet apport.</p>
+      <button class="btn primary" id="apport-go">Confirmer l'apport fictif</button>`, "Annuler");
+    $("#apport-go").onclick = () => run(() => cmd("/api/control/capital_fictif", { montant: v, confirmation: true }));
+  });
   on("btn-pause", () => cmd("/api/control/pause"));
   on("btn-resume", async () => {
     const r = await post("/api/control/resume"); const res = demo ? r : await waitCommand(r.command_id);

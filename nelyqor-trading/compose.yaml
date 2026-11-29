@@ -87,6 +87,7 @@ services:
       - api_data:/apidata     # audit propre à l'API
       - news_data:/news:ro    # actualités du service « news » : LECTURE SEULE (refonte graphique)
       - lab:/lab:ro  # rapport du laboratoire, lecture seule
+      - laboratoire_data:/laboratoire:ro  # laboratoire continu (mise à jour « Stratégies ») : LECTURE SEULE
     # aucun accès à engine_data (base du moteur) ni à engine_state
     secrets:
       - owner_password_hash
@@ -119,6 +120,27 @@ services:
     deploy:
       resources:
         limits: {cpus: "0.25", memory: 200M}
+
+  laboratoire:
+    # Laboratoire continu et ISOLÉ (mise à jour « Stratégies ») : bougies PUBLIQUES de Bitvavo (aucune clé), évaluation
+    # des variantes des stratégies sur données inédites, frais compris. Aucun secret, aucun accès à la base du moteur,
+    # aux commandes ni à l'affichage ; il écrit seulement son rapport, que l'API lit en lecture seule. Le moteur ne
+    # lit jamais ce rapport : aucune activation automatique.
+    <<: *common
+    command: ["nice", "-n", "19", "python", "-m", "backend.laboratoire.service"]
+    environment:
+      NELYQOR_ROLE: lab
+      NELYQOR_LABO_DIR: /laboratoire
+      NELYQOR_NEWS_DIR: /news
+      NELYQOR_LABO_INTERVAL_S: ${NELYQOR_LABO_INTERVAL_S:-86400}
+    volumes:
+      - laboratoire_data:/laboratoire
+      - news_data:/news:ro   # journal des actualités : LECTURE SEULE (évaluation du filtre actualités)
+    # réseau PROPRE : internet pour l'API publique de Bitvavo, AUCUN accès au moteur, à l'API ni à Caddy
+    networks: [laboratoire]
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 900M}
 
   caddy:
     image: caddy:2.8-alpine
@@ -193,6 +215,7 @@ networks:
     ipam:
       config: [{subnet: 172.30.57.0/24}]   # adresse fixe de Caddy (--forwarded-allow-ips de l'API)
   actualites: {}   # service « news » seul (isolé du moteur et de l'API)
+  laboratoire: {}  # service « laboratoire » seul (isolé du moteur et de l'API)
 
 volumes:
   engine_state:
@@ -201,6 +224,7 @@ volumes:
   display:
   api_data:
   news_data:
+  laboratoire_data:
   market:
   lab:
   caddy_data:
