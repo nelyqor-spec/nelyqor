@@ -549,3 +549,42 @@ async def test_patch1_simulateur_remplit_les_ordres_limites_au_repos_de_facon_pe
     ex.on_book("BTC-EUR")
     assert ex.orders[oid].filled_amount == D("0.0004") and ex.orders[oid].status == "filled"
     assert ex.available["BTC"] == D("0.0004")  # prix limite, frais maker en EUR
+
+
+# ------------------------------------------------------------------ PATCH 2 : défauts mathématiques corrigés
+def test_patch2_krachs_ponderes_par_leur_probabilite_et_sans_double_compte():
+    from backend.portfolio.decision import STRESS_SCENARIOS, choose_fraction, weighted_cvar
+    assert dict(STRESS_SCENARIOS) == {-0.35: 0.0011, -0.10: 0.012}
+    rng = np.random.default_rng(3)
+    net = rng.normal(0.0, 0.03, 21)
+    net = net - net.mean() + 0.02  # 2 % net par transaction, 21 signaux indépendants
+    # avant : chaque krach pesait 1/(n+2) ≈ 4,3 % -> espérance pondérée négative, jamais d'investissement
+    r = choose_fraction(net, 0.3, lam=0.05, gamma=0.25, uncertainty=0.2, kelly_fraction=0.5)  # réglages Agressif
+    assert r["mean_shrunk"] > 0 and r["f"] > 0
+    # une stratégie sans avantage reste refusée par TOUS les réglages (aucun investissement forcé)
+    flat = net - net.mean()
+    for lam, g, k in ((0.2, 0.75, 0.15), (0.1, 0.5, 0.25), (0.07, 0.35, 0.35), (0.05, 0.25, 0.5)):
+        assert choose_fraction(flat, 0.3, lam=lam, gamma=g, uncertainty=1.0, kelly_fraction=k)["f"] == 0
+    # CVaR pondérée : la queue de 5 % contient bien le krach à sa probabilité
+    losses = np.array([0.35, 0.10, 0.01, 0.0])
+    w = np.array([0.0011, 0.012, 0.5, 0.4869])
+    assert weighted_cvar(losses, w) == pytest.approx((0.0011 * 0.35 + 0.012 * 0.10 + 0.0369 * 0.01) / 0.05)
+
+
+def test_patch2_penalite_d_incertitude_en_unites_de_rendement():
+    from backend.portfolio.decision import choose_fraction
+    net = np.random.default_rng(5).normal(0.0, 0.02, 60)
+    net = net - net.mean() + 0.02
+    a = choose_fraction(net, 0.3, uncertainty=0.0)
+    b = choose_fraction(net, 0.3, uncertainty=0.3)
+    c = choose_fraction(net, 0.3, uncertainty=1.0)
+    assert a["f"] >= b["f"] >= c["f"] and a["f"] > 0  # l'incertitude réduit toujours, sans tout bloquer à 30 %
+
+
+def test_patch2_profils_differents_sur_les_memes_donnees():
+    from backend.portfolio.decision import choose_fraction
+    net = np.random.default_rng(1).normal(0.0, 0.03, 60)
+    net = net - net.mean() + 0.0098
+    fr = {n: choose_fraction(net, 0.3, lam=p.lambda_cvar, gamma=p.gamma_incertitude, uncertainty=0.34,
+                             kelly_fraction=p.kelly_fraction)["f"] for n, p in P.PROFILS.items()}
+    assert fr["prudent"] <= fr["equilibre"] <= fr["dynamique"] <= fr["agressif"] and fr["agressif"] > 0

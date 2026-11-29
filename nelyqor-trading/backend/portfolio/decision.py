@@ -85,25 +85,50 @@ def expected_edge(df: pd.DataFrame, signals_entry: np.ndarray, horizon: int) -> 
     return float(np.mean(r)), float(np.std(r, ddof=1)), int(len(r))
 
 
+# PATCH 2 — poids des scénarios de krach (défaut démontré par le rejeu sur 30 jours réels, 12 marchés, 44 141 fenêtres
+# de 24 h) : chaque scénario de stress pesait autant qu'UNE observation historique, soit 1/(n+2) ≈ 4,3 % pour n = 21,
+# alors que la fréquence mesurée d'une baisse de 35 % en 24 h est 0,054 % et celle d'une baisse de 10 % de 1,19 %.
+# L'espérance devenait négative dès que le gain moyen réel était inférieur à ≈ 5 % par transaction : aucune
+# opportunité raisonnable ne pouvait passer. Règle retenue, PESSIMISTE et sans double compte : la queue des scénarios
+# reçoit AU MOINS la probabilité cible de chaque krach (deux fois la fréquence mesurée pour −35 %, la fréquence mesurée
+# pour −10 %) ; seule la part MANQUANTE dans l'historique de la stratégie est ajoutée comme scénario de stress.
+STRESS_SCENARIOS = ((-0.35, 0.0011), (-0.10, 0.012))  # (rendement, probabilité cible)
+
+
+def weighted_cvar(losses: np.ndarray, weights: np.ndarray, alpha: float = 0.95) -> float:
+    """Perte moyenne dans la queue de masse (1 − alpha), pondérée par la probabilité de chaque scénario."""
+    order = np.argsort(losses)[::-1]
+    tail, acc, tot = 1 - alpha, 0.0, 0.0
+    for i in order:
+        w = min(float(weights[i]), tail - acc)
+        if w <= 0:
+            break
+        tot += w * float(losses[i])
+        acc += w
+    return tot / acc if acc > 0 else 0.0
+
+
 def choose_fraction(outcomes_net: np.ndarray, cap_frac: float, lam: float = 0.1, gamma: float = 0.5,
                     uncertainty: float = 0.0, kelly_fraction: float = 0.25, shrink_k: float = 30.0,
                     grid: tuple[float, ...] = (0.0, 0.1, 0.25, 0.5, 0.75, 1.0)) -> dict[str, float]:
     """Fraction de l'equity à engager (0 = rester en euros).
-    - Scénarios = issues passées NETTES de coûts, moyenne rétrécie vers 0 (n/(n+k)) + scénarios de krach.
-    - J(f) = moyenne(log(1 + f r)) - lambda * CVaR95(-f r) - gamma * incertitude * f ; J(0) = 0 (euros).
-    - Kelly fractionné borné sur la moyenne rétrécie ; on retient min(argmax J, Kelly, plafond).
-    Aucune probabilité de succès n'est produite ni affichée.
-    lambda/gamma : hyperparamètres de départ (0,1 / 0,5), à calibrer sur données d'ENTRAÎNEMENT uniquement.
-    Avec lambda = 1, la pénalité CVaR (krach -35 % inclus) dominait toujours : jamais d'investissement."""
-    from .risk import cvar, fractional_kelly
+    - Scénarios = issues passées NETTES de coûts, moyenne rétrécie vers 0 (n/(n+k)), PLUS des scénarios de krach
+      pondérés par une probabilité explicite (STRESS_SCENARIOS) ; les issues historiques se partagent le reste.
+    - J(f) = E_w[log(1 + f r)] - lambda * CVaR95_w(-f r) - gamma * incertitude * f ; J(0) = 0 (euros).
+    - Kelly fractionné borné sur l'espérance pondérée ; on retient min(argmax J, Kelly, plafond).
+    Aucune probabilité de succès n'est produite ni affichée."""
+    from .risk import fractional_kelly
 
     n = len(outcomes_net)
     if n < 20 or cap_frac <= 0:
         return {"f": 0.0, "f_J": 0.0, "f_kelly": 0.0, "J": 0.0, "n": float(n), "mean_shrunk": 0.0}
     mu = float(np.mean(outcomes_net))
     shrink = n / (n + shrink_k)
-    scen = (outcomes_net - mu) + mu * shrink  # même dispersion, espérance rétrécie
-    scen = np.concatenate([scen, [np.expm1(np.log1p(-0.35)), -0.10]])  # stress : krach -35 %, -10 %
+    hist = (outcomes_net - mu) + mu * shrink  # même dispersion, espérance rétrécie
+    extra = [(r, max(0.0, p - float(np.mean(outcomes_net <= r)))) for r, p in STRESS_SCENARIOS]
+    p_stress = sum(p for _, p in extra)
+    scen = np.concatenate([hist, [r for r, _ in extra]])
+    w = np.concatenate([np.full(n, (1 - p_stress) / n), [p for _, p in extra]])
     best_f, best_j = 0.0, 0.0
     for g in grid:
         f = g * cap_frac
@@ -112,12 +137,17 @@ def choose_fraction(outcomes_net: np.ndarray, cap_frac: float, lam: float = 0.1,
         rp = f * scen
         if np.any(1 + rp <= 0):
             continue
-        j = float(np.mean(np.log1p(rp)) - lam * cvar(-rp) - gamma * uncertainty * f)
+        # PATCH 2 — unités : `uncertainty` est RELATIVE (erreur type / |moyenne|, dans [0, 1]) ; la pénalité doit être
+        # un rendement : gamma × erreur type × f = gamma × incertitude × |moyenne| × f (avant : gamma × incertitude × f,
+        # soit 8,5 % de rendement « facturé » par transaction pour 17 % d'incertitude relative — défaut démontré)
+        j = float(np.sum(w * np.log1p(rp)) - lam * weighted_cvar(-rp, w) - gamma * uncertainty * abs(mu) * f)
         if j > best_j:
             best_f, best_j = f, j
-    f_k = fractional_kelly(float(np.mean(scen)), float(np.var(scen, ddof=1)), kelly_fraction, cap_frac)
+    m_w = float(np.sum(w * scen))
+    v_w = float(np.sum(w * (scen - m_w) ** 2)) * n / max(1, n - 1)
+    f_k = fractional_kelly(m_w, v_w, kelly_fraction, cap_frac)
     return {"f": float(min(best_f, f_k)), "f_J": best_f, "f_kelly": f_k, "J": best_j, "n": float(n),
-            "mean_shrunk": float(np.mean(scen))}
+            "mean_shrunk": m_w}
 
 
 def objectifs_prix(net: np.ndarray, last: float) -> dict[str, Any] | None:
