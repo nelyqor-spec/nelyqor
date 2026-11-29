@@ -18,7 +18,7 @@ Pour chaque ligne :
 | 5 | Ports exposés | depuis VOTRE ordinateur : `nc -zv <IP> 8000` puis `nc -zv <IP> 443` | 8000 refusé ; 443 ouvert seulement en option A (avec Tailscale : 443 joignable seulement via Tailscale) | ☐ à faire |
 | 6 | HTTPS | option A : `curl -sI https://<domaine>/ \| head -3` ; option B : ouvrir `https://100.x.y.z` sur l'iPhone | `HTTP/2 200`, `strict-transport-security` ; aucun avertissement de certificat sur l'iPhone | ☐ à faire |
 | 7 | Connexion sécurisée | 6 mots de passe faux depuis l'iPhone en 15 min | 5 refus puis verrouillage (429) ; le bon mot de passe fonctionne ensuite depuis une autre adresse | ☐ à faire |
-| 8 | Redémarrage après incident | `sudo docker compose kill engine` puis, 30 s plus tard, `sudo docker compose ps` | `engine` relancé seul, « healthy » ; aucun achat dupliqué (onglet Capital) | ☐ à faire |
+| 8 | Redémarrage après incident | `sudo docker compose kill engine` puis, 30 s plus tard, `sudo docker compose ps` | `engine` relancé seul, « healthy » ; aucun achat dupliqué (page Capital, depuis l'accueil) | ☐ à faire |
 | 9 | Sauvegarde | `sudo systemctl start nelyqor-backup.service && sudo ls -l /var/backups/nelyqor` | fichiers `*.enc`, `*.sha256`, `*.hmac` ; journal : « VÉRIFIÉE … authentification + déchiffrement + intégrité ok » | ☐ à faire |
 | 10 | Restauration (essai à blanc) | `sudo docker compose stop engine api && sudo bash scripts/restore.sh /var/backups/nelyqor/engine-<horodatage>.db.enc && sudo docker compose up -d` | « Restauré », copie de sécurité créée, robot reparti, historique intact | ☐ à faire |
 | 11 | Alertes critiques | `sudo bash scripts/alerte.sh "Test" "Alerte de test"` | notification ntfy sur l'iPhone verrouillé | ☐ à faire |
@@ -33,7 +33,7 @@ Pour chaque ligne :
 | 20 | Sessions multi-appareils | se connecter depuis l'iPhone ET un ordinateur ; `sudo docker compose restart api` ; puis « Déconnecter » l'ordinateur depuis l'iPhone | les deux restent connectés après le redémarrage de l'API ; l'ordinateur revient à l'écran de connexion après révocation | ☐ à faire |
 | 21 | Sauvegarde externalisée | `secrets/backup_remote` configuré (docs/SAUVEGARDES.md § 2), puis `sudo scripts/sauvegarde_auto.sh` | dernière ligne `EXTERNALISÉE … relus et vérifiés` ; fichiers `*.enc` visibles dans la destination | ☐ à faire |
 | 22 | Restauration depuis la copie externe | rapatrier un jeu (§ 2 du guide) dans un dossier vide, puis `scripts/backup_mac.py verify` et l'essai à blanc de la ligne 10 | authentification ok ; restauration réussie | ☐ à faire |
-| 23 | Mise à jour et retour | `sudo scripts/mise_a_jour.sh --appliquer` (quand une version existe), puis `--revenir`, puis `--appliquer` | « MISE À JOUR RÉUSSIE » ; « RETOUR RÉUSSI » ; historique (`--historique`) cohérent ; simulation sans perte (onglet Capital) | ☐ à faire |
+| 23 | Mise à jour et retour | `sudo scripts/mise_a_jour.sh --appliquer` (quand une version existe), puis `--revenir`, puis `--appliquer` | « MISE À JOUR RÉUSSIE » ; « RETOUR RÉUSSI » ; historique (`--historique`) cohérent ; simulation sans perte (page Capital, depuis l'accueil) | ☐ à faire |
 
 **Règle** : une ligne ❌ est corrigée puis revérifiée. La simulation permanente n'est déclarée opérationnelle que
 lorsque les 23 lignes sont ✅ et que la recette iPhone (`docs/RECETTE_IPHONE.md`, 37 étapes) est faite.

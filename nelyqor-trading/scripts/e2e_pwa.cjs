@@ -9,6 +9,8 @@
 // geste + confirmation (annulation = aucune commande), position NON protégée = alerte rouge distincte d'un stop actif
 // (données injectées dans le NAVIGATEUR seulement, rien n'est écrit côté serveur), affichage RÉEL simulé (commandes
 // bloquées), tailles iPhone SE / 14 / 15 Pro Max en thème sombre et clair, bascule manuelle du thème.
+// Refonte graphique : barre Accueil, Marchés, Actus, IA, Réglages (+ STOP) ; l'ancien onglet Capital est une page
+// ouverte depuis l'accueil (#go-capital), contenu intégralement conservé ; nouveaux contrôles Actualités et Marchés.
 // Moteur WebKit absent ? Chromium avec l'émulation des profils iPhone (Safari réel : docs/RECETTE_IPHONE.md).
 const { chromium, devices } = require("playwright");
 const fs = require("fs");
@@ -33,13 +35,27 @@ fs.mkdirSync(outDir, { recursive: true });
   checks.push(["état non réel affiché (SIMULATION ou PAUSE)", /SIMULATION|PAUSE/.test(v) && !/\bRÉEL\b/.test(v.split("\n")[0])]);
   const ban = await pg.innerText("#banner");
   checks.push(["bannière cohérente (périmé si moteur absent, sinon rien ou RÉEL)", process.env.EXPECT_STALE === "1" ? ban.includes("PÉRIMÉES") : !ban.includes("PÉRIMÉES")]);
-  await pg.click("[data-tab=capital]"); await pg.waitForTimeout(600);
+  await goCap(pg); await pg.waitForTimeout(600);
   checks.push(["état des protections affiché", (await pg.innerText("#view")).includes("Protection")]);
+  const capTxt = await pg.innerText("#view");
+  checks.push(["page Capital : rubrique financière secondaire (hébergement, résultat économique) conservée", /Rubrique financière/.test(capTxt) && /Hébergement estimé/.test(capTxt) && /Résultat économique/.test(capTxt) && !!(await pg.$("#btn-liq")) && !!(await pg.$("#btn-csv"))]);
   let i = 2;
-  for (const t of ["marches", "ia", "capital", "reglages"]) {
-    await pg.click(`[data-tab=${t}]`); await pg.waitForTimeout(600); await shot(`${i++}_${t}`);
+  for (const t of ["marches", "actus", "ia", "capital", "reglages"]) {
+    if (t === "capital") await goCap(pg); else await pg.click(`[data-tab=${t}]`);
+    await pg.waitForTimeout(600); await shot(`${i++}_${t}`);
     checks.push([`onglet ${t} sans débordement horizontal`, await pg.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)]);
   }
+  await pg.click("[data-tab=actus]"); await pg.waitForTimeout(500);
+  const ac = await pg.evaluate(() => ({ t: document.querySelector("#view").innerText, ext: [...document.querySelectorAll("#view img")].filter((im) => new URL(im.src).origin !== location.origin).length,
+    liens: [...document.querySelectorAll("#news-list a")].every((a) => a.href.startsWith("https://") && a.rel.includes("noopener")) }));
+  checks.push(["onglet Actualités : liste ou état vide explicite, aucune image externe, liens HTTPS noopener", /Actualités/.test(ac.t) && (/Impact/.test(ac.t) || /Aucune actualité/.test(ac.t)) && ac.ext === 0 && ac.liens]);
+  await pg.click("[data-tab=marches]"); await pg.waitForTimeout(500);
+  const nAll = await pg.$$eval("[data-mk]", (l) => l.length);
+  await pg.fill("#mk-q", "zzzz-introuvable"); await pg.waitForTimeout(200);
+  const nNone = await pg.$$eval("[data-mk]", (l) => l.length);
+  await pg.fill("#mk-q", ""); await pg.waitForTimeout(200);
+  checks.push([`marchés : recherche filtrante (${nAll} puis ${nNone}), filtres présents`, nNone === 0 && (await pg.$$("[data-mfiltre]")).length === 5]);
+  await pg.click("[data-tab=reglages]"); await pg.waitForTimeout(500);
   await pg.click("#btn-real"); await pg.waitForTimeout(300);
   checks.push(["activation réel : avertissement de perte totale", (await pg.innerText("#sheet")).includes("perdre la totalité")]);
   await shot("6_activation_reel");
@@ -84,7 +100,8 @@ const lum = (rgb) => { const m = rgb.match(/\d+(\.\d+)?/g).slice(0, 3).map(Numbe
 const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
 const isRed = (rgb) => { const [r, g, bl] = rgb.match(/\d+/g).map(Number); return r > 150 && g < 110 && bl < 130; };
 const isBlue = (rgb) => { const [r, , bl] = rgb.match(/\d+/g).map(Number); return bl > 150 && r < 100; };
-const TABS = ["accueil", "marches", "ia", "capital", "reglages"];
+const TABS = ["accueil", "marches", "actus", "ia", "reglages"];
+async function goCap(p) { await p.click("[data-tab=accueil]"); await p.waitForSelector("#go-capital"); await p.click("#go-capital"); await p.waitForSelector("#historique"); }
 const num = (t) => { const v = t.replace(/[\s\u00a0\u202f€%]/g, "").replace("−", "-").replace(",", "."); return v === "—" || v === "" ? null : Number(v); };
 // total affiché = réalisé + latent (à 2 centimes près) ou écart explicitement affiché ; rendement de même signe que le total
 async function pnlCoherent(p, pre = "") {
@@ -144,7 +161,7 @@ async function phase7(b, ctx, pg, checks, outDir, url) {
   const lab = await pg.innerText("#labo");
   checks.push(["laboratoire : v1, v2, v3, E1 et Short « expérimental, non déployable »", ["v1", "v2", "v3", "E1"].every((g) => lab.includes(`Génération ${g}`)) && /expérimental, non déployable/i.test(lab)]);
   await shot2(pg, outDir, "9_laboratoire");
-  await pg.click("[data-tab=capital]"); await pg.waitForSelector("#historique");
+  await goCap(pg);
   checks.push(["capital : historique des transactions", (await pg.innerText("#historique")).includes("Historique des transactions")]);
   let fabOk = true;
   for (const t of TABS) {
@@ -183,9 +200,9 @@ async function phase7(b, ctx, pg, checks, outDir, url) {
   const ipc = await pnlCoherent(ip);
   checks.push(["injecté cohérent : total 0,78 = 1,23 − 0,45, aucun écart signalé", ipc.coherent && ipc.tot === 0.78]);
   await shot2(ip, outDir, "10_alerte_non_protegee", true);
-  await ip.click("[data-tab=capital]"); await ip.waitForSelector("#historique");
+  await goCap(ip);
   const hist = await ip.innerText("#historique");
-  checks.push(["historique : achats/ventes avec frais", (await ip.$$("#historique tr[data-fill]")).length === 2 && /Achat/.test(hist) && /Vente/.test(hist)]);
+  checks.push(["historique : achats/ventes avec frais", (await ip.$$("#historique [data-fill]")).length === 2 && /Achat/.test(hist) && /Vente/.test(hist)]);
   await shot2(ip, outDir, "11_historique");
   await ic.close();
   // sources divergentes (total de la valorisation ≠ réalisé + latent) : l'écart DOIT être affiché, accueil et Capital
@@ -196,7 +213,7 @@ async function phase7(b, ctx, pg, checks, outDir, url) {
       pnl_ecart_eur: "-0.78", pnl_ecart_raison: "valorisation du moteur antérieure à la dernière exécution (mise à jour attendue)" } }); });
   const gp = watch(await gc.newPage()); await gp.goto(url); await gp.waitForSelector("#capital-card");
   const gtxt = (await gp.$("#pnl-ecart")) ? await gp.innerText("#pnl-ecart") : "";
-  await gp.click("[data-tab=capital]"); await gp.waitForSelector("#historique");
+  await goCap(gp);
   const gcap = !!(await gp.$("#cap-pnl-ecart")) && !!(await gp.$("#cap-pnl-total"));
   checks.push(["sources divergentes : écart et cause affichés (accueil et Capital), jamais un total faux en silence",
     /écart de/.test(gtxt) && /antérieure/.test(gtxt) && gcap]);

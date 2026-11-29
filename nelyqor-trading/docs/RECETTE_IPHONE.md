@@ -58,11 +58,17 @@ l'adresse HTTPS du robot est connue, le mot de passe et la phrase de signature s
 22. Remettre en marche : onglet **Réglages** → « Reprendre (après contrôles) ». → « ✔ Fait », retour en SIMULATION.
 
 ## 7. Autres onglets
-23. **Capital** : « Historique des transactions » (achats/ventes avec frais), « Ordres », « Protections chez
-    l'échange ». Faire défiler un tableau large avec le doigt : seul le tableau défile, pas la page.
-24. **IA** : la carte « Laboratoire expérimental » liste v1, v2, v3 (figées, suivies, non déployées), E1
-    (expérimentale) et « Short : expérimental, non déployable ». Toucher le **?** du Short.
-25. **Marchés** : la liste s'affiche ; aucun texte ne déborde à droite.
+23. **Capital** (depuis l'Accueil : « Détail financier, protections et historique ») : « Historique des
+    transactions » (achats/ventes avec frais), « Ordres », « Protections chez l'échange », « Rubrique financière
+    secondaire » (hébergement estimé, résultat économique), export CSV, aide 2086, liquidation manuelle. Faire défiler
+    le tableau des ordres avec le doigt : seul le tableau défile, pas la page. « Accueil » en haut ramène à l'accueil.
+24. **IA** : la carte « Stratégies & modèles — laboratoire » liste v1, v2, v3 (« Non déployée »), E1 (« Simulation »)
+    et « Short : expérimental, non déployable ». Toucher le **?** du Short. Aucun texte n'est coupé.
+25. **Marchés** : logos, prix, variation 24 h et mini-graphiques ; taper « sol » dans la recherche → seul SOL reste ;
+    filtres Éligibles / Majors / Altcoins ; toucher ☆ puis le filtre « Favoris » ; toucher une ligne → décisions du robot.
+25 bis. **Actus** : chaque actualité montre titre, source, date, cryptos, « Impact » et « Importance » ; « Lire
+    l'article original » ouvre le site de la source dans Safari ; « Comment l'impact et l'importance sont-ils
+    établis ? » explique les règles. Aucune actualité n'influence le trading.
 
 ## 8. Apparence et confort
 26. Réglages de l'iPhone → Luminosité → passer en **Clair** puis **Sombre**. → L'application suit, tout reste lisible.
@@ -77,7 +83,7 @@ l'adresse HTTPS du robot est connue, le mot de passe et la phrase de signature s
 ## 10. Le robot n'a pas besoin du téléphone (phase 8)
 31. Noter l'heure, puis **éteindre complètement l'iPhone** (bouton latéral + volume, « Éteindre ») pendant au moins
     **15 minutes**. Le rallumer, rouvrir l'application. → « Robot ● vivant » ; « Dernier signe de vie » il y a moins
-    d'une minute ; dans **Capital**, la courbe du capital fictif n'a **pas de trou** pendant les 15 minutes : le robot a
+    d'une minute ; sur l’**Accueil**, la courbe du capital fictif n'a **pas de trou** pendant les 15 minutes : le robot a
     continué sur le serveur.
 32. Fermer l'application (glisser vers le haut) et verrouiller l'iPhone. Sur le serveur, la personne qui installe
     lance `sudo bash scripts/alerte.sh "Test" "Alerte de test"`. → La notification **ntfy** arrive sur l'écran

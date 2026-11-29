@@ -1,8 +1,8 @@
 // Service worker : met en cache UNIQUEMENT la coquille statique (HTML, CSS, JS, icônes). Les données /api/ et le sel
 // de signature /meta/ ne sont JAMAIS mis en cache ni servis depuis le cache (pas de chiffres périmés affichés comme
 // actuels, aucune donnée sensible stockée sur l'iPhone). Requêtes non GET ou d'une autre origine : non interceptées.
-const CACHE = "nelyqor-shell-v7";
-const SHELL = ["./", "index.html", "app.css", "app.js", "vue.js", "sig.js", "demo.js", "manifest.webmanifest",
+const CACHE = "nelyqor-shell-v8";
+const SHELL = ["./", "index.html", "app.css", "app.js", "vue.js", "ui.js", "icons.js", "sig.js", "demo.js", "manifest.webmanifest",
   "icons/icon-180.png", "icons/icon-192.png"];
 const NEVER = ["/api/", "/meta/"];
 self.addEventListener("install", (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())));
