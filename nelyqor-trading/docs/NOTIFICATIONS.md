@@ -32,7 +32,7 @@ Ce que fait ce mécanisme :
   moteur continue normalement.
 - **Rien n'est modifié** côté trading : ni stratégie, ni ordre, ni historique, ni capital. Le module lit les
   exécutions enregistrées et la comptabilité, et n'écrit que deux repères de notification.
-- **Liste « Incidents » de l'application** : les transactions n'y apparaissent pas ; elles sont dans l'onglet Capital.
+- **Liste « Incidents » de l'application** : les transactions n'y apparaissent pas ; elles sont dans la page Capital (accueil › « Détail financier »).
 
 ## 3. Confidentialité des montants
 

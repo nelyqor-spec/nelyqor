@@ -185,6 +185,8 @@ services:
     depends_on: [fakebitvavo]
   api:
     image: $IMAGE
+  news:   # refonte graphique : service des actualités (image de TEST, jamais le tag de production)
+    image: $IMAGE
   caddy:
     ports: !override ["127.0.0.1:${HTTP_PORT}:80", "127.0.0.1:${HTTPS_PORT}:443"]
     networks:

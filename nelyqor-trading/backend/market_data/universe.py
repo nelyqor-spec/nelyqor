@@ -19,6 +19,7 @@ class MarketState:
     ts_market_ms: int = 0
     ts_received_ms: int = 0
     anomaly_score: Decimal = D(0)
+    open_24h: Decimal | None = None  # prix d'ouverture 24 h glissantes (ticker Bitvavo) : AFFICHAGE seulement
 
 
 @dataclass

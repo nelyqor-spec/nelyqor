@@ -108,7 +108,7 @@ export PORT ROOT_DIR
 
 cleanup() {
   dc logs --no-color --timestamps > "$OUT/compose_logs.txt" 2>&1 || true
-  for s in engine api caddy fakebitvavo; do dc logs --no-color "$s" > "$OUT/log_$s.txt" 2>&1 || true; done
+  for s in engine api caddy fakebitvavo news; do dc logs --no-color "$s" > "$OUT/log_$s.txt" 2>&1 || true; done
   if [ "$KEEP" = 0 ]; then dc down -v --remove-orphans > /dev/null 2>&1 || true; fi
   docker run --rm --user 0 -v "$WORK:/w" "$IMAGE" sh -c 'rm -rf /w/secrets' > /dev/null 2>&1 || true
   rm -rf "$WORK"
@@ -163,6 +163,8 @@ services:
       BITVAVO_REST_URL: http://fakebitvavo:8080/v2
     depends_on: [fakebitvavo]
   api:
+    image: $IMAGE
+  news:   # refonte graphique : service des actualités (image de TEST, jamais le tag de production)
     image: $IMAGE
   caddy:
     ports: !override ["127.0.0.1:${PORT}:80"]
@@ -302,6 +304,24 @@ curl -s -o /dev/null -X POST -H "Cookie: nq_session=$SID_A" -H "X-CSRF-Token: $C
   "http://localhost:$PORT/api/compte/appareils/revoquer_autres"
 check "sessions : autre appareil refusé après révocation, appareil courant conservé" revoked_ok
 check "sessions : identifiant de session absent en clair de api.db" sid_not_in_db
+# refonte graphique : service des actualités isolé (aucun secret, aucune base du moteur), API en lecture seule
+news_isolated() { local c m; c=$(cid news); [ -n "$c" ] && running news || return 1
+  m=$(docker inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' "$c"); ! echo "$m" | grep -qE '/run/secrets|/engine|/commands|/state'; }
+news_api_ok() { local code; code=$(curl -s -o "$WORK/news.json" -w '%{http_code}' -H "Cookie: nq_session=$SID_A" "http://localhost:$PORT/api/actualites")
+  [ "$code" = 200 ] && python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if 'actualites' in d and 'disponible' in d else 1)" "$WORK/news.json"; }
+check "actualités : service « news » en marche, sans secret ni base du moteur" news_isolated
+check "actualités : /api/actualites répond (session requise, flux ou état vide)" news_api_ok
+news_cannot_reach_stack() {  # depuis le conteneur news : l'API, le moteur et Caddy sont INJOIGNABLES
+  dc exec -T news python -c "import socket,sys
+bad=[]
+for h,p in (('api',8000),('engine',8000),('caddy',80),('172.30.57.10',80)):
+    try:
+        socket.create_connection((h,p),timeout=3).close(); bad.append(h)
+    except OSError:
+        pass
+sys.exit(1 if bad else 0)"; }
+check "actualités : réseau isolé (API, moteur et Caddy injoignables depuis le service news)" news_cannot_reach_stack
+check "actualités : /api/actualites refusée sans session" bash -c "[ \"\$(curl -s -o /dev/null -w '%{http_code}' http://localhost:$PORT/api/actualites)\" = 401 ]"
 
 # ------------------------------------------------------------------ 5. interruptions réseau
 NET="${PROJ}_default"

@@ -1,13 +1,37 @@
-// Données FICTIVES du mode démo. Elles ne proviennent d'aucun compte et ne représentent aucun résultat.
+// Données FICTIVES du mode démo. Elles ne proviennent d'aucun compte et ne représentent aucun résultat ; les
+// « actualités » de démonstration sont des EXEMPLES inventés, étiquetés comme tels, avec des liens example.com.
 const now = Date.now();
 const hist = Array.from({ length: 120 }, (_, i) => ({ t: now - (120 - i) * 3600e3, v: (100 + Math.sin(i / 9) * 2 - i * 0.01).toFixed(2) }));
+const wave = (base, amp, n, k, drift) => Array.from({ length: n }, (_, i) => +(base * (1 + Math.sin(i / k) * amp + drift * i / n)).toFixed(6));
+const mkt = (m, px, v, vol, el, amp, k, extra = {}) => ({ market: m, base: m.split("-")[0], eligible: el, reasons: el ? [] : ["liquidité insuffisante"], spread_bps: el ? 2.4 : 95,
+  volume_24h_eur: vol, price: px, variation_24h: v, sparkline: wave(px / (1 + v), amp, 48, k, v), ...extra });
 const data = {
-  "/api/status": { etat: "SIMULATION", raison: "démo", mode: "simulation", reel_autorise_serveur: false, dernier_heartbeat: new Date().toLocaleString("fr-FR"), moteur_perime: false, hard_limits_sha256: "demo000000000", version_parametres: "démo", serveur: { disque_libre_go: 30, charge: 0.2 }, ordres_inconnus: 0, flux_non_identifies: 0, phrase_activation_reel: "J'ACCEPTE DE PERDRE TOUT LE CAPITAL ENGAGE" },
+  "/api/status": { etat: "SIMULATION", raison: "démo", mode: "simulation", reel_autorise_serveur: false, dernier_heartbeat: new Date().toLocaleString("fr-FR"), heartbeat_age_s: 12, moteur_vivant: true, moteur_perime: false, hard_limits_sha256: "demo000000000", version_parametres: "démo", serveur: { disque_libre_go: 30, charge: 0.2 }, ordres_inconnus: 0, flux_non_identifies: 0, phrase_activation_reel: "J'ACCEPTE DE PERDRE TOUT LE CAPITAL ENGAGE" },
   "/api/portfolio": { mode: "simulation", equity_eur: hist.at(-1).v, capital_initial_eur: "100", apports_nets_eur: "0", pnl_trading_eur: (hist.at(-1).v - 100).toFixed(2), twr: ((hist.at(-1).v - 100) / 100).toFixed(4), frais_eur: "0.41", cout_hebergement_estime_eur: "0.80", resultat_economique_eur: (hist.at(-1).v - 100.8).toFixed(2), historique: hist, positions: { "BTC-EUR": { strategy: "trend_following", stop: "81234.5" } }, protections: { "BTC-EUR": { protege: true, etat: "ACTIF", declencheur: "81234.5", raison: "démo" } }, positions_detail: { "BTC-EUR": { quantite: "0.0005", cout_moyen_eur: "84000" } }, pnl_realise_eur: "0.00", pnl_latent_eur: (hist.at(-1).v - 100).toFixed(2), pnl_note: "démo : chiffres fictifs", donnees: "DÉMO" },
-  "/api/markets": { maj: "démo", note: "Données fictives.", rows: [{ market: "BTC-EUR", eligible: true, reasons: [], spread_bps: 2.1, volume_24h_eur: 9e7, propositions: [{ strategy: "momentum", action: "attendre", risk: 38, confidence: 22, edge: -0.002, reasons: ["avantage net estimé <= 0 après frais et incertitude"], label: "estimation non calibrée" }] }, { market: "XYZ-EUR", eligible: false, reasons: ["liquidité insuffisante"], spread_bps: 140, volume_24h_eur: 1200 }] },
-  "/api/strategies": { registre: [{ name: "momentum", version: "démo", status: "simulation" }, { name: "trend_following", version: "démo", status: "candidat" }], experiences: [], rapport_lab: { source: "DÉMO", date: "—", buy_hold_btc: 0.05, resultats: [{ strategy: "momentum", holdout_net: -0.02, pf: 0.8, trades: 40, promu: false, non_satisfaits: ["profit_factor_>_1.2", "au_moins_100_transactions"] }] } },
-  "/api/orders": { intentions: [], fills: [] },
+  "/api/markets": { maj: "démo", note: "Données fictives.", rows: [
+    mkt("BTC-EUR", 89347.2, 0.0124, 9.1e7, true, 0.01, 6, { propositions: [{ strategy: "momentum", action: "attendre", risk: 38, confidence: 22, edge: -0.002, reasons: ["avantage net estimé <= 0 après frais et incertitude"], label: "estimation non calibrée" }] }),
+    mkt("ETH-EUR", 3214.8, 0.0087, 4.2e7, true, 0.012, 7),
+    mkt("SOL-EUR", 142.68, 0.0231, 2.6e7, true, 0.02, 5),
+    mkt("XRP-EUR", 2.42, 0.0065, 1.9e7, true, 0.015, 8),
+    mkt("HYPE-EUR", 38.71, -0.0136, 8.7e6, true, 0.025, 4),
+    mkt("ADA-EUR", 0.7412, -0.0042, 6.1e6, true, 0.018, 6),
+    mkt("DOGE-EUR", 0.1834, 0.0311, 5.8e6, true, 0.03, 5),
+    mkt("LINK-EUR", 17.92, -0.0088, 3.9e6, true, 0.02, 7),
+    mkt("DOT-EUR", 5.31, 0.0012, 2.2e6, true, 0.015, 9),
+    mkt("AVAX-EUR", 31.4, 0.0154, 2.0e6, true, 0.022, 6),
+    mkt("XYZ-EUR", 0.0123, -0.051, 1200, false, 0.05, 3)] },
+  "/api/strategies": { registre: [{ name: "breakout", version: "2026-11-25.1", status: "candidat" }, { name: "mean_reversion", version: "2026-11-25.1", status: "candidat" }, { name: "momentum", version: "démo", status: "simulation" }], experiences: [], rapport_lab: { source: "DÉMO", date: "—", buy_hold_btc: 0.05, resultats: [{ strategy: "momentum", holdout_net: -0.02, pf: 0.8, trades: 40, promu: false, non_satisfaits: ["profit_factor_>_1.2", "au_moins_100_transactions"] }] } },
+  "/api/orders": { intentions: [], fills: [
+    { id: "d1", ts: now - 2 * 3600e3, market: "BTC-EUR", side: "buy", amount: "0.0005", price: "84000", fee_eur: "0.1050", mode: "simulation" },
+    { id: "d2", ts: now - 26 * 3600e3, market: "SOL-EUR", side: "sell", amount: "0.14", price: "139.20", fee_eur: "0.0487", mode: "simulation" },
+    { id: "d3", ts: now - 30 * 3600e3, market: "SOL-EUR", side: "buy", amount: "0.14", price: "135.10", fee_eur: "0.0473", mode: "simulation" }] },
   "/api/flows": [],
+  "/api/actualites": { disponible: true, genere_ms: now - 4 * 60e3, note: "DÉMO : exemples fictifs d'actualités (aucune n'est réelle).",
+    regles: { impact: "« Négatif » si l'article relève d'un thème de risque avéré (piratage, faillite, radiation ou suspension) ; sinon « indéterminé ».", importance: "« Élevée » : source officielle, au moins 3 éditeurs indépendants, ou thème majeur. « Moyenne » : 2 éditeurs, ou une crypto citée. Sinon « faible ».", influence: "Les actualités n'influencent AUCUNE décision de trading." },
+    actualites: [
+      { id: "n1", titre: "Exemple fictif : le bitcoin repasse au-dessus d'un seuil symbolique porté par des entrées de capitaux", url: "https://example.com/demo-1", source: "exemple.org", editeurs: ["exemple.org", "exemple.net", "exemple.com"], date_ms: now - 38 * 60e3, date_type: "publication", cryptos: ["BTC"], themes: ["ETF"], extrait: "Texte d'exemple : en démonstration, aucun article réel n'est affiché.", impact: "indetermine", importance: "elevee", analyse: ["Reprise par 3 éditeurs indépendants"] },
+      { id: "n2", titre: "Exemple fictif : une plateforme annonce un piratage de portefeuille chaud", url: "https://example.com/demo-2", source: "exemple.net", editeurs: ["exemple.net"], date_ms: now - 3 * 3600e3, date_type: "publication", cryptos: ["ETH"], themes: ["piratage"], extrait: "Texte d'exemple.", impact: "negatif", importance: "elevee", analyse: ["Une seule source à ce stade (non corroborée)", "Thème de risque : piratage"] },
+      { id: "n3", titre: "Exemple fictif : un régulateur publie une consultation sur les cryptoactifs", url: "https://example.com/demo-3", source: "exemple.gouv", editeurs: ["exemple.gouv"], date_ms: now - 5 * 3600e3, date_type: "publication", cryptos: [], themes: ["réglementation"], extrait: "", impact: "indetermine", importance: "elevee", analyse: ["Confirmée par une source officielle"] }] },
 };
 export function DEMO(path) {
   if (path.startsWith("/api/control/")) return Promise.resolve({ ok: false, reasons: ["mode démo : aucune commande n'est envoyée"] });

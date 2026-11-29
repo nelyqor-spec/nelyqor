@@ -85,6 +85,7 @@ services:
       - display:/display:ro   # copie d'affichage du moteur : LECTURE SEULE (phase 5)
       - commands:/commands    # seul canal écrit vers le moteur (table control_commands)
       - api_data:/apidata     # audit propre à l'API
+      - news_data:/news:ro    # actualités du service « news » : LECTURE SEULE (refonte graphique)
       - lab:/lab:ro  # rapport du laboratoire, lecture seule
     # aucun accès à engine_data (base du moteur) ni à engine_state
     secrets:
@@ -100,6 +101,24 @@ services:
       timeout: 10s
       retries: 3
       start_period: 30s
+
+  news:
+    # Actualités crypto (refonte graphique) : collecte de flux PUBLICS (aucune clé) et flux d'affichage pour l'API.
+    # Aucun secret, aucun accès à la base du moteur ni aux commandes ; le moteur ne lit jamais ces données.
+    <<: *common
+    command: ["python", "-m", "backend.news.service"]
+    environment:
+      NELYQOR_ROLE: news
+      NELYQOR_NEWS_DIR: /news
+      NELYQOR_NEWS_INTERVAL_S: ${NELYQOR_NEWS_INTERVAL_S:-900}
+    volumes:
+      - news_data:/news
+    # réseau PROPRE (audit avant fusion) : accès à internet pour les flux publics, AUCUN accès au moteur, à l'API,
+    # à Caddy ni à un autre conteneur de la pile (ils sont sur le réseau « default »)
+    networks: [actualites]
+    deploy:
+      resources:
+        limits: {cpus: "0.25", memory: 200M}
 
   caddy:
     image: caddy:2.8-alpine
@@ -173,6 +192,7 @@ networks:
   default:
     ipam:
       config: [{subnet: 172.30.57.0/24}]   # adresse fixe de Caddy (--forwarded-allow-ips de l'API)
+  actualites: {}   # service « news » seul (isolé du moteur et de l'API)
 
 volumes:
   engine_state:
@@ -180,6 +200,7 @@ volumes:
   commands:
   display:
   api_data:
+  news_data:
   market:
   lab:
   caddy_data:

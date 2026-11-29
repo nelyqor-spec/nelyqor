@@ -69,7 +69,7 @@ export function alertsFrom(st, pf) {
     if (st.etat === "RECONCILIATION") out.push({ niveau: "orange", cle: "reconciliation", titre: "Vérification des comptes en cours", texte: st.raison || "" });
     if (st.etat === "PAUSE_NOUVELLES_ENTREES") out.push({ niveau: "orange", cle: "pause", titre: "Nouvelles entrées en pause", texte: `Le robot n'ouvre plus de position. Motif : ${st.raison || "—"}` });
     if (Number(st.ordres_inconnus) > 0) out.push({ niveau: "rouge", cle: "ordres_inconnus", titre: `${st.ordres_inconnus} ordre(s) à statut inconnu`, texte: "Le robot ne sait pas si ces ordres ont été exécutés : vérification en cours." });
-    if (Number(st.flux_non_identifies) > 0) out.push({ niveau: "orange", cle: "flux", titre: `${st.flux_non_identifies} mouvement(s) d'argent non identifié(s)`, texte: "Un dépôt ou un retrait a été vu sur le compte : à rapprocher dans l'onglet Capital." });
+    if (Number(st.flux_non_identifies) > 0) out.push({ niveau: "orange", cle: "flux", titre: `${st.flux_non_identifies} mouvement(s) d'argent non identifié(s)`, texte: "Un dépôt ou un retrait a été vu sur le compte : à rapprocher dans la page Capital (accueil › « Détail financier »)." });
   }
   return out.sort((a, b) => (a.niveau === b.niveau ? 0 : a.niveau === "rouge" ? -1 : 1));
 }
@@ -118,9 +118,10 @@ export const HELP = {
   risque: ["Niveau de risque (règle 45/100)", "Chaque occasion reçoit une note de 0 (calme) à 100 (très agité), selon la volatilité, la liquidité et d'autres signaux. Règle : au-delà de 45/100, le robot RÉDUIT automatiquement la somme engagée ; plus la note monte, plus la mise est petite. La note n'est pas une probabilité de perte et ne garantit rien."],
   robot: ["État du robot", "« Vivant » : le robot a donné signe de vie il y a moins de 2 minutes. « Données fraîches » : les prix reçus de Bitvavo sont récents ; sinon le robot n'achète rien. « Guardian » : le gardien de sécurité qui peut tout bloquer (simulation, pause, incident…)."],
   alertes: ["Alertes", "Les problèmes qui demandent votre attention, les plus graves (rouge) en premier. Aucune alerte = rien d'anormal détecté."],
-  arret: ["Arrêt d'urgence", "Bloque IMMÉDIATEMENT toute nouvelle position. Les positions déjà ouvertes gardent leurs protections ; rien n'est vendu (pour tout vendre : « Liquidation manuelle », onglet Capital). Si le réel était actif, il est suspendu : sa reprise demandera votre phrase de signature."],
+  arret: ["Arrêt d'urgence", "Bloque IMMÉDIATEMENT toute nouvelle position. Les positions déjà ouvertes gardent leurs protections ; rien n'est vendu (pour tout vendre : « Liquidation manuelle », page Capital depuis l'accueil). Si le réel était actif, il est suspendu : sa reprise demandera votre phrase de signature."],
   labo: ["Laboratoire", "Des stratégies « figées » sont suivies chaque jour sur les vrais prix, sans argent, pour voir si elles tiennent dans la durée. Aucune n'est validée : le verdict n'est possible qu'après 6 puis 12 mois."],
   short: ["Short (pari à la baisse)", "Le « Short » gagne quand le prix baisse. Bitvavo ne le permet pas par son interface automatique : il n'existe qu'en simulation, à titre expérimental, et ne peut pas être déployé."],
   historique: ["Historique des transactions", "Chaque achat ou vente exécuté (simulé ou réel), avec son prix et ses frais. Les ordres non exécutés sont dans la liste « Ordres »."],
   theme: ["Apparence", "« Auto » suit le réglage clair/sombre de l'iPhone."],
+  actus: ["Actualités", "Articles publics collectés automatiquement (médias crypto, agrégateurs, autorités officielles). Le robot ne rédige rien : titre, source, date et extrait viennent de l'article. Il indique seulement ce qu'il a réellement vérifié (nombre d'éditeurs, source officielle, rumeur…). L'impact n'est « négatif » que pour un thème de risque avéré (piratage, faillite, radiation) ; sinon il reste « indéterminé ». Ces actualités n'influencent aucune décision de trading."],
 };
