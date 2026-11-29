@@ -171,3 +171,91 @@ le moteur, montant invalide refusé, bouton STOP présent sur chaque onglet.
    minutes) et occupe jusqu'à 0,5 CPU et 900 Mo de mémoire en priorité basse, une fois par jour.
 8. **Même dans le profil Agressif, le robot peut rester longtemps inactif** : l'exigence d'un gain net positif après
    frais est maintenue, et aucune transaction n'est forcée.
+
+---
+
+# Complément — Actualités intégralement en français (finalisation)
+
+## 9. Traduction française, sans abonnement
+
+- **Moteur** : modèle libre Argos Translate anglais → français (paquet `translate-en_fr` 1.9, format CTranslate2,
+  segmentation SentencePiece). Il est exécuté **localement** par le service `news` avec les bibliothèques libres
+  `ctranslate2` 4.7.1 et `sentencepiece` 0.2.3. Aucun texte n'est envoyé à un service tiers, et il n'y a ni clé ni
+  abonnement.
+- **Dépendance externe unique** : le fichier du modèle (65 472 327 octets), téléchargé **une fois** depuis
+  `https://argos-net.com/v1/translate-en_fr-1_9.argosmodel` et conservé sur le volume `news_data`.
+  - Son empreinte sha256 `3a65ed83…797b4` est épinglée dans le code et vérifiée avant tout usage ; un fichier
+    différent est refusé.
+  - En cas d'indisponibilité, les actualités restent en version originale (« VO »), avec un nouvel essai 6 h plus
+    tard.
+  - Un miroir est possible avec `NELYQOR_MODELE_TRADUCTION_URL` (la même empreinte reste exigée). La désactivation
+    se fait avec `NELYQOR_TRADUCTION=0`.
+- **Cache persistant** (`/news/traductions.db`, SQLite, 50 000 entrées au plus) : un texte n'est jamais traduit deux
+  fois, même après un redémarrage.
+- **Rien n'est inventé** : chaque traduction passe un contrôle de fidélité. Elle est **rejetée**, et l'original
+  affiché, si :
+  - un nombre ou un montant de la source est absent ;
+  - la longueur est incohérente ;
+  - une répétition tourne en boucle ;
+  - le texte est vide.
+
+  Sans traduction valide, aucun résumé n'est produit. Une panne du moteur ne bloque jamais la publication.
+- **Ce qui est traduit** : titres et extraits. Les articles français (Cryptoast, Journal du Coin, Google
+  Actualités FR, AMF) restent tels quels. Les autres langues sont affichées en original, marquées comme telles.
+- **Résumé en français (2 à 4 lignes)**, construit uniquement à partir de l'extrait traduit et des constats calculés :
+  cryptos concernées, impact potentiel avec sa raison, fiabilité.
+- **Dates** : la date de publication déclarée par la source et la date de récupération par le robot sont affichées
+  séparément. Si la date de publication est inconnue, l'application l'indique.
+- **Lien** : le lien vers l'article original est conservé, en HTTPS seulement.
+
+## 10. Pertinence
+
+| Règle | Effet |
+|---|---|
+| Rapport aux cryptos | Gardé si une crypto ou un terme propre aux cryptos est cité, avec une recherche par mot entier (« whether » ne déclenche pas « ether ») ; les communiqués officiels macroéconomiques sont gardés en « contexte » ; le reste est écarté. |
+| Doublons | Titres semblables à 60 % ou plus regroupés ; le plus ancien est gardé et les éditeurs sont cumulés. |
+| Obsolescence | Écarté si la date de publication a plus de 72 h. |
+| Impact | Haussier, baissier, neutre ou indéterminé, déduit de mots-clés d'événements (en anglais et en français). En cas de signaux contradictoires, le résultat est « indéterminé », jamais un choix arbitraire. |
+| Confiance | Aucun niveau de confiance ni aucun score n'est attribué. |
+| Fiabilité | « Source officielle » et « corroborée par N éditeurs indépendants » sont deux constats distincts ; une source unique est signalée. |
+| Classement | Par importance (élevée, moyenne, faible), puis du plus récent au plus ancien. |
+
+Les actualités restent **sans effet sur les décisions de trading** : un test vérifie que le moteur ne les importe
+pas, et le service reste isolé sur son propre réseau, sans secret.
+
+## 11. Affichage
+
+- Les cartes sont compactes : 81 px chacune une fois repliées (mesuré sur iPhone 13 et
+  iPhone SE).
+- Chaque carte affiche :
+  - le titre en français (deux lignes au plus) ;
+  - l'impact ;
+  - un point indiquant l'importance ;
+  - la source, l'âge et les cryptos ;
+  - le marqueur « VO » si le texte n'est pas traduit.
+- Toucher une carte la déplie sur place et affiche :
+  - le résumé, l'impact et sa raison, la fiabilité et les constats ;
+  - les deux dates ;
+  - l'état de la traduction et le titre original ;
+  - le lien vers l'article.
+- Filtres : Toutes, Importantes, Baissières, Haussières, Mes cryptos.
+- **Cache du navigateur** :
+  - CSS et JS sont versionnés (`?v=` identique dans `index.html`, dans les imports de `app.js` et dans le service
+    worker, vérifié par test) ;
+  - Caddy envoie `Cache-Control: no-cache` pour le HTML, le JS, le CSS, le service worker et le manifeste ;
+  - le service worker change de nom de cache à chaque version.
+
+  Il n'y a donc plus de mélange entre anciennes et nouvelles versions des fichiers.
+
+## 12. Limites restantes (actualités)
+
+1. **Qualité de traduction** : celle d'un modèle compact hors ligne. Les termes financiers sont parfois mal rendus :
+   le workflow a traduit « spot Ether ETF » par « emplacement Ether ETF ». Le contrôle de fidélité protège des
+   chiffres faux ou des inventions, pas d'une tournure maladroite. L'application signale toujours « traduction
+   automatique » et donne accès au titre original.
+2. **Règles d'impact par mots-clés** : utiles et transparentes, mais limitées (ironie, négation, contexte). Un impact
+   reste « potentiel ».
+3. **Détection de langue** : elle repose sur des mots-outils. Un titre très court peut être classé « inconnue » ; il
+   est alors soumis au traducteur anglais, puis au contrôle de fidélité.
+4. **Premier démarrage** : il faut l'accès sortant du VPS vers `argos-net.com`, une seule fois, puis environ 150 à
+   300 Mo de mémoire pour le service `news` (limite portée à 700 Mo, 0,5 CPU).
