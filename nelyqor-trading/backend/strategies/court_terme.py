@@ -174,7 +174,9 @@ class CassureVolume(_CourtTerme):
         atr = ind.atr(h, lo, c)
         res = pd.Series(h).shift(1).rolling(48).max().to_numpy()
         lv = np.log1p(v)
-        z = (lv - pd.Series(lv).shift(1).rolling(96).mean().to_numpy()) / pd.Series(lv).shift(1).rolling(96).std().to_numpy()
+        sd = pd.Series(lv).shift(1).rolling(96).std().to_numpy()
+        with np.errstate(divide="ignore", invalid="ignore"):  # volume constant : z indéfini -> aucun signal
+            z = (lv - pd.Series(lv).shift(1).rolling(96).mean().to_numpy()) / np.where(sd > 0, sd, np.nan)
         ctx = self._ctx(df)
         entry = np.nan_to_num((c > res) & (z > 2), nan=0).astype(bool) & \
             (np.nan_to_num(ctx["t1h"], nan=0) >= 1) & (np.nan_to_num(ctx["t4h"], nan=0) >= 1) & self._couvre_couts(c, atr)

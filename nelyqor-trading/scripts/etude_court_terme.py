@@ -31,6 +31,8 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import warnings  # noqa: E402
+
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
@@ -172,6 +174,7 @@ def main() -> int:
     ap.add_argument("--out", default="reports/etude_court_terme.json")
     a = ap.parse_args()
     t0 = time.time()
+    warnings.filterwarnings("ignore", category=RuntimeWarning)  # sorties lisibles (calculs NaN déjà neutralisés)
     jours = FENETRES * JOURS + AMORCE + 2
     with tempfile.TemporaryDirectory() as tmp:
         groupes = {"etudies": asyncio.run(telecharger(0, a.marches, jours, Path(tmp) / "a")),
