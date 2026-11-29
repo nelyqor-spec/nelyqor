@@ -48,6 +48,13 @@ class Profil:
     risque_max: float
     # refuser les entrées quand le régime du marché est baissier
     refuse_baissier: bool
+    # PATCH 4 — gestion ACTIVE du risque (simulation) : une espérance nette POSITIVE mais incertaine n'est plus refusée
+    # d'office ; elle reçoit une taille RÉDUITE, proportionnée à sa solidité statistique t = moyenne / erreur type.
+    # None = refus en dessous de `incertitude_k` (comportement d'origine). Une espérance négative reste toujours refusée.
+    t_min_reduit: float | None = None
+    taille_reduite_min: float = 0.25   # part de la taille pleine accordée au seuil t_min_reduit
+    # arrondir au minimum Bitvavo un montant calculé ≥ 50 % de ce minimum, si TOUS les plafonds durs le permettent
+    arrondi_minimum: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -60,32 +67,33 @@ PROFILS: dict[str, Profil] = {
         "baissiers et les signaux à risque élevé.",
         incertitude_k=2.5, plafond_base=D("0.30"), lambda_cvar=0.2, kelly_fraction=0.15, gamma_incertitude=0.75,
         perte_stress_max=D("0.03"), reserve=D("0.30"), exposition_max=D("0.60"), risque_max=60.0,
-        refuse_baissier=True),
+        refuse_baissier=True, t_min_reduit=None, arrondi_minimum=False),
     "equilibre": Profil(
         "equilibre", "Équilibré", "Réglages d'origine du robot", "Paramètres d'origine du robot : exigence d'un avantage net prudent, taille "
         "réduite quand le risque monte.",
         incertitude_k=2.0, plafond_base=D("0.5"), lambda_cvar=0.1, kelly_fraction=0.25, gamma_incertitude=0.5,
         perte_stress_max=D("0.05"), reserve=D("0"), exposition_max=D("1"), risque_max=100.0,
-        refuse_baissier=False),
+        refuse_baissier=False, t_min_reduit=1.0, arrondi_minimum=True),
     "dynamique": Profil(
         "dynamique", "Dynamique", "Plus d'achats, positions plus grandes", "Accepte des signaux un peu moins certains et des positions plus grandes, "
         "toujours avec un avantage net positif après frais.",
         incertitude_k=1.5, plafond_base=D("0.6"), lambda_cvar=0.07, kelly_fraction=0.35, gamma_incertitude=0.35,
         perte_stress_max=D("0.065"), reserve=D("0"), exposition_max=D("1"), risque_max=100.0,
-        refuse_baissier=False),
+        refuse_baissier=False, t_min_reduit=0.5, arrondi_minimum=True),
     "agressif": Profil(
         "agressif", "Agressif", "Exigence minimale, pertes plus fortes possibles", "Exigence statistique la plus basse et positions les plus grandes autorisées par "
         "les bornes immuables. Pertes plus fortes possibles. Aucune transaction n'est forcée.",
         incertitude_k=1.0, plafond_base=D("0.7"), lambda_cvar=0.05, kelly_fraction=0.5, gamma_incertitude=0.25,
         perte_stress_max=D("0.08"), reserve=D("0"), exposition_max=D("1"), risque_max=100.0,
-        refuse_baissier=False),
+        refuse_baissier=False, t_min_reduit=0.0, arrondi_minimum=True),
 }
 
 LIMITES_COMMUNES = [
     "Les stops et protections des positions déjà ouvertes ne changent jamais avec le profil.",
     "Les bornes immuables du serveur (taille maximale d'une position, exposition, réserve, montant d'un ordre, "
     "nombre d'achats simultanés) s'appliquent à tous les profils.",
-    "Un achat exige toujours un avantage net estimé positif après frais, écart de prix et incertitude.",
+    "Un achat exige toujours une espérance nette POSITIVE après frais et écart de prix ; si elle est incertaine, le "
+    "montant est réduit (sauf profil Prudent, qui refuse) au lieu d'un refus systématique.",
     "Le profil ne concerne que la simulation : le mode réel garde les paramètres d'origine.",
     "Ces réglages ne sont pas validés statistiquement : un profil plus offensif peut perdre davantage.",
 ]

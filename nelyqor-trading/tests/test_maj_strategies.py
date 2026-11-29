@@ -83,8 +83,9 @@ def test_equilibre_reproduit_exactement_les_parametres_d_origine():
     a, b = entry(None), entry(P.PROFILS["equilibre"])
     assert a.action == b.action == "acheter"
     assert a.amount_quote == b.amount_quote and a.reasons == b.reasons and a.order_type == b.order_type
-    da = {k: v for k, v in a.details.items() if k != "profil"}
-    db = {k: v for k, v in b.details.items() if k != "profil"}
+    # PATCH 4 : avec un avantage NET (t >= k), Équilibré décide exactement comme la chaîne d'origine (mode réel)
+    da = {k: v for k, v in a.details.items() if k not in ("profil", "t_statistique")}
+    db = {k: v for k, v in b.details.items() if k not in ("profil", "t_statistique")}
     assert da == db and b.details["profil"] == "equilibre"
     assert P.DEFAULT == "equilibre"
 
@@ -105,7 +106,7 @@ def test_aucun_profil_ne_force_une_transaction_sans_avantage_net():
     for n in P.ORDER:
         p = entry(P.PROFILS[n], df=falling)
         assert p.action == "attendre", n
-        assert any("espérance nette prudente" in r for r in p.reasons), (n, p.reasons)
+        assert any("espérance nette prudente" in r or "espérance nette négative" in r for r in p.reasons), (n, p.reasons)
 
 
 def test_profil_prudent_refuse_un_risque_eleve(monkeypatch):
@@ -588,3 +589,48 @@ def test_patch2_profils_differents_sur_les_memes_donnees():
     fr = {n: choose_fraction(net, 0.3, lam=p.lambda_cvar, gamma=p.gamma_incertitude, uncertainty=0.34,
                              kelly_fraction=p.kelly_fraction)["f"] for n, p in P.PROFILS.items()}
     assert fr["prudent"] <= fr["equilibre"] <= fr["dynamique"] <= fr["agressif"] and fr["agressif"] > 0
+
+
+# ------------------------------------------------------------------ PATCH 4 : gestion active du risque
+def test_patch4_negative_refusee_positive_incertaine_reduite_selon_le_profil():
+    neg = trend_df(1500, drift=0.0003, seed=7)          # espérance nette négative après frais
+    for n in P.ORDER:
+        p = entry(P.PROFILS[n], df=neg)
+        assert p.action == "attendre", n
+    assert "négative" in entry(P.PROFILS["agressif"], df=neg).reasons[-1]
+    inc = trend_df(1500, drift=0.0006, seed=7)          # positive mais incertaine (t ≈ 1,7)
+    r = {n: entry(P.PROFILS[n], df=inc) for n in P.ORDER}
+    assert r["prudent"].action == "attendre"           # Prudent : refus inchangé
+    assert entry(None, df=inc).action == "attendre"     # mode réel : chaîne d'origine inchangée
+    amts = [r[n].amount_quote for n in ("equilibre", "dynamique", "agressif")]
+    assert all(x > 0 for x in amts) and amts == sorted(amts)
+    assert r["equilibre"].details["taille_reduite"] < 1  # taille RÉDUITE, pas un refus
+    lim = HardLimits.load()
+    for x in amts:
+        assert x <= D(100) * lim.max_position_fraction  # plafonds durs conservés
+    for n in ("equilibre", "dynamique", "agressif"):
+        assert r[n].details["stop"] > 0                # stop toujours posé
+
+
+def test_patch4_comparateur_au_coefficient_du_profil():
+    from backend.portfolio.actions import ActionEstimate, best_action
+    c = [ActionEstimate("attendre_en_euros", 0.0, 0.0, 0), ActionEstimate("acheter_marche", 0.004, 0.003, 30)]
+    assert best_action(c).action == "attendre_en_euros"          # k = 2 (d'origine) : 0,004 − 0,006 < 0
+    assert best_action(c, k=1.0).action == "acheter_marche"      # k du profil : 0,004 − 0,003 > 0
+    assert best_action([c[0], ActionEstimate("acheter_marche", -0.001, 0.0001, 30)], k=0.0).action == \
+        "attendre_en_euros"                                       # espérance négative : jamais
+
+
+def test_patch4_arrondi_au_minimum_bitvavo_sous_plafonds_durs():
+    from backend.portfolio.sizing import size_buy
+    info = MarketInfo.from_bitvavo(BTC_RAW)
+    lim = HardLimits.load()
+    kw = dict(equity=D(100), available_quote=D(100), current_exposure=D(0), position_value=D(0), risk=30,
+              confidence=50, limits=lim, market=info, fee_rate=D("0.0025"), depth_quote=D(1_000_000),
+              stress_loss_frac=D("0.2"), max_stress_loss_eur=D(5), optimizer_target=D("3.2"))
+    assert size_buy(**kw).amount_quote == 0                                # d'origine : 3,20 € < 5 € -> refus
+    assert size_buy(**kw, round_up_to_min=True).amount_quote == D(5)      # porté au minimum (plafonds OK)
+    assert size_buy(**{**kw, "optimizer_target": D("2")}, round_up_to_min=True).amount_quote == 0  # < 50 %
+    assert size_buy(**{**kw, "max_stress_loss_eur": D("0.5")}, round_up_to_min=True).amount_quote == 0  # stress
+    assert size_buy(**{**kw, "available_quote": D("14")}, round_up_to_min=True).amount_quote == 0  # réserve 10 %
+    assert P.PROFILS["prudent"].arrondi_minimum is False and P.PROFILS["equilibre"].arrondi_minimum is True

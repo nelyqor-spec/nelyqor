@@ -237,7 +237,30 @@ class DecisionEngine:
                 p.reasons.append(f"seulement {n} signaux passés indépendants (< 20) : pas d'estimation fiable")
                 out.append(p)
                 continue
-            if edge_low <= 0:
+            actif = profil is not None and profil.t_min_reduit is not None
+            echelle = 1.0
+            if actif:
+                # PATCH 4 : espérance NÉGATIVE (refus) ≠ espérance positive mais INCERTAINE (taille réduite)
+                assert profil is not None and profil.t_min_reduit is not None
+                t_stat = mean / se if se > 0 else 0.0
+                p.details["t_statistique"] = round(t_stat, 3)
+                if mean <= 0:
+                    p.reasons.append(f"espérance nette négative ou nulle ({mean:.4f}) après frais : refusé")
+                    out.append(p)
+                    continue
+                if t_stat < k:
+                    if t_stat < profil.t_min_reduit:
+                        p.reasons.append(f"espérance nette prudente {edge_low:.4f} <= 0 : positive ({mean:.4f}) mais trop "
+                                         f"incertaine (t = {t_stat:.2f} < {profil.t_min_reduit})")
+                        out.append(p)
+                        continue
+                    span = max(1e-9, k - profil.t_min_reduit)
+                    echelle = profil.taille_reduite_min + (1 - profil.taille_reduite_min) * \
+                        (t_stat - profil.t_min_reduit) / span
+                    p.details["taille_reduite"] = round(echelle, 3)
+                    p.reasons.append(f"espérance positive mais incertaine (t = {t_stat:.2f}) : taille réduite à "
+                                     f"{echelle * 100:.0f} %")
+            elif edge_low <= 0:
                 p.reasons.append(f"espérance nette prudente {edge_low:.4f} <= 0 après frais, spread et incertitude")
                 out.append(p)
                 continue
@@ -271,7 +294,12 @@ class DecisionEngine:
                                      uncertainty=uncertainty, kelly_fraction=profil.kelly_fraction)
             else:
                 ch = choose_fraction(net, cap_frac, uncertainty=uncertainty)
-            f = ch["f"] * corr_factor
+            f = ch["f"] * corr_factor * echelle
+            if actif and f <= 0 and ch["mean_shrunk"] > 0 and ch["f_kelly"] > 0:
+                # PATCH 4 : risque élevé mais espérance pondérée (krachs compris) POSITIVE -> montant réduit de moitié
+                # sur la base de Kelly fractionné, au lieu d'un refus ; plafonds, stop et perte de stress inchangés
+                f = 0.5 * min(ch["f_kelly"], cap_frac) * corr_factor * echelle
+                p.reasons.append("risque élevé mais espérance positive : montant réduit (½ Kelly fractionné)")
             p.details.update({"fraction_J": ch["f_J"], "fraction_kelly": ch["f_kelly"], "J": ch["J"],
                               "facteur_correlation": corr_factor, "fraction_retenue": f})
             if f <= 0:
@@ -288,7 +316,8 @@ class DecisionEngine:
                           optimizer_target=equity * D(str(round(f, 6))),
                           reserve_fraction=profil.reserve if profil is not None else None,
                           cap_base_fraction=base,
-                          exposure_fraction=profil.exposition_max if profil is not None else None)
+                          exposure_fraction=profil.exposition_max if profil is not None else None,
+                          round_up_to_min=bool(profil is not None and profil.arrondi_minimum))
             p.reasons += sz.reasons
             p.details["contrainte_liante"] = sz.binding
             if sz.amount_quote <= 0:
@@ -297,7 +326,10 @@ class DecisionEngine:
             # Comparaison systématique : marché / limité / attendre / rester en euros (espérances nettes historiques)
             acts = compare_entry(df, sig.entry, horizon, float(self.fee_taker), float(self.fee_maker),
                                  half_spread=float(spread_frac) / 2, slip=0.001, limit_offset=0.001, ttl=2)
-            choice = best_action([a for a in acts if a.action != "acheter_limite" or m.supports("limit")])
+            # PATCH 4 : coefficient de prudence du comparateur = celui du profil (taille pleine : k ; taille réduite :
+            # seuil t_min_reduit) ; profil None (réel) : 2, inchangé
+            k_cmp = 2.0 if not actif else (k if echelle >= 1.0 else float(profil.t_min_reduit or 0.0))  # type: ignore[union-attr]
+            choice = best_action([a for a in acts if a.action != "acheter_limite" or m.supports("limit")], k=k_cmp)
             p.details["comparaison_actions"] = {a.action: {"esperance": a.esperance, "borne_basse": a.borne_basse,
                                                            **a.details} for a in acts}
             if choice.action.startswith("attendre"):

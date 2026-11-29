@@ -15,6 +15,8 @@ HOUR_MS = 3_600_000
 MOTIFS: list[tuple[str, str, tuple[str, ...]]] = [
     ("profil", "Refusé par le profil choisi", ("profil ",)),
     ("filtre", "Refusé par un filtre validé", ("filtre validé",)),
+    ("esperance_negative", "Espérance nette négative après frais", ("espérance nette négative",)),
+    ("trop_incertaine", "Espérance positive mais trop incertaine", ("trop incertaine",)),
     ("historique_insuffisant", "Pas assez de signaux passés pour une estimation fiable",
      ("signaux passés indépendants", "historique insuffisant")),
     ("avantage_insuffisant", "Gain attendu insuffisant après frais, écart de prix et incertitude",

@@ -39,7 +39,7 @@ SLIP = 0.0005  # demi-écart + glissement par exécution (hypothèse prudente, c
 
 
 def rejouer(data: dict[str, pd.DataFrame], infos: dict[str, MarketInfo], bars: int, profil: P.Profil | None,
-            heures: list[int], capital: float = 100.0) -> dict[str, Any]:
+            heures: list[int], capital: float = 100.0, etiquette: str = "") -> dict[str, Any]:
     params = load_strategy_params()
     de = DecisionEngine(build_strategies(params), HardLimits.load(), D("0.0025"), D("0.0015"),
                         params.get("risk_weights"))
@@ -49,6 +49,7 @@ def rejouer(data: dict[str, pd.DataFrame], infos: dict[str, MarketInfo], bars: i
     motifs: Counter[str] = Counter()
     n_eval = n_sig = 0
     n_indep: list[int] = []
+    montants: list[float] = []
     stats: list[tuple[str, str, float, float]] = []  # (stratégie, motif, espérance nette, borne basse)
     curve = []
     fees = 0.0
@@ -125,6 +126,7 @@ def rejouer(data: dict[str, pd.DataFrame], infos: dict[str, MarketInfo], bars: i
                           "stop": float(pr.details.get("stop") or buy_px * 0.9)}
                 exposure += amt
                 motifs["achat"] += 1
+                montants.append(amt)
                 break
     last = curve[-1] if curve else capital
     peak, mdd = capital, 0.0
@@ -132,7 +134,11 @@ def rejouer(data: dict[str, pd.DataFrame], infos: dict[str, MarketInfo], bars: i
         peak = max(peak, v)
         mdd = min(mdd, v / peak - 1)
     wins = [x for x in trades if x["net_eur"] > 0]
-    return {"barres": bars, "profil": profil.nom if profil else "origine", "evaluations": n_eval,
+    return {"barres": bars, "profil": profil.nom if profil else "origine", "version": etiquette, "evaluations": n_eval,
+            "ventes": len(trades), "gains_eur": round(sum(x["net_eur"] for x in wins), 4),
+            "pertes_eur": round(sum(x["net_eur"] for x in trades if x["net_eur"] <= 0), 4),
+            "rendement_net": round((last - capital) / capital, 5), "investi_total_eur": round(sum(montants), 2),
+            "investi_moyen_eur": round(sum(montants) / len(montants), 2) if montants else 0.0,
             "signaux": n_sig, "achats": motifs.get("achat", 0), "allers_retours": len(trades),
             "gagnants": len(wins), "resultat_net_eur": round(last - capital, 4), "frais_eur": round(fees, 4),
             "baisse_max": round(mdd, 4), "positions_ouvertes_fin": len(pos),
@@ -163,7 +169,8 @@ def frequences_krach(data: dict[str, pd.DataFrame]) -> dict[str, float]:
             "poids_implicite_du_scenario_-35pc_pour_n=21": round(1 / 23, 4)}
 
 
-async def charger(n: int, jours: int, bars: int, root: Path) -> tuple[dict[str, pd.DataFrame], dict[str, MarketInfo]]:
+async def charger(n: int, jours: int, bars: int, root: Path, rang: int = 0
+                  ) -> tuple[dict[str, pd.DataFrame], dict[str, MarketInfo]]:
     from backend.data.downloader import download_market
     from backend.data.store import CandleStore
     from backend.market_data.bitvavo_rest import BitvavoREST
@@ -176,7 +183,7 @@ async def charger(n: int, jours: int, bars: int, root: Path) -> tuple[dict[str, 
         vol = sorted(((float(x.get("volumeQuote") or 0), x["market"]) for x in t24
                       if str(x.get("market", "")).endswith("-EUR") and raw.get(x["market"], {}).get("status") == "trading"),
                      reverse=True)
-        marches = [m for _, m in vol[:n]]
+        marches = [m for _, m in vol[rang:rang + n]]
         days = jours + bars // 24 + 3
         for m in marches:
             await download_market(rest, store, m, "1h", days, pause_s=0.1)
@@ -192,22 +199,36 @@ def main() -> int:
     ap.add_argument("--jours", type=int, default=30)
     ap.add_argument("--barres-longues", type=int, default=3000)
     ap.add_argument("--out", default="reports/diagnostic_moteur.json")
+    ap.add_argument("--rang-debut", type=int, default=0, help="premier marché retenu (rang de volume) : 12 = inédits")
+    ap.add_argument("--decalage-jours", type=int, default=0, help="fenêtre terminée il y a N jours (données inédites)")
+    ap.add_argument("--avant-apres", action="store_true", help="PATCH 4 : chaque profil avant puis après correction")
     a = ap.parse_args()
     t0 = time.time()
     with tempfile.TemporaryDirectory() as tmp:
-        data, infos = asyncio.run(charger(a.marches, a.jours, a.barres_longues, Path(tmp)))
-    end = min(int(d.index[-1]) for d in data.values())
+        data, infos = asyncio.run(charger(a.marches, a.jours + a.decalage_jours, a.barres_longues, Path(tmp),
+                                          rang=a.rang_debut))
+    end = min(int(d.index[-1]) for d in data.values()) - a.decalage_jours * 24 * H
     heures = list(range(end - a.jours * 24 * H, end + 1, H))
-    runs = [rejouer(data, infos, 500, None, heures)]
+    data = {m: d.loc[:end] for m, d in data.items()}
+    runs = [] if a.avant_apres else [rejouer(data, infos, 500, None, heures)]
+    import dataclasses
     for nom in P.ORDER:
-        runs.append(rejouer(data, infos, a.barres_longues, P.PROFILS[nom], heures))
+        if a.avant_apres:
+            avant = dataclasses.replace(P.PROFILS[nom], t_min_reduit=None, arrondi_minimum=False)
+            runs.append(rejouer(data, infos, a.barres_longues, avant, heures, etiquette="avant"))
+            runs.append(rejouer(data, infos, a.barres_longues, P.PROFILS[nom], heures, etiquette="apres"))
+        else:
+            runs.append(rejouer(data, infos, a.barres_longues, P.PROFILS[nom], heures))
     out = {"genere": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()), "marches": sorted(data), "jours": a.jours,
+           "fenetre": {"rang_debut": a.rang_debut, "decalage_jours": a.decalage_jours},
            "hypotheses": {"frais_preneur": FEE, "glissement": SLIP, "capital_eur": 100, "max_positions": 3},
            "resultats": runs, "krachs": frequences_krach(data), "duree_s": round(time.time() - t0, 1)}
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     Path(a.out).write_text(json.dumps(out, ensure_ascii=False, indent=1))
     for r in runs:
-        print(f"{r['profil']:>10} barres={r['barres']:>5} signaux={r['signaux']:>5} achats={r['achats']:>3} "
+        print(f"{r['profil']:>10} {r['version']:>5} barres={r['barres']:>5} signaux={r['signaux']:>5} achats={r['achats']:>3} "
+              f"ventes={r['ventes']:>3} gains={r['gains_eur']:>7} pertes={r['pertes_eur']:>7} "
+              f"rend={r['rendement_net']:>8} investi={r['investi_total_eur']:>7} (moy {r['investi_moyen_eur']}) "
               f"A/R={r['allers_retours']:>3} net={r['resultat_net_eur']:>8} € frais={r['frais_eur']:>6} "
               f"DD={r['baisse_max']:>7} n_indep_med={r['signaux_independants_median']:>3} motifs={r['motifs']}")
         print("    espérances :", json.dumps(r["esperances"], ensure_ascii=False))
