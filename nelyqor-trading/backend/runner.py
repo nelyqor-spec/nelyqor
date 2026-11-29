@@ -63,6 +63,13 @@ from .strategies.base import build_strategies
 log = get_logger("engine")
 INTERVAL = "1h"
 INTERVAL_MS = 3_600_000
+# PATCH 1 (diagnostic de l'inactivité) : le moteur ne gardait en mémoire que les 500 dernières bougies (≈ 20 jours).
+# Or chaque stratégie exige au moins 20 signaux passés INDÉPENDANTS (espacés d'un horizon de 24 h) pour estimer son
+# espérance : avec 500 bougies c'était presque toujours impossible (« seulement n signaux passés < 20 »), donc AUCUN
+# achat. L'historique de décision est porté à 3000 bougies (≈ 125 jours), relu depuis la base du moteur et complété une
+# fois par marché auprès de Bitvavo (bougies publiques, fenêtres de 1440).
+HISTORY_BARS = 3000
+BACKFILL_LIMIT = 1440
 COMMAND_TTL_MS = 10 * 60_000  # une commande non traitée en 10 min expire (sauf pause / arrêt d'urgence)
 ALWAYS_VALID_COMMANDS = {"pause", "emergency_stop"}
 ENTRY_LIMIT_TTL_MS = 15 * 60_000
@@ -191,6 +198,7 @@ class Engine:
         self._ws_down_since_ms = 0
         self._last_ws_markets_ms = 0
         self._last_bilan_ms = 0  # phase 8 : bilan financier + apprentissage en ombre, une fois par heure
+        self._backfilled: set[str] = set()  # marchés dont l'historique long a été complété dans ce processus
         # mise à jour « Stratégies » : explication des décisions et piliers d'analyse (affichage seulement)
         self._exits: dict[str, list[dict[str, Any]]] = {"simulation": [], "real": []}
         self._piliers_cache: dict[str, tuple[int, dict[str, Any]]] = {}
@@ -430,6 +438,7 @@ class Engine:
             if st.best_bid and st.best_ask and self.paper:
                 self.paper.set_book(b["market"], [(st.best_bid, b.get("bidSize") or "0")],
                                     [(st.best_ask, b.get("askSize") or "0")])
+                self.paper.on_book(b["market"])  # PATCH 1 : ordres limités au repos traversés par le carnet
                 self.paper.check_triggers(b["market"])  # stops papier évalués sur le meilleur bid réel
         for m, t in vols.items():
             st = self.states.get(m)
@@ -440,21 +449,52 @@ class Engine:
         if vols:
             self.last_ticker_ms = now
 
-    async def refresh_candles(self, markets: list[str], limit: int = 500) -> None:
-        now = self.clock.now_ms()
-        for m in markets:
-            rows = await self.rest.candles(m, INTERVAL, limit=limit)
-            cs = [Candle.from_bitvavo(r) for r in rows]
-            cs = [c for c in cs if c.ts + INTERVAL_MS <= now]  # bougie en cours exclue : pas de fuite
+    def _store_candles(self, m: str, rows: list[Any], now: int) -> int:
+        cs = [Candle.from_bitvavo(r) for r in rows]
+        cs = [c for c in cs if c.ts + INTERVAL_MS <= now]  # bougie en cours exclue : pas de fuite
+        if cs:
             with self.db.tx() as c:
                 c.executemany("INSERT OR REPLACE INTO candles VALUES(?,?,?,?,?,?,?,?,?,?)",
                               [(m, INTERVAL, k.ts, fmt(k.open), fmt(k.high), fmt(k.low), fmt(k.close), fmt(k.volume),
                                 now, "bitvavo") for k in cs])
-            if cs:
-                df = pd.DataFrame([{"ts": k.ts, "open": float(k.open), "high": float(k.high), "low": float(k.low),
-                                    "close": float(k.close), "volume": float(k.volume)} for k in cs]).set_index("ts")
-                df = df[~df.index.duplicated(keep="last")].sort_index()
-                self.candles[m] = df
+        return len(cs)
+
+    async def _backfill(self, m: str, now: int) -> None:
+        """Complète une fois l'historique long (HISTORY_BARS) si la base en couvre moins de 98 % (premier démarrage,
+        trous après une coupure). Échec non bloquant : le moteur décide avec ce qu'il a (et refuse faute d'historique)."""
+        start = (now // INTERVAL_MS - HISTORY_BARS) * INTERVAL_MS
+        r = self.db.one("SELECT COUNT(*) n FROM candles WHERE market=? AND interval=? AND ts>=?", (m, INTERVAL, start))
+        self._backfilled.add(m)
+        if r and int(r["n"]) >= 0.98 * HISTORY_BARS:
+            return
+        cursor = start
+        try:
+            while cursor + INTERVAL_MS <= now:
+                end = min(cursor + BACKFILL_LIMIT * INTERVAL_MS, now // INTERVAL_MS * INTERVAL_MS)
+                rows = await self.rest.candles(m, INTERVAL, limit=BACKFILL_LIMIT, start=cursor, end=end)
+                self._store_candles(m, rows, now)
+                if end <= cursor:
+                    break
+                cursor = end
+        except Exception as e:  # noqa: BLE001
+            log.warning("historique long incomplet", extra={"data": {"market": m, "err": type(e).__name__}})
+
+    async def refresh_candles(self, markets: list[str], limit: int = 500) -> None:
+        now = self.clock.now_ms()
+        for m in markets:
+            rows = await self.rest.candles(m, INTERVAL, limit=limit)
+            n = self._store_candles(m, rows, now)
+            if m not in self._backfilled and not self.writes_suspended:
+                await self._backfill(m, now)
+            if n or m in self._backfilled:
+                db_rows = self.db.q("SELECT ts, open, high, low, close, volume FROM candles WHERE market=? AND "
+                                    "interval=? AND ts + ? <= ? ORDER BY ts DESC LIMIT ?",
+                                    (m, INTERVAL, INTERVAL_MS, now, HISTORY_BARS))
+                if db_rows:
+                    df = pd.DataFrame([{"ts": int(r["ts"]), "open": float(r["open"]), "high": float(r["high"]),
+                                        "low": float(r["low"]), "close": float(r["close"]),
+                                        "volume": float(r["volume"])} for r in db_rows]).set_index("ts").sort_index()
+                    self.candles[m] = df[~df.index.duplicated(keep="last")]
 
     async def refresh_fees(self) -> None:
         """Frais réels du compte (palier) : remplacent les hypothèses de configuration pour le RÉEL."""

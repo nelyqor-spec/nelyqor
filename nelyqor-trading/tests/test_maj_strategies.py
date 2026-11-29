@@ -472,3 +472,80 @@ def test_nouvelles_commandes_jamais_vers_le_reel():
     assert '"simulation", "deposit", "EUR"' in body and "'real'" not in body and '"real"' not in body
     prof = (ROOT / "backend/portfolio/profils.py").read_text()
     assert "hard_limits" in prof and "réel" in prof
+
+
+# ------------------------------------------------------------------ PATCH 1 : chaîne complète d'une transaction fictive
+async def test_patch1_historique_long_et_achat_puis_vente_de_bout_en_bout(tmp_path):
+    """Base de TEST isolée (jamais la production) : une opportunité valide (signal + espérance nette positive)
+    déclenche un achat simulé, protégé par un stop CONFIRMÉ ; la baisse sous le stop déclenche la vente ; la
+    comptabilité (trésorerie, frais, résultat réalisé) est exacte ; la transaction est notifiée."""
+    from backend.portfolio.decision import DecisionEngine
+    from backend.runner import HISTORY_BARS
+    clock = FakeClock(1_770_000_000_000)
+    eng, db = make_engine(tmp_path, clock)
+    n = 1200
+    df = trend_df(n, drift=0.006, seed=11, start=(clock.now_ms() // H - n) * H)
+    df = df * (50000 / float(df["close"].iloc[-1]))  # niveau de prix comparable au faux Bitvavo
+    df["volume"] = 1000.0
+    eng.rest.df = df
+    eng.decider = DecisionEngine([EveryK(30)], eng.limits, eng.fee_taker, eng.fee_maker)
+    eng.strategies = eng.decider.strategies
+    eng.rest.markets_raw = eng.rest.markets_raw[:1]  # BTC-EUR seul
+    await eng.step()
+    # historique long : plus de 500 bougies en mémoire (le faux Bitvavo en sert 1200)
+    assert len(eng.candles["BTC-EUR"]) > 500 and HISTORY_BARS >= 3000
+    # le comparateur choisit ici un achat LIMITÉ (post-only, sous le marché) : il reste au repos...
+    it = db.one("SELECT * FROM intents WHERE side='buy'")
+    assert it is not None and it["order_type"] == "limit" and it["status"] == "new"
+    # ...puis le marché vient à lui (meilleur ask <= prix limite) : il est REMPLI (défaut corrigé : avant, jamais)
+    eng.rest.df = df * 0.997
+    clock.advance(5_000)
+    await eng.step()
+    fills = db.q("SELECT * FROM fills WHERE mode='simulation' ORDER BY ts")
+    assert len(fills) == 1 and fills[0]["side"] == "buy", (
+        [dict(r) for r in db.q("SELECT market, strategy, action, accepted, reasons FROM decisions LIMIT 5")],
+        [dict(r) for r in db.q("SELECT order_type, side, status, last_error, amount_quote, price FROM intents")])
+    dec = db.one("SELECT * FROM decisions WHERE accepted=1 AND action='acheter'")
+    assert dec is not None and json.loads(dec["details"])["n_signaux_independants"] >= 20
+    clock.advance(61_000)
+    await eng.step()  # cycle de décision suivant (≤ 60 s) : stop natif posé et CONFIRMÉ
+    prot = db.kv_get("protections_simulation")["BTC-EUR"]
+    assert prot["protege"] and prot["etat"] in ("CONFIRMED", "ACTIF"), prot
+    led = eng._ledger("simulation")
+    buy = fills[0]
+    cost = D(buy["amount"]) * D(buy["price"])
+    assert led.s.cash["EUR"] == D(100) - cost - D(buy["fee_eur"])  # trésorerie exacte, frais compris
+    stop = D(prot["declencheur"])
+    # chute du marché sous le stop : le stop natif du simulateur vend
+    eng.rest.df = df * (float(stop) * 0.97 / float(df["close"].iloc[-1]))
+    clock.advance(61_000)
+    await eng.step()
+    fills = db.q("SELECT * FROM fills WHERE mode='simulation' ORDER BY ts")
+    assert [f["side"] for f in fills] == ["buy", "sell"]
+    sell = fills[1]
+    led = eng._ledger("simulation")
+    expected = D(100) - cost - D(buy["fee_eur"]) + D(sell["amount"]) * D(sell["price"]) - D(sell["fee_eur"])
+    assert abs(led.s.cash["EUR"] - expected) < D("0.000001")
+    assert not eng.held_positions("simulation")
+    assert led.s.realized_eur < 0  # vendu au stop : perte réalisée, frais inclus
+    assert db.one("SELECT COUNT(*) n FROM notifications WHERE kind='transaction'")["n"] >= 2
+
+
+async def test_patch1_simulateur_remplit_les_ordres_limites_au_repos_de_facon_pessimiste():
+    from backend.execution.simulator import SimulatedExchange
+    clock = FakeClock(1_770_000_000_000)
+    info = MarketInfo.from_bitvavo(BTC_RAW)
+    ex = SimulatedExchange([info], {"EUR": D(100)}, D("0.0015"), D("0.0025"), clock.now_ms)
+    ex.set_book("BTC-EUR", [(D(50000), D(1))], [(D(50010), D(1))])
+    o = await ex.create_order({"market": "BTC-EUR", "side": "buy", "orderType": "limit", "amount": "0.0004",
+                               "price": "49900", "postOnly": True, "operatorId": 1})
+    oid = o["orderId"]
+    ex.set_book("BTC-EUR", [(D(49950), D(1))], [(D(49920), D(1))])  # ask encore au-dessus du prix limite
+    assert ex.on_book("BTC-EUR") == [] and ex.orders[oid].filled_amount == 0
+    ex.set_book("BTC-EUR", [(D(49880), D(1))], [(D(49900), D("0.0001"))])  # ask atteint le prix, taille 0,0001
+    assert ex.on_book("BTC-EUR") == [oid]
+    assert ex.orders[oid].filled_amount == D("0.0001")  # jamais plus que la taille affichée
+    ex.set_book("BTC-EUR", [(D(49800), D(1))], [(D(49850), D(1))])
+    ex.on_book("BTC-EUR")
+    assert ex.orders[oid].filled_amount == D("0.0004") and ex.orders[oid].status == "filled"
+    assert ex.available["BTC"] == D("0.0004")  # prix limite, frais maker en EUR
