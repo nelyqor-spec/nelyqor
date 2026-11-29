@@ -369,3 +369,7 @@ button.tx { display: flex; background: none; border: 0; border-top: 1px solid va
 .raison { border: 1.5px solid rgba(59,130,246,.6); background: rgba(59,130,246,.08); }
 .raison h3, .dl h3 { display: flex; align-items: center; gap: 6px; font-size: 16px; margin: 0 0 6px; } .raison h3 svg { width: 20px; height: 20px; }
 @media (max-width: 380px) { .scen b { font-size: 15px; } .ptabs button { font-size: 13.5px; } .pos-price b { font-size: 24px; } }
+
+/* PATCH 10 : plein écran sans défilement de la page ; graphique plus haut en paysage */
+body.no-scroll { overflow: hidden; }
+@media (orientation: landscape) { .pos-chart-wrap.fs { padding: 8px env(safe-area-inset-right) 8px env(safe-area-inset-left); } }

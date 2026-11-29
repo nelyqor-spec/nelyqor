@@ -2,7 +2,7 @@
 // de signature /meta/ ne sont JAMAIS mis en cache ni servis depuis le cache (pas de chiffres périmés affichés comme
 // actuels, aucune donnée sensible stockée sur l'iPhone). Requêtes non GET ou d'une autre origine : non interceptées.
 // Version de l'application : identique dans index.html (app.css, app.js) et dans les imports de app.js (test dédié).
-const VERSION = "20261201-1";
+const VERSION = "20261202-1";
 const CACHE = `nelyqor-shell-${VERSION}`;
 const SHELL = ["./", "index.html", "app.css", "app.js", "vue.js", "ui.js", "icons.js", "sig.js", "demo.js", "position.js", "manifest.webmanifest",
   "icons/icon-180.png", "icons/icon-192.png"];

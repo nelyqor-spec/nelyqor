@@ -559,6 +559,15 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         mode = (database.kv_get("engine_heartbeat") or {}).get("mode", "simulation")
         return {"mode": mode, "positions": _cloturees(database, mode)[-100:][::-1]}
 
+    @app.get("/api/positions/{market}/prix")
+    def position_prix(market: str, _: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 10 — léger (quelques octets) : dernier cours publié par le moteur et heure des dernières bougies lues."""
+        if not re.fullmatch(r"[A-Z0-9]{1,15}-EUR", market):
+            raise HTTPException(400, "marché invalide")
+        g = database.kv_get(f"graphique_{market}") or {}
+        return {"direct": (database.kv_get("prix_direct", {}) or {}).get(market), "bougies_lues_ms": g.get("lu_ms"),
+                "maintenant_ms": int(time.time() * 1000)}
+
     @app.get("/api/positions/{market}")
     def position_detail(market: str, _: Any = Depends(require_session)) -> dict[str, Any]:
         """Données RÉELLES seulement : bougies publiées par le moteur, décision d'achat enregistrée à l'ouverture,

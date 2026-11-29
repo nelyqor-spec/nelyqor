@@ -324,3 +324,38 @@ Aucun changement des stratégies ni des décisions financières.
 
 Tests : `tests/test_patch9_positions.py` (4 tests). Suite complète : 931 réussis, 1 ignoré. Contrôle iPhone 13 en mode
 démo : aucun débordement horizontal, aucune erreur JavaScript.
+
+## PATCH 10 — Synchronisation et lisibilité des graphiques (affichage seulement)
+
+**Cause du décalage (confirmée dans le code).**
+- En 1 h, 4 h et 1 j, les bougies venaient de l'historique du moteur. Celui-ci ne garde que des bougies **clôturées** et ne
+  se rafraîchit que lorsque la dernière a 2 h : le dernier chandelier avait donc jusqu'à 2 à 3 h de retard, sans bougie en
+  cours.
+- En 1, 5 et 15 min, les bougies avaient 1 à 5 min de retard, et le cours affiché n'était publié qu'une fois par minute.
+
+**Corrections.**
+- Toutes les unités sont lues chez Bitvavo, triées dans l'ordre chronologique. La dernière bougie est celle **en
+  formation** (données réelles).
+- Fréquence de lecture : 1 min chaque minute ; 5 min, 15 min et 1 h toutes les 5 min ; 4 h et 1 j toutes les 15 min.
+  Cela fait environ 1,7 requête publique par position et par minute.
+- Cours en direct publié à chaque cycle, depuis le ticker **déjà lu** : aucune requête en plus. Un point d'accès léger
+  `/api/positions/{marché}/prix` est interrogé toutes les 10 s.
+- Bougie en formation :
+  - dessinée en pointillés et signalée « en cours » à la lecture tactile ;
+  - mise à jour avec le dernier cours réel s'il tombe dans sa période ;
+  - jamais de bougie créée, jamais de valeur inventée.
+- Heure des dernières données (cours et bougies) affichée sous le graphique.
+- Axe des prix :
+  - largeur **mesurée** sur les libellés : aucune valeur coupée, en portrait comme en plein écran ou en paysage ;
+  - pas « rond » et décimales suffisantes pour les faibles valeurs (0,0023 / 0,0024…) ;
+  - au moins 4 graduations, 22 px d'écart minimum, aucune superposition avec l'étiquette du cours ;
+  - étiquettes des niveaux écartées automatiquement.
+- Axe du temps : repères ronds à l'**heure locale** de l'iPhone, adaptés à l'unité et au zoom (heures, demi-heures, jours ;
+  date seule à minuit).
+- Actualisation : les nouvelles données mettent à jour le graphique **sans** réinitialiser le zoom ni la position, qui
+  reste collée au présent si l'on y était. Le dessin passe par `requestAnimationFrame`, et le plein écran bloque le
+  défilement de la page.
+
+Tests : `tests/test_patch10_graphiques.py` (3 tests). L'attente du test du PATCH 9 sur les requêtes est mise à jour
+(changement voulu). Suite complète : 934 réussis, 1 ignoré. Affichage vérifié sur iPhone 13 (portrait, plein écran,
+paysage) avec des prix de l'ordre de PUMP : aucun débordement, aucune erreur JavaScript.

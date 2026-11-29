@@ -73,7 +73,7 @@ data["/api/portfolio/courbe"] = { periode: "7j", mode: "simulation", capital_ini
   marqueurs: [{ t: hist[40].t, cote: "achat", marche: "BTC-EUR", montant_eur: "20.00", prix: "84000" },
     { t: hist[90].t, cote: "vente", marche: "ETH-EUR", montant_eur: "12.40", prix: "3100" }] };
 // fiche de position de démonstration (FICTIVE) : bougies synthétiques étiquetées démo
-const bougiesDemo = (n, pas, p0) => { let p = p0; return Array.from({ length: n }, (_, i) => { const o = p; p = +(p * (1 + Math.sin(i / 7) * 0.004 + 0.0004)).toFixed(2); return [now - (n - i) * pas, o, Math.max(o, p) * 1.002, Math.min(o, p) * 0.998, p, 10]; }); };
+const bougiesDemo = (n, pas, p0) => { let p = p0; return Array.from({ length: n }, (_, i) => { const o = p; p = +(p * (1 + Math.sin(i / 7) * 0.004 + 0.0004)).toPrecision(8); return [Math.floor(now / pas) * pas - (n - 1 - i) * pas, o, Math.max(o, p) * 1.002, Math.min(o, p) * 0.998, p, 10]; }); };
 const POS = { marche: "BTC-EUR", mode: "simulation", frais_taux: "0.0025", meta: { strategy: "trend_following", stop: "81234.5" },
   graphique: { ts: now, prix: 85400, bougies: Object.fromEntries([["1m", 6e4], ["5m", 3e5], ["15m", 9e5], ["1h", 36e5], ["4h", 144e5], ["1d", 864e5]].map(([k, v]) => [k, bougiesDemo(120, v, 83500)])) },
   ouverture: { ts: now - 5 * 3600e3, strategie: "trend_following", type_ordre: "limit", montant_eur: "42.00", raisons: ["démo : exemple fictif de raison enregistrée"],
