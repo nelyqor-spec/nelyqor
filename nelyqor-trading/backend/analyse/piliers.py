@@ -76,10 +76,19 @@ def technique(df: pd.DataFrame) -> dict[str, Any]:
     elif len(c) > 49 and np.isfinite(ch_lo[-2]) and c[-1] < ch_lo[-2]:
         obs.append("cassure du plus bas des 48 dernières heures")
     obs.append(f"régime de marché : {reg}")
+    # PATCH 3 — plusieurs horizons : pente des moyennes ≈ 1 h (EMA 50), ≈ 4 h (EMA 200) et ≈ journalière (EMA 600)
+    horizons: dict[str, str] = {}
+    for lib, span, lag in (("court (heures)", 50, 6), ("moyen (≈ 4 h)", 200, 24), ("long (jours)", 600, 72)):
+        if len(c) >= span + lag:
+            e = ind.ema(c, span)
+            pente = (e[-1] / e[-1 - lag] - 1) if e[-1 - lag] else 0.0
+            horizons[lib] = "hausse" if pente > 0.005 else "baisse" if pente < -0.005 else "stagnation"
+    if horizons:
+        obs.append("horizons : " + ", ".join(f"{k} {v}" for k, v in horizons.items()))
     lecture = FAV if score >= 1 else DEF if score <= -1 else NEU
     return {"lecture": lecture, "score": round(score / 1.5, 3), "constats": obs,
             "valeurs": {"rsi14": _f(r, 1), "adx14": _f(a, 1), "macd_hist": _f(hist[-1], 8), "bollinger_pb": _f(pb, 3),
-                        "ema50": _f(e50[-1], 8), "ema200": _f(e200[-1], 8), "regime": reg}}
+                        "ema50": _f(e50[-1], 8), "ema200": _f(e200[-1], 8), "regime": reg, "horizons": horizons}}
 
 
 def statistique(df: pd.DataFrame) -> dict[str, Any]:

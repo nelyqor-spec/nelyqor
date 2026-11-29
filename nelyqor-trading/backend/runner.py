@@ -1293,7 +1293,8 @@ class Engine:
                                                                "edge": p.edge, "reasons": p.reasons,
                                                                "label": "estimation non calibrée"})
                     ent = {"market": mk, "strategy": p.strategy, "action": p.action, "accepted": False,
-                           "reasons": list(p.reasons), "risk": p.risk, "edge": p.edge, "confidence": p.confidence}
+                           "reasons": list(p.reasons), "risk": p.risk, "edge": p.edge, "confidence": p.confidence,
+                           "objectifs": p.details.get("objectifs")}
                     entrees.append(ent)
                     if p.action != "acheter":
                         if p.strategy != "-":

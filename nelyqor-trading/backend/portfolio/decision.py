@@ -120,6 +120,19 @@ def choose_fraction(outcomes_net: np.ndarray, cap_frac: float, lam: float = 0.1,
             "mean_shrunk": float(np.mean(scen))}
 
 
+def objectifs_prix(net: np.ndarray, last: float) -> dict[str, Any] | None:
+    """PATCH 3 — objectifs et potentiel APRÈS FRAIS tirés des issues passées de la même stratégie sur la même crypto :
+    pessimiste (10e centile), médian, favorable (75e centile), en rendement net et en prix. Constat statistique, pas
+    une promesse ; n'intervient dans aucune règle d'achat."""
+    if len(net) < 10 or last <= 0:
+        return None
+    q10, q50, q75 = (float(np.quantile(net, q)) for q in (0.10, 0.50, 0.75))
+    return {"n": int(len(net)), "pessimiste": round(q10, 5), "median": round(q50, 5), "favorable": round(q75, 5),
+            "prix_pessimiste": round(last * (1 + q10), 8), "prix_median": round(last * (1 + q50), 8),
+            "prix_favorable": round(last * (1 + q75), 8), "part_gagnante": round(float(np.mean(net > 0)), 3),
+            "note": "issues nettes de frais des signaux passés (horizon de la stratégie, 24 h au plus)"}
+
+
 def correlation_haircut(rets: pd.Series, held_returns: dict[str, Any] | None, window: int = 500) -> tuple[float, float]:
     """Réduction de taille si le candidat est fortement corrélé à des positions déjà détenues.
     Renvoie (facteur multiplicatif dans [0.5, 1], corrélation max)."""
@@ -177,6 +190,7 @@ class DecisionEngine:
             se = sd / np.sqrt(max(n, 1))
             edge_low = mean - k * se  # borne basse prudente de l'espérance nette
             uncertainty = float(np.clip(se / max(abs(mean), 1e-4), 0, 1)) if n >= 5 else 1.0
+            objectifs = objectifs_prix(net, float(c[-1]))
             ri = RiskInputs(volatility=normalize_volatility(daily_vol),
                             liquidity=normalize_liquidity(float(depth_quote), float(available) * 0.3 or 1.0),
                             bearish=1.0 if reg == Regime.BEARISH.value else (0.5 if reg == Regime.VOLATILE.value else 0.0),
@@ -188,7 +202,7 @@ class DecisionEngine:
                                   "n_signaux_independants": n, "cout_aller_retour": rt_cost,
                                   "spread_bps": float(spread) if spread is not None else None,
                                   "correlation_max_positions": corr_max, "label": "estimation non calibrée",
-                                  "profil": profil.nom if profil is not None else None})
+                                  "profil": profil.nom if profil is not None else None, "objectifs": objectifs})
             if n < 20:
                 p.reasons.append(f"seulement {n} signaux passés indépendants (< 20) : pas d'estimation fiable")
                 out.append(p)

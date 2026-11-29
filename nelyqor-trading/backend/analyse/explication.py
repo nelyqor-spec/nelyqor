@@ -83,7 +83,7 @@ def build(*, now_ms: int, mode: str, etat: str, profil: dict[str, Any] | None, s
         opportunites.append({"marche": e["market"], "strategie": e["strategy"], "statut": "achetée" if ok else "refusée",
                              "motif": code, "motif_libelle": lib, "raisons": list(e.get("reasons") or [])[-4:],
                              "risque": e.get("risk"), "avantage_prudent": e.get("edge"),
-                             "confiance": e.get("confidence")})
+                             "confiance": e.get("confidence"), "objectifs": e.get("objectifs")})
     opportunites.sort(key=lambda o: (o["statut"] != "achetée", -(o["avantage_prudent"] or -1e9)))
     ventes = [s for s in sorties if s.get("action") == "vendre"]
     garde = [s for s in sorties if s.get("action") != "vendre"]
