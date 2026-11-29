@@ -125,7 +125,7 @@ Résultats possibles :
 **Services**
 
 ```bash
-sudo docker compose ps        # engine, api, caddy « healthy » ; news « Up »
+sudo docker compose ps        # engine, api, caddy « healthy » ; news et laboratoire « Up »
 ```
 
 **Trading réel toujours désactivé**
@@ -158,6 +158,30 @@ sudo docker compose exec -T news python -c "import socket; socket.create_connect
 
 - Les journaux doivent montrer « collecte des actualités » après quelques minutes.
 - La seconde commande doit **échouer** : le service des actualités ne peut pas joindre l'API (isolation voulue).
+
+**Traduction française des actualités (à partir de la mise à jour « Actualités en français »)**
+
+```bash
+sudo docker compose logs --tail 50 news | grep -E "modèle de traduction|actualités publiées"
+```
+
+- Au premier passage, le service télécharge une seule fois le modèle de traduction libre (≈ 65 Mo, depuis
+  `argos-net.com`) et vérifie son empreinte : « modèle de traduction installé ».
+- Ensuite, « actualités publiées » indique `"disponible": true` dans la partie traduction.
+- Si le téléchargement échoue (réseau, pare-feu), les actualités restent affichées en langue originale, marquées
+  « VO ». Un nouvel essai a lieu 6 h plus tard, et le reste de l'application n'est pas affecté.
+
+**Laboratoire (à partir de la mise à jour « Stratégies »)**
+
+```bash
+sudo docker compose logs --tail 20 laboratoire
+sudo docker compose exec -T laboratoire python -c "import socket; socket.create_connection(('api',8000),3)"
+```
+
+- Le premier passage télécharge les bougies publiques puis écrit « laboratoire : évaluation terminée » (de quelques
+  minutes à une demi-heure).
+- La seconde commande doit **échouer** : le laboratoire ne peut joindre ni l'API ni le moteur.
+- Le profil de stratégie reste « Équilibré » (réglages d'origine) tant que vous n'en choisissez pas un autre.
 
 **Notifications**
 

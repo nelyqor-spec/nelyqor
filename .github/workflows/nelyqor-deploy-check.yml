@@ -8,7 +8,8 @@ name: nelyqor-deploy-check
 on:
   workflow_dispatch:
   push:
-    branches: ["claude/**"]
+    # PATCH 8 : aussi sur main — l'agent de mise à jour n'installe qu'un commit dont CES tests ont réussi
+    branches: ["claude/**", "main"]
     paths:
       - "nelyqor-trading/backend/**"      # clôture phase 7 : tout changement du code exécuté relance la recette Docker
       - "nelyqor-trading/frontend/**"

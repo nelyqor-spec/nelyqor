@@ -20,6 +20,7 @@ from ..market_data.universe import MarketState, spread_bps
 from ..models.regime import Regime, classify_regime
 from ..strategies.base import Strategy
 from .actions import best_action, compare_entry
+from .profils import Profil
 from .risk import (
     RiskInputs,
     breakeven_move,
@@ -28,7 +29,7 @@ from .risk import (
     position_cap,
     risk_score,
 )
-from .sizing import size_buy
+from .sizing import min_achat_protegeable, size_buy
 
 
 @dataclass
@@ -84,25 +85,50 @@ def expected_edge(df: pd.DataFrame, signals_entry: np.ndarray, horizon: int) -> 
     return float(np.mean(r)), float(np.std(r, ddof=1)), int(len(r))
 
 
+# PATCH 2 — poids des scénarios de krach (défaut démontré par le rejeu sur 30 jours réels, 12 marchés, 44 141 fenêtres
+# de 24 h) : chaque scénario de stress pesait autant qu'UNE observation historique, soit 1/(n+2) ≈ 4,3 % pour n = 21,
+# alors que la fréquence mesurée d'une baisse de 35 % en 24 h est 0,054 % et celle d'une baisse de 10 % de 1,19 %.
+# L'espérance devenait négative dès que le gain moyen réel était inférieur à ≈ 5 % par transaction : aucune
+# opportunité raisonnable ne pouvait passer. Règle retenue, PESSIMISTE et sans double compte : la queue des scénarios
+# reçoit AU MOINS la probabilité cible de chaque krach (deux fois la fréquence mesurée pour −35 %, la fréquence mesurée
+# pour −10 %) ; seule la part MANQUANTE dans l'historique de la stratégie est ajoutée comme scénario de stress.
+STRESS_SCENARIOS = ((-0.35, 0.0011), (-0.10, 0.012))  # (rendement, probabilité cible)
+
+
+def weighted_cvar(losses: np.ndarray, weights: np.ndarray, alpha: float = 0.95) -> float:
+    """Perte moyenne dans la queue de masse (1 − alpha), pondérée par la probabilité de chaque scénario."""
+    order = np.argsort(losses)[::-1]
+    tail, acc, tot = 1 - alpha, 0.0, 0.0
+    for i in order:
+        w = min(float(weights[i]), tail - acc)
+        if w <= 0:
+            break
+        tot += w * float(losses[i])
+        acc += w
+    return tot / acc if acc > 0 else 0.0
+
+
 def choose_fraction(outcomes_net: np.ndarray, cap_frac: float, lam: float = 0.1, gamma: float = 0.5,
                     uncertainty: float = 0.0, kelly_fraction: float = 0.25, shrink_k: float = 30.0,
                     grid: tuple[float, ...] = (0.0, 0.1, 0.25, 0.5, 0.75, 1.0)) -> dict[str, float]:
     """Fraction de l'equity à engager (0 = rester en euros).
-    - Scénarios = issues passées NETTES de coûts, moyenne rétrécie vers 0 (n/(n+k)) + scénarios de krach.
-    - J(f) = moyenne(log(1 + f r)) - lambda * CVaR95(-f r) - gamma * incertitude * f ; J(0) = 0 (euros).
-    - Kelly fractionné borné sur la moyenne rétrécie ; on retient min(argmax J, Kelly, plafond).
-    Aucune probabilité de succès n'est produite ni affichée.
-    lambda/gamma : hyperparamètres de départ (0,1 / 0,5), à calibrer sur données d'ENTRAÎNEMENT uniquement.
-    Avec lambda = 1, la pénalité CVaR (krach -35 % inclus) dominait toujours : jamais d'investissement."""
-    from .risk import cvar, fractional_kelly
+    - Scénarios = issues passées NETTES de coûts, moyenne rétrécie vers 0 (n/(n+k)), PLUS des scénarios de krach
+      pondérés par une probabilité explicite (STRESS_SCENARIOS) ; les issues historiques se partagent le reste.
+    - J(f) = E_w[log(1 + f r)] - lambda * CVaR95_w(-f r) - gamma * incertitude * f ; J(0) = 0 (euros).
+    - Kelly fractionné borné sur l'espérance pondérée ; on retient min(argmax J, Kelly, plafond).
+    Aucune probabilité de succès n'est produite ni affichée."""
+    from .risk import fractional_kelly
 
     n = len(outcomes_net)
     if n < 20 or cap_frac <= 0:
         return {"f": 0.0, "f_J": 0.0, "f_kelly": 0.0, "J": 0.0, "n": float(n), "mean_shrunk": 0.0}
     mu = float(np.mean(outcomes_net))
     shrink = n / (n + shrink_k)
-    scen = (outcomes_net - mu) + mu * shrink  # même dispersion, espérance rétrécie
-    scen = np.concatenate([scen, [np.expm1(np.log1p(-0.35)), -0.10]])  # stress : krach -35 %, -10 %
+    hist = (outcomes_net - mu) + mu * shrink  # même dispersion, espérance rétrécie
+    extra = [(r, max(0.0, p - float(np.mean(outcomes_net <= r)))) for r, p in STRESS_SCENARIOS]
+    p_stress = sum(p for _, p in extra)
+    scen = np.concatenate([hist, [r for r, _ in extra]])
+    w = np.concatenate([np.full(n, (1 - p_stress) / n), [p for _, p in extra]])
     best_f, best_j = 0.0, 0.0
     for g in grid:
         f = g * cap_frac
@@ -111,12 +137,30 @@ def choose_fraction(outcomes_net: np.ndarray, cap_frac: float, lam: float = 0.1,
         rp = f * scen
         if np.any(1 + rp <= 0):
             continue
-        j = float(np.mean(np.log1p(rp)) - lam * cvar(-rp) - gamma * uncertainty * f)
+        # PATCH 2 — unités : `uncertainty` est RELATIVE (erreur type / |moyenne|, dans [0, 1]) ; la pénalité doit être
+        # un rendement : gamma × erreur type × f = gamma × incertitude × |moyenne| × f (avant : gamma × incertitude × f,
+        # soit 8,5 % de rendement « facturé » par transaction pour 17 % d'incertitude relative — défaut démontré)
+        j = float(np.sum(w * np.log1p(rp)) - lam * weighted_cvar(-rp, w) - gamma * uncertainty * abs(mu) * f)
         if j > best_j:
             best_f, best_j = f, j
-    f_k = fractional_kelly(float(np.mean(scen)), float(np.var(scen, ddof=1)), kelly_fraction, cap_frac)
+    m_w = float(np.sum(w * scen))
+    v_w = float(np.sum(w * (scen - m_w) ** 2)) * n / max(1, n - 1)
+    f_k = fractional_kelly(m_w, v_w, kelly_fraction, cap_frac)
     return {"f": float(min(best_f, f_k)), "f_J": best_f, "f_kelly": f_k, "J": best_j, "n": float(n),
-            "mean_shrunk": float(np.mean(scen))}
+            "mean_shrunk": m_w}
+
+
+def objectifs_prix(net: np.ndarray, last: float) -> dict[str, Any] | None:
+    """PATCH 3 — objectifs et potentiel APRÈS FRAIS tirés des issues passées de la même stratégie sur la même crypto :
+    pessimiste (10e centile), médian, favorable (75e centile), en rendement net et en prix. Constat statistique, pas
+    une promesse ; n'intervient dans aucune règle d'achat."""
+    if len(net) < 10 or last <= 0:
+        return None
+    q10, q50, q75 = (float(np.quantile(net, q)) for q in (0.10, 0.50, 0.75))
+    return {"n": int(len(net)), "pessimiste": round(q10, 5), "median": round(q50, 5), "favorable": round(q75, 5),
+            "prix_pessimiste": round(last * (1 + q10), 8), "prix_median": round(last * (1 + q50), 8),
+            "prix_favorable": round(last * (1 + q75), 8), "part_gagnante": round(float(np.mean(net > 0)), 3),
+            "note": "issues nettes de frais des signaux passés (horizon de la stratégie, 24 h au plus)"}
 
 
 def correlation_haircut(rets: pd.Series, held_returns: dict[str, Any] | None, window: int = 500) -> tuple[float, float]:
@@ -145,8 +189,14 @@ class DecisionEngine:
 
     def evaluate_entry(self, m: MarketInfo, st: MarketState, df: pd.DataFrame, equity: Decimal,
                        available: Decimal, exposure: Decimal, held: HeldPosition | None,
-                       depth_quote: Decimal, held_returns: dict[str, Any] | None = None) -> list[Proposal]:
+                       depth_quote: Decimal, held_returns: dict[str, Any] | None = None,
+                       profil: Profil | None = None, filtres: set[str] | None = None) -> list[Proposal]:
+        """`profil` (simulation seulement) : sélectivité et taille des NOUVELLES entrées (backend/portfolio/profils.py).
+        None = paramètres d'origine (identiques au profil « equilibre »). Les sorties ne dépendent jamais du profil.
+        `filtres` (simulation seulement) : filtres des piliers VALIDÉS par le laboratoire et activés par le propriétaire ;
+        ils ne peuvent que refuser une entrée (backend/analyse/filtres.py)."""
         out: list[Proposal] = []
+        k = profil.incertitude_k if profil is not None else self.k
         if len(df) < 250:
             return [Proposal(m.market, "attendre", "-", reasons=["historique insuffisant (<250 bougies)"])]
         c = df["close"].to_numpy(dtype=float)
@@ -168,8 +218,9 @@ class DecisionEngine:
             mean = float(np.mean(net)) if n else 0.0
             sd = float(np.std(net, ddof=1)) if n > 1 else 1.0
             se = sd / np.sqrt(max(n, 1))
-            edge_low = mean - self.k * se  # borne basse prudente de l'espérance nette
+            edge_low = mean - k * se  # borne basse prudente de l'espérance nette
             uncertainty = float(np.clip(se / max(abs(mean), 1e-4), 0, 1)) if n >= 5 else 1.0
+            objectifs = objectifs_prix(net, float(c[-1]))
             ri = RiskInputs(volatility=normalize_volatility(daily_vol),
                             liquidity=normalize_liquidity(float(depth_quote), float(available) * 0.3 or 1.0),
                             bearish=1.0 if reg == Regime.BEARISH.value else (0.5 if reg == Regime.VOLATILE.value else 0.0),
@@ -180,25 +231,75 @@ class DecisionEngine:
                          details={"regime": str(reg), "esperance_nette": mean, "ecart_type": sd,
                                   "n_signaux_independants": n, "cout_aller_retour": rt_cost,
                                   "spread_bps": float(spread) if spread is not None else None,
-                                  "correlation_max_positions": corr_max, "label": "estimation non calibrée"})
+                                  "correlation_max_positions": corr_max, "label": "estimation non calibrée",
+                                  "profil": profil.nom if profil is not None else None, "objectifs": objectifs})
             if n < 20:
                 p.reasons.append(f"seulement {n} signaux passés indépendants (< 20) : pas d'estimation fiable")
                 out.append(p)
                 continue
-            if edge_low <= 0:
+            actif = profil is not None and profil.t_min_reduit is not None
+            echelle = 1.0
+            if actif:
+                # PATCH 4 : espérance NÉGATIVE (refus) ≠ espérance positive mais INCERTAINE (taille réduite)
+                assert profil is not None and profil.t_min_reduit is not None
+                t_stat = mean / se if se > 0 else 0.0
+                p.details["t_statistique"] = round(t_stat, 3)
+                if mean <= 0:
+                    p.reasons.append(f"espérance nette négative ou nulle ({mean:.4f}) après frais : refusé")
+                    out.append(p)
+                    continue
+                if t_stat < k:
+                    if t_stat < profil.t_min_reduit:
+                        p.reasons.append(f"espérance nette prudente {edge_low:.4f} <= 0 : positive ({mean:.4f}) mais trop "
+                                         f"incertaine (t = {t_stat:.2f} < {profil.t_min_reduit})")
+                        out.append(p)
+                        continue
+                    span = max(1e-9, k - profil.t_min_reduit)
+                    echelle = profil.taille_reduite_min + (1 - profil.taille_reduite_min) * \
+                        (t_stat - profil.t_min_reduit) / span
+                    p.details["taille_reduite"] = round(echelle, 3)
+                    p.reasons.append(f"espérance positive mais incertaine (t = {t_stat:.2f}) : taille réduite à "
+                                     f"{echelle * 100:.0f} %")
+            elif edge_low <= 0:
                 p.reasons.append(f"espérance nette prudente {edge_low:.4f} <= 0 après frais, spread et incertitude")
                 out.append(p)
                 continue
+            if profil is not None and profil.refuse_baissier and reg == Regime.BEARISH.value:
+                p.reasons.append(f"profil {profil.libelle} : entrée refusée en régime baissier")
+                out.append(p)
+                continue
+            if profil is not None and rs > profil.risque_max:
+                p.reasons.append(f"profil {profil.libelle} : risque {rs:.0f}/100 > {profil.risque_max:.0f} : entrée refusée")
+                out.append(p)
+                continue
+            if filtres:
+                from ..analyse.filtres import refus
+
+                bloques = refus(filtres, df, sig.entry, horizon, rt_cost)
+                if bloques:
+                    p.reasons.append(f"filtre validé {', '.join(bloques)} : entrée refusée")
+                    out.append(p)
+                    continue
             if held is not None:
                 losing = st.last_price is not None and st.last_price < held.avg_cost
                 if losing:
                     p.reasons.append("renforcement d'une position perdante : refusé sans thèse indépendante validée")
                     out.append(p)
                     continue
-            cap_eur = position_cap(equity, rs, conf)
+            base = profil.plafond_base if profil is not None else D("0.5")
+            cap_eur = position_cap(equity, rs, conf, base_fraction=base)
             cap_frac = float(cap_eur / equity) if equity > 0 else 0.0
-            ch = choose_fraction(net, cap_frac, uncertainty=uncertainty)
-            f = ch["f"] * corr_factor
+            if profil is not None:
+                ch = choose_fraction(net, cap_frac, lam=profil.lambda_cvar, gamma=profil.gamma_incertitude,
+                                     uncertainty=uncertainty, kelly_fraction=profil.kelly_fraction)
+            else:
+                ch = choose_fraction(net, cap_frac, uncertainty=uncertainty)
+            f = ch["f"] * corr_factor * echelle
+            if actif and f <= 0 and ch["mean_shrunk"] > 0 and ch["f_kelly"] > 0:
+                # PATCH 4 : risque élevé mais espérance pondérée (krachs compris) POSITIVE -> montant réduit de moitié
+                # sur la base de Kelly fractionné, au lieu d'un refus ; plafonds, stop et perte de stress inchangés
+                f = 0.5 * min(ch["f_kelly"], cap_frac) * corr_factor * echelle
+                p.reasons.append("risque élevé mais espérance positive : montant réduit (½ Kelly fractionné)")
             p.details.update({"fraction_J": ch["f_J"], "fraction_kelly": ch["f_kelly"], "J": ch["J"],
                               "facteur_correlation": corr_factor, "fraction_retenue": f})
             if f <= 0:
@@ -207,11 +308,23 @@ class DecisionEngine:
                 continue
             atr_v = float(ind.atr(df["high"].to_numpy(float), df["low"].to_numpy(float), c)[-1])
             stress = D(str(min(0.5, 3 * atr_v / c[-1] + 0.1)))
+            # PATCH 6 : le stop visé est connu AVANT le dimensionnement -> montant minimal permettant de le poser
+            stop_vise = float(c[-1] - 2.5 * atr_v)
+            prix_ref = max(st.best_ask or ZERO, st.last_price or ZERO, D(str(c[-1])))
+            min_prot = (min_achat_protegeable(m, prix_ref, D(str(stop_vise)), glissement=spread_frac + D("0.005"))
+                        if stop_vise > 0 else None)
+            p.details["minimum_protegeable"] = float(min_prot) if min_prot is not None else None
             sz = size_buy(equity=equity, available_quote=available, current_exposure=exposure,
                           position_value=(held.qty * (st.last_price or ZERO)) if held else ZERO, risk=rs,
                           confidence=conf, limits=self.limits, market=m, fee_rate=self.fee_taker,
-                          depth_quote=depth_quote, stress_loss_frac=stress, max_stress_loss_eur=equity * D("0.05"),
-                          optimizer_target=equity * D(str(round(f, 6))))
+                          depth_quote=depth_quote, stress_loss_frac=stress,
+                          max_stress_loss_eur=equity * (profil.perte_stress_max if profil is not None else D("0.05")),
+                          optimizer_target=equity * D(str(round(f, 6))),
+                          reserve_fraction=profil.reserve if profil is not None else None,
+                          cap_base_fraction=base,
+                          exposure_fraction=profil.exposition_max if profil is not None else None,
+                          round_up_to_min=bool(profil is not None and profil.arrondi_minimum),
+                          min_protegeable=min_prot)
             p.reasons += sz.reasons
             p.details["contrainte_liante"] = sz.binding
             if sz.amount_quote <= 0:
@@ -220,7 +333,10 @@ class DecisionEngine:
             # Comparaison systématique : marché / limité / attendre / rester en euros (espérances nettes historiques)
             acts = compare_entry(df, sig.entry, horizon, float(self.fee_taker), float(self.fee_maker),
                                  half_spread=float(spread_frac) / 2, slip=0.001, limit_offset=0.001, ttl=2)
-            choice = best_action([a for a in acts if a.action != "acheter_limite" or m.supports("limit")])
+            # PATCH 4 : coefficient de prudence du comparateur = celui du profil (taille pleine : k ; taille réduite :
+            # seuil t_min_reduit) ; profil None (réel) : 2, inchangé
+            k_cmp = 2.0 if not actif else (k if echelle >= 1.0 else float(profil.t_min_reduit or 0.0))  # type: ignore[union-attr]
+            choice = best_action([a for a in acts if a.action != "acheter_limite" or m.supports("limit")], k=k_cmp)
             p.details["comparaison_actions"] = {a.action: {"esperance": a.esperance, "borne_basse": a.borne_basse,
                                                            **a.details} for a in acts}
             if choice.action.startswith("attendre"):
@@ -228,7 +344,7 @@ class DecisionEngine:
                 out.append(p)
                 continue
             p.action, p.amount_quote = "acheter", sz.amount_quote
-            p.details["stop"] = float(c[-1] - 2.5 * atr_v)
+            p.details["stop"] = stop_vise
             if choice.action == "acheter_limite" and st.best_bid:
                 lim = min(st.best_bid, D(str(c[-1] * 0.999)))
                 p.order_type, p.limit_price, p.post_only = "limit", m.round_price(lim), True

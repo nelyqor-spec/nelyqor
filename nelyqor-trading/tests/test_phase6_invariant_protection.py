@@ -528,6 +528,7 @@ async def test_P5_position_without_market_state_or_stop_level_is_flagged(tmp_pat
     # méta perdue et bougies indisponibles : aucun niveau de stop calculable ; le stop existant disparaît
     eng._kv_set(f"position_meta_{mode}", {}, mode)
     eng.candles.pop("BTC-EUR", None)
+    db.exec("DELETE FROM candles WHERE market='BTC-EUR'")  # PATCH 1 : l'historique est aussi relu de la base
     ex = exchange_of(eng, mode)
     oid = next(o.order_id for o in ex.orders.values() if o.order_type == "stopLoss")
     await type(ex).cancel_order(ex, "BTC-EUR", oid, 1)

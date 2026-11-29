@@ -321,7 +321,8 @@ def test_bench_engine_scans_universe_in_simulation(tmp_path):
     assert res["decision_univers"]["lignes_scanner"] == 3
     assert res["perimes_avant_decision"]["perimes"] == 0
     assert res["decision_tracemalloc"]["pic_alloue_mo"] >= 0 and res["memoire_apres"]["ru_maxrss_mo"] > 0
-    assert rep["points"]["/{market}/candles"]["latence_ms"]["n"] == 2
+    # PATCH 1 : 1 requête récente + complément unique de l'historique long (3000 bougies = 3 fenêtres de 1440) par marché
+    assert rep["points"]["/{market}/candles"]["latence_ms"]["n"] == 2 * (1 + 3)
 
 
 def test_run_bench_end_to_end_offline_and_output_markers(tmp_path):

@@ -1,0 +1,35 @@
+# Nelyqor Trading — diagnostic de l'inactivité : rejeu du VRAI moteur de décision sur des bougies réelles publiques de
+# Bitvavo (aucune clé, aucun ordre, aucune base de production), 100 € fictifs, quatre profils.
+name: nelyqor-diagnostic-moteur
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths: ["nelyqor-trading/scripts/diagnostic_moteur.py", "nelyqor-trading/backend/portfolio/**",
+            ".github/workflows/nelyqor-diagnostic-moteur.yml"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: nelyqor-trading
+
+jobs:
+  diagnostic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13", cache: pip, cache-dependency-path: nelyqor-trading/requirements.lock}
+      - run: pip install -r requirements.lock
+      - name: "PATCH 4 — profils avant/après, mêmes 30 jours déjà étudiés (12 marchés les plus liquides)"
+        run: python scripts/diagnostic_moteur.py --marches 12 --jours 30 --avant-apres --out reports/diagnostic_etudie.json
+      - name: "PATCH 4 — profils avant/après, données INÉDITES (marchés de rang 13 à 24, fenêtre finie il y a 60 jours)"
+        run: python scripts/diagnostic_moteur.py --marches 12 --jours 30 --rang-debut 12 --decalage-jours 60 --avant-apres --out reports/diagnostic_inedit.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: nelyqor-diagnostic-moteur, path: "nelyqor-trading/reports/diagnostic_*.json", retention-days: 14}

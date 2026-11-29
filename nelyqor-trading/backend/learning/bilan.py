@@ -157,8 +157,29 @@ def passive_btc(db: Database, start_ms: int, end_ms: int) -> float | None:
     return float(D(b["close"])) / float(D(a["close"])) - 1
 
 
+def flow_adjusted_index(snaps: list[tuple[int, float]], flows: list[tuple[int, float]], start: float) -> list[float]:
+    """Indice de valeur NEUTRE aux apports/retraits (méthode TWR) : chaque flux coupe une sous-période ; un apport de
+    capital fictif ne compte ni comme un gain ni ne masque une baisse."""
+    idx, out = 1.0, []
+    prev = start
+    fi = 0
+    for ts, v in snaps:
+        f = 0.0
+        while fi < len(flows) and flows[fi][0] <= ts:
+            f += flows[fi][1]
+            fi += 1
+        if prev > 0:
+            idx *= (v - f) / prev
+        out.append(idx)
+        prev = v
+    return out
+
+
 def bilan(db: Database, initial_eur: Decimal, hosting_eur_month: Decimal, now_ms: int,
-          mode: str = "simulation") -> dict[str, Any]:
+          mode: str = "simulation", flows: list[tuple[int, float]] | None = None) -> dict[str, Any]:
+    """`flows` : apports (+) / retraits (−) identifiés, en EUR, triés. Sans flux, calcul identique à la phase 8 ; avec
+    flux (capital fictif ajouté), le rendement se rapporte au capital APPORTÉ et la baisse maximale est mesurée sur un
+    indice neutre aux apports : ajouter du capital n'efface ni pertes, ni performances, ni historique."""
     snaps = db.q("SELECT ts, equity_eur FROM equity_snapshots WHERE mode=? ORDER BY ts", (mode,))
     fills = db.one("SELECT COUNT(*) n, COALESCE(SUM(CAST(fee_eur AS REAL)),0) fees FROM fills WHERE mode=?", (mode,))
     trades = round_trips(db, mode)
@@ -175,14 +196,35 @@ def bilan(db: Database, initial_eur: Decimal, hosting_eur_month: Decimal, now_ms
         gross = (last + out["frais_cumules_eur"]) / float(initial_eur) - 1 if initial_eur > 0 else None
         months = max(0.0, (now_ms - start) / (30.4375 * DAY))
         hosting = float(hosting_eur_month) * months
-        out["rendement"] = {
-            "brut_avant_frais": round(gross, 6) if gross is not None else None,
-            "net_apres_frais": round(net, 6) if net is not None else None,
-            "net_apres_hebergement": round((last - hosting) / float(initial_eur) - 1, 6) if initial_eur > 0 else None,
-            "cout_hebergement_eur": round(hosting, 4), "mois": round(months, 3),
-            "baisse_maximale": max_drawdown(equity), "debut_ts": start, "dernier_ts": int(snaps[-1]["ts"]),
-            "equity_eur": last,
-        }
+        fl = sorted(flows or [])
+        contrib = sum(f for _, f in fl)
+        capital = float(initial_eur) + contrib
+        if fl and capital > 0:
+            pnl = last - float(initial_eur) - contrib
+            index = flow_adjusted_index([(int(r["ts"]), float(D(r["equity_eur"]))) for r in snaps], fl, float(initial_eur))
+            out["apports_nets_eur"] = round(contrib, 2)
+            out["capital_apporte_eur"] = round(capital, 2)
+            out["rendement"] = {
+                "brut_avant_frais": round((pnl + out["frais_cumules_eur"]) / capital, 6),
+                "net_apres_frais": round(pnl / capital, 6),
+                "net_apres_hebergement": round((pnl - hosting) / capital, 6),
+                "rendement_pondere_temps": round(index[-1] - 1, 6) if index else None,
+                "resultat_trading_eur": round(pnl, 4),
+                "cout_hebergement_eur": round(hosting, 4), "mois": round(months, 3),
+                "baisse_maximale": max_drawdown(index), "debut_ts": start, "dernier_ts": int(snaps[-1]["ts"]),
+                "equity_eur": last,
+                "base": "résultat de trading rapporté au capital apporté (initial + apports fictifs) ; baisse maximale "
+                        "sur un indice neutre aux apports",
+            }
+        else:
+            out["rendement"] = {
+                "brut_avant_frais": round(gross, 6) if gross is not None else None,
+                "net_apres_frais": round(net, 6) if net is not None else None,
+                "net_apres_hebergement": round((last - hosting) / float(initial_eur) - 1, 6) if initial_eur > 0 else None,
+                "cout_hebergement_eur": round(hosting, 4), "mois": round(months, 3),
+                "baisse_maximale": max_drawdown(equity), "debut_ts": start, "dernier_ts": int(snaps[-1]["ts"]),
+                "equity_eur": last,
+            }
         btc = passive_btc(db, start, now_ms)
         out["references_passives"] = {"cash_100_eur": 0.0,
                                       "achat_passif_btc": round(btc, 6) if btc is not None else ND}

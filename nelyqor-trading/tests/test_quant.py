@@ -84,7 +84,9 @@ def test_choose_fraction_stays_in_euros_without_edge():
 
 
 def test_choose_fraction_bounded_and_shrinks_with_uncertainty():
-    out = np.random.default_rng(1).normal(0.01, 0.02, 300)
+    # PATCH 2 : moyenne 1,5 % (l'ancien cas à 1 % était exactement à la frontière : J = 0,000004 avant la
+    # repondération des krachs ; la propriété testée — fraction bornée, décroissante avec l'incertitude — est inchangée)
+    out = np.random.default_rng(1).normal(0.015, 0.02, 300)
     a = choose_fraction(out, 0.3, uncertainty=0.0)
     b = choose_fraction(out, 0.3, uncertainty=1.0)
     assert 0 < a["f"] <= 0.3 and b["f"] <= a["f"]

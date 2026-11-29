@@ -16,9 +16,20 @@ from pathlib import Path
 from ..core.logging import get_logger
 from ..events.collector import collect, http_fetcher, now_ms
 from ..events.sources import select
+from .enrichissement import enrichir
 from .feed import build_feed, write_feed
+from .traduction import Cache, Traducteur, charger
 
 log = get_logger("news")
+_TRADUCTEUR: Traducteur | None = None
+
+
+def traducteur(root: Path) -> Traducteur | None:
+    """Moteur local chargé une seule fois par processus ; None tant que le modèle n'est pas installé (réessai)."""
+    global _TRADUCTEUR
+    if _TRADUCTEUR is None:
+        _TRADUCTEUR = charger(root)
+    return _TRADUCTEUR
 
 
 def run_once(root: Path) -> dict[str, int]:
@@ -29,8 +40,18 @@ def run_once(root: Path) -> dict[str, int]:
                                                            "nouvelles": res["new"]}})
     except Exception as e:  # noqa: BLE001 — réseau, source : le flux existant reste servi
         log.warning("collecte des actualités en échec", extra={"data": {"err": type(e).__name__}})
-    feed = build_feed(events_dir, now_ms())
+    now = now_ms()
+    feed = build_feed(events_dir, now)
+    try:
+        cache = Cache(root / "traductions.db")
+        try:
+            feed = enrichir(feed, traducteur(root), cache, now)
+        finally:
+            cache.close()
+    except Exception as e:  # noqa: BLE001 — enrichissement impossible : flux brut (langue originale) servi
+        log.warning("enrichissement des actualités en échec", extra={"data": {"err": type(e).__name__}})
     write_feed(feed, root / "actualites.json")
+    log.info("actualités publiées", extra={"data": {"n": feed.get("n"), "traduction": feed.get("traduction")}})
     return {"n": int(feed["n"])}
 
 

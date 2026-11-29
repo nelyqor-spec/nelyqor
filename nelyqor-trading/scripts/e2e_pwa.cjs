@@ -11,6 +11,8 @@
 // bloquées), tailles iPhone SE / 14 / 15 Pro Max en thème sombre et clair, bascule manuelle du thème.
 // Refonte graphique : barre Accueil, Marchés, Actus, IA, Réglages (+ STOP) ; l'ancien onglet Capital est une page
 // ouverte depuis l'accueil (#go-capital), contenu intégralement conservé ; nouveaux contrôles Actualités et Marchés.
+// Mise à jour « Stratégies » : onglet Stratégies (4 profils, changement de profil appliqué par le moteur, raisonnement,
+// cryptos analysées et trois piliers, opportunités, refus, risque, horaires, apprentissage, laboratoire, capital fictif).
 // Moteur WebKit absent ? Chromium avec l'émulation des profils iPhone (Safari réel : docs/RECETTE_IPHONE.md).
 const { chromium, devices } = require("playwright");
 const fs = require("fs");
@@ -40,7 +42,7 @@ fs.mkdirSync(outDir, { recursive: true });
   const capTxt = await pg.innerText("#view");
   checks.push(["page Capital : rubrique financière secondaire (hébergement, résultat économique) conservée", /Rubrique financière/.test(capTxt) && /Hébergement estimé/.test(capTxt) && /Résultat économique/.test(capTxt) && !!(await pg.$("#btn-liq")) && !!(await pg.$("#btn-csv"))]);
   let i = 2;
-  for (const t of ["marches", "actus", "ia", "capital", "reglages"]) {
+  for (const t of ["marches", "actus", "strategies", "ia", "capital", "reglages"]) {
     if (t === "capital") await goCap(pg); else await pg.click(`[data-tab=${t}]`);
     await pg.waitForTimeout(600); await shot(`${i++}_${t}`);
     checks.push([`onglet ${t} sans débordement horizontal`, await pg.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)]);
@@ -48,13 +50,43 @@ fs.mkdirSync(outDir, { recursive: true });
   await pg.click("[data-tab=actus]"); await pg.waitForTimeout(500);
   const ac = await pg.evaluate(() => ({ t: document.querySelector("#view").innerText, ext: [...document.querySelectorAll("#view img")].filter((im) => new URL(im.src).origin !== location.origin).length,
     liens: [...document.querySelectorAll("#news-list a")].every((a) => a.href.startsWith("https://") && a.rel.includes("noopener")) }));
-  checks.push(["onglet Actualités : liste ou état vide explicite, aucune image externe, liens HTTPS noopener", /Actualités/.test(ac.t) && (/Impact/.test(ac.t) || /Aucune actualité/.test(ac.t)) && ac.ext === 0 && ac.liens]);
+  checks.push(["onglet Actualités : liste ou état vide explicite, aucune image externe, liens HTTPS noopener", /Actualités/.test(ac.t) && (/Impact|Haussier|Baissier|Neutre|Indéterminé/.test(ac.t) || /Aucune actualité/.test(ac.t)) && ac.ext === 0 && ac.liens]);
+  // actualités en français : cartes compactes qui se déplient (ou état vide explicite si aucune collecte)
+  const nx = await pg.$$("[data-nx]");
+  let depl = true;
+  if (nx.length) {
+    await nx[0].click(); await pg.waitForTimeout(150);
+    depl = await pg.$eval("article.news", (a) => !a.querySelector(".news-more").hidden && a.classList.contains("open"));
+  }
+  checks.push([`actualités : cartes compactes dépliables (${nx.length} carte(s))`, depl && (nx.length > 0 || /Aucune actualité/.test(ac.t))]);
   await pg.click("[data-tab=marches]"); await pg.waitForTimeout(500);
   const nAll = await pg.$$eval("[data-mk]", (l) => l.length);
   await pg.fill("#mk-q", "zzzz-introuvable"); await pg.waitForTimeout(200);
   const nNone = await pg.$$eval("[data-mk]", (l) => l.length);
   await pg.fill("#mk-q", ""); await pg.waitForTimeout(200);
   checks.push([`marchés : recherche filtrante (${nAll} puis ${nNone}), filtres présents`, nNone === 0 && (await pg.$$("[data-mfiltre]")).length === 5]);
+  // ---- onglet Stratégies (mise à jour « Stratégies »)
+  await pg.click("[data-tab=strategies]"); await pg.waitForSelector("#profil-card"); await pg.waitForTimeout(400);
+  const SECTIONS = ["#raisonnement", "#analysees", "#opportunites", "#refus", "#risque-estime", "#apprentissage", "#laboratoire", "#capital-fictif"];
+  const vis = await Promise.all(SECTIONS.map((s) => pg.isVisible(s)));
+  checks.push(["stratégies : 4 profils, raisonnement, analysées, opportunités, refus, risque, apprentissage, laboratoire, capital fictif",
+    (await pg.$$("[data-profil]")).length === 4 && vis.every(Boolean)]);
+  const ana = await pg.innerText("#raisonnement");
+  checks.push(["stratégies : dernière et prochaine analyse, raisons affichées", /Dernière analyse/.test(ana) && /Prochaine analyse/.test(ana) && /Pourquoi/.test(ana)]);
+  await pg.click("[data-profil=prudent]"); await pg.waitForSelector("#profil-go");
+  const pc0 = await pg.innerText("#sheet");
+  await pg.click("#profil-go");
+  await pg.waitForFunction(() => /Fait|Refusé/.test(document.querySelector("#sheet").innerText), null, { timeout: 60000 });
+  const pr = await pg.innerText("#sheet"); await pg.click("#sheet-close"); await pg.waitForTimeout(400);
+  checks.push(["stratégies : profil Prudent appliqué par le moteur (confirmation, positions et protections inchangées)",
+    /protections ne changent pas/.test(pc0) && pr.includes("Fait") && (await pg.innerText("#profil-actif")).includes("Prudent")]);
+  await pg.click("[data-profil=equilibre]"); await pg.waitForSelector("#profil-go"); await pg.click("#profil-go");
+  await pg.waitForFunction(() => /Fait|Refusé/.test(document.querySelector("#sheet").innerText), null, { timeout: 60000 });
+  await pg.click("#sheet-close"); await pg.waitForTimeout(300);
+  await pg.fill("#apport-montant", "abc"); await pg.click("#btn-apport"); await pg.waitForTimeout(200);
+  checks.push(["capital fictif : montant invalide refusé côté application", (await pg.innerText("#sheet")).includes("Montant invalide")]);
+  await pg.click("#sheet-close");
+  await shot("5b_strategies");
   await pg.click("[data-tab=reglages]"); await pg.waitForTimeout(500);
   await pg.click("#btn-real"); await pg.waitForTimeout(300);
   checks.push(["activation réel : avertissement de perte totale", (await pg.innerText("#sheet")).includes("perdre la totalité")]);
@@ -100,7 +132,7 @@ const lum = (rgb) => { const m = rgb.match(/\d+(\.\d+)?/g).slice(0, 3).map(Numbe
 const contrast = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
 const isRed = (rgb) => { const [r, g, bl] = rgb.match(/\d+/g).map(Number); return r > 150 && g < 110 && bl < 130; };
 const isBlue = (rgb) => { const [r, , bl] = rgb.match(/\d+/g).map(Number); return bl > 150 && r < 100; };
-const TABS = ["accueil", "marches", "actus", "ia", "reglages"];
+const TABS = ["accueil", "marches", "actus", "strategies", "ia", "reglages"];
 async function goCap(p) { await p.click("[data-tab=accueil]"); await p.waitForSelector("#go-capital"); await p.click("#go-capital"); await p.waitForSelector("#historique"); }
 const num = (t) => { const v = t.replace(/[\s\u00a0\u202f€%]/g, "").replace("−", "-").replace(",", "."); return v === "—" || v === "" ? null : Number(v); };
 // total affiché = réalisé + latent (à 2 centimes près) ou écart explicitement affiché ; rendement de même signe que le total

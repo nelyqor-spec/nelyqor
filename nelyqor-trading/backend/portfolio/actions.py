@@ -111,10 +111,13 @@ def realloc_gain(held_edge: ActionEstimate, cand_edge: ActionEstimate, switch_co
                           {"cout_changement": switch_cost, "hysteresis": hysteresis})
 
 
-def best_action(cands: list[ActionEstimate]) -> ActionEstimate:
-    """Action à la meilleure borne basse ; « attendre en euros » / « conserver » si rien ne la dépasse."""
-    safe = [c for c in cands if np.isfinite(c.borne_basse)]
-    return max(safe, key=lambda c: c.borne_basse)
+def best_action(cands: list[ActionEstimate], k: float = 2.0) -> ActionEstimate:
+    """Action à la meilleure borne basse (espérance − k × erreur type) ; « attendre en euros » / « conserver » si rien
+    ne la dépasse. PATCH 4 : `k` vient du profil (avant : 2 fixe, quel que soit le profil). k = 2 : inchangé."""
+    def low(c: ActionEstimate) -> float:
+        return c.esperance - k * c.erreur_type if k != 2.0 else c.borne_basse
+    safe = [c for c in cands if np.isfinite(low(c))]
+    return max(safe, key=low)
 
 
 def pick_reallocation(held: dict[str, ActionEstimate], candidate: ActionEstimate, switch_cost: float,

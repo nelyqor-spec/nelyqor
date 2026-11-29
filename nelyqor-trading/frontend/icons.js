@@ -33,6 +33,9 @@ export const ICON = {
   swap: S('<path d="M7 7h12l-3-3M17 17H5l3 3"/>'),
   pause: S('<rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/>'),
   play: S('<path d="M7 5v14l11-7z"/>'),
+  sliders: S('<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>'),
+  target: S('<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>'),
+  plus: S('<path d="M12 5v14M5 12h14"/>'),
 };
 
 // Logo de l'application (tracé montant cyan) — identité propre à Nelyqor.

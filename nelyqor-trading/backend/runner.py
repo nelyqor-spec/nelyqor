@@ -20,6 +20,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -53,6 +54,7 @@ from .market_data.ws_feed import BLOCKING as WS_BLOCKING
 from .market_data.ws_feed import PublicBookFeed
 from .notify.notifier import Notifier
 from .notify.transactions import collect as collect_trade_notices
+from .portfolio import profils as P
 from .portfolio.decision import DecisionEngine, HeldPosition
 from .research.registry import Registry
 from .storage.channels import MAX_NEW_PER_CYCLE, CommandInbox, DisplayPublisher, channel_writable
@@ -62,8 +64,17 @@ from .strategies.base import build_strategies
 log = get_logger("engine")
 INTERVAL = "1h"
 INTERVAL_MS = 3_600_000
+# PATCH 1 (diagnostic de l'inactivité) : le moteur ne gardait en mémoire que les 500 dernières bougies (≈ 20 jours).
+# Or chaque stratégie exige au moins 20 signaux passés INDÉPENDANTS (espacés d'un horizon de 24 h) pour estimer son
+# espérance : avec 500 bougies c'était presque toujours impossible (« seulement n signaux passés < 20 »), donc AUCUN
+# achat. L'historique de décision est porté à 3000 bougies (≈ 125 jours), relu depuis la base du moteur et complété une
+# fois par marché auprès de Bitvavo (bougies publiques, fenêtres de 1440).
+HISTORY_BARS = 3000
+BACKFILL_LIMIT = 1440
 COMMAND_TTL_MS = 10 * 60_000  # une commande non traitée en 10 min expire (sauf pause / arrêt d'urgence)
 ALWAYS_VALID_COMMANDS = {"pause", "emergency_stop"}
+COALESCED_COMMANDS = {"set_profile", "set_filters"}  # réglages : seule la dernière demande en attente est appliquée
+COMMANDS_DURING_LONG_WORK_MS = 2_000  # long chargement de bougies : canal de commandes relu au moins toutes les 2 s
 ENTRY_LIMIT_TTL_MS = 15 * 60_000
 RECON_OVERLAP_MS = 7 * 86_400_000
 COMMAND_FUTURE_TOLERANCE_MS = 60_000  # commande datée du futur (horloge de l'API) : refusée au-delà
@@ -78,7 +89,13 @@ OFFICIAL_REST_URL = "https://api.bitvavo.com/v2"
 OFFICIAL_WS_PREFIX = "wss://ws.bitvavo.com/"
 AUTH_REFRESH_MS = 5_000  # soldes relus chez Bitvavo à chaque cycle de décision (au plus une fois par 5 s)
 KNOWN_COMMANDS = {"pause", "emergency_stop", "resume", "activate_real", "deactivate_real", "liquidation_estimate",
-                  "liquidation_confirm", "ack_flow"}
+                  "liquidation_confirm", "ack_flow", "set_profile", "add_sim_capital", "set_filters",
+                  "update_request"}
+MAJ_DEMANDE_TTL_MS = 15 * 60_000  # PATCH 8 : une demande de mise à jour non prise par l'agent de l'hôte expire
+# ajout de capital FICTIF (simulation seulement) : bornes par apport et sur le cumul des apports fictifs
+SIM_DEPOSIT_MIN_EUR = D("1")
+SIM_DEPOSIT_MAX_EUR = D("100000")
+SIM_DEPOSITS_TOTAL_MAX_EUR = D("1000000")
 
 
 
@@ -186,6 +203,11 @@ class Engine:
         self._ws_down_since_ms = 0
         self._last_ws_markets_ms = 0
         self._last_bilan_ms = 0  # phase 8 : bilan financier + apprentissage en ombre, une fois par heure
+        self._backfilled: set[str] = set()  # marchés dont l'historique long a été complété dans ce processus
+        # mise à jour « Stratégies » : explication des décisions et piliers d'analyse (affichage seulement)
+        self._exits: dict[str, list[dict[str, Any]]] = {"simulation": [], "real": []}
+        self._piliers_cache: dict[str, tuple[int, dict[str, Any]]] = {}
+        self._trades_by_market: dict[str, list[dict[str, Any]]] = {}
 
     @property
     def writes_suspended(self) -> bool:
@@ -421,6 +443,8 @@ class Engine:
             if st.best_bid and st.best_ask and self.paper:
                 self.paper.set_book(b["market"], [(st.best_bid, b.get("bidSize") or "0")],
                                     [(st.best_ask, b.get("askSize") or "0")])
+                if self.paper.on_book(b["market"]):  # PATCH 1 : ordres limités au repos traversés par le carnet
+                    self._remplis_hors_cycle = True  # PATCH 6 : protection vérifiée dès ce cycle (achat ou partiel)
                 self.paper.check_triggers(b["market"])  # stops papier évalués sur le meilleur bid réel
         for m, t in vols.items():
             st = self.states.get(m)
@@ -431,21 +455,56 @@ class Engine:
         if vols:
             self.last_ticker_ms = now
 
-    async def refresh_candles(self, markets: list[str], limit: int = 500) -> None:
-        now = self.clock.now_ms()
-        for m in markets:
-            rows = await self.rest.candles(m, INTERVAL, limit=limit)
-            cs = [Candle.from_bitvavo(r) for r in rows]
-            cs = [c for c in cs if c.ts + INTERVAL_MS <= now]  # bougie en cours exclue : pas de fuite
+    def _store_candles(self, m: str, rows: list[Any], now: int) -> int:
+        cs = [Candle.from_bitvavo(r) for r in rows]
+        cs = [c for c in cs if c.ts + INTERVAL_MS <= now]  # bougie en cours exclue : pas de fuite
+        if cs:
             with self.db.tx() as c:
                 c.executemany("INSERT OR REPLACE INTO candles VALUES(?,?,?,?,?,?,?,?,?,?)",
                               [(m, INTERVAL, k.ts, fmt(k.open), fmt(k.high), fmt(k.low), fmt(k.close), fmt(k.volume),
                                 now, "bitvavo") for k in cs])
-            if cs:
-                df = pd.DataFrame([{"ts": k.ts, "open": float(k.open), "high": float(k.high), "low": float(k.low),
-                                    "close": float(k.close), "volume": float(k.volume)} for k in cs]).set_index("ts")
-                df = df[~df.index.duplicated(keep="last")].sort_index()
-                self.candles[m] = df
+        return len(cs)
+
+    async def _backfill(self, m: str, now: int) -> None:
+        """Complète une fois l'historique long (HISTORY_BARS) si la base en couvre moins de 98 % (premier démarrage,
+        trous après une coupure). Échec non bloquant : le moteur décide avec ce qu'il a (et refuse faute d'historique)."""
+        start = (now // INTERVAL_MS - HISTORY_BARS) * INTERVAL_MS
+        r = self.db.one("SELECT COUNT(*) n FROM candles WHERE market=? AND interval=? AND ts>=?", (m, INTERVAL, start))
+        self._backfilled.add(m)
+        if r and int(r["n"]) >= 0.98 * HISTORY_BARS:
+            return
+        cursor = start
+        try:
+            while cursor + INTERVAL_MS <= now:
+                end = min(cursor + BACKFILL_LIMIT * INTERVAL_MS, now // INTERVAL_MS * INTERVAL_MS)
+                rows = await self.rest.candles(m, INTERVAL, limit=BACKFILL_LIMIT, start=cursor, end=end)
+                self._store_candles(m, rows, now)
+                if end <= cursor:
+                    break
+                cursor = end
+        except Exception as e:  # noqa: BLE001
+            log.warning("historique long incomplet", extra={"data": {"market": m, "err": type(e).__name__}})
+
+    async def refresh_candles(self, markets: list[str], limit: int = 500) -> None:
+        now = self.clock.now_ms()
+        for m in markets:
+            # PATCH 6 : un premier chargement (historique de 3000 bougies × 20 marchés) peut durer plusieurs minutes ;
+            # les commandes (arrêt d'urgence en tête, changement de profil) ne doivent pas attendre la fin du cycle
+            if self.clock.now_ms() - getattr(self, "_cmd_last_ms", 0) >= COMMANDS_DURING_LONG_WORK_MS:
+                await self._safe_commands()
+            rows = await self.rest.candles(m, INTERVAL, limit=limit)
+            n = self._store_candles(m, rows, now)
+            if m not in self._backfilled and not self.writes_suspended:
+                await self._backfill(m, now)
+            if n or m in self._backfilled:
+                db_rows = self.db.q("SELECT ts, open, high, low, close, volume FROM candles WHERE market=? AND "
+                                    "interval=? AND ts + ? <= ? ORDER BY ts DESC LIMIT ?",
+                                    (m, INTERVAL, INTERVAL_MS, now, HISTORY_BARS))
+                if db_rows:
+                    df = pd.DataFrame([{"ts": int(r["ts"]), "open": float(r["open"]), "high": float(r["high"]),
+                                        "low": float(r["low"]), "close": float(r["close"]),
+                                        "volume": float(r["volume"])} for r in db_rows]).set_index("ts").sort_index()
+                    self.candles[m] = df[~df.index.duplicated(keep="last")]
 
     async def refresh_fees(self) -> None:
         """Frais réels du compte (palier) : remplacent les hypothèses de configuration pour le RÉEL."""
@@ -565,10 +624,36 @@ class Engine:
         av_since = now - ALWAYS_VALID_MAX_AGE_MS
         taken = {r["id"] for r in self.db.q("SELECT id FROM control_commands WHERE ts >= ? OR command='emergency_stop'",
                                             (min(av_since, now - COMMAND_SCAN_MS),))}
-        cands = self.inbox.candidates(now - COMMAND_SCAN_MS, ALWAYS_VALID_COMMANDS, taken=taken, always_valid_since=av_since)
-        if len(cands) >= MAX_NEW_PER_CYCLE:
+        self._cmd_last_ms = now
+        cands = self.inbox.candidates(now - COMMAND_SCAN_MS, ALWAYS_VALID_COMMANDS, taken=taken, always_valid_since=av_since,
+                                      limit=MAX_NEW_PER_CYCLE + 1)
+        # PATCH 6 : réglages répétés (profil, filtres) — seule la DERNIÈRE demande compte ; les précédentes sont
+        # journalisées « remplacées » sans être exécutées (elles ne consomment plus le quota du cycle)
+        remplacees: list[dict[str, Any]] = []
+        dernier: dict[str, dict[str, Any]] = {}
+        for x in cands:
+            if x["command"] in COALESCED_COMMANDS:
+                prev = dernier.get(x["command"])
+                if prev is not None and prev["ts"] <= x["ts"]:
+                    remplacees.append(prev)
+                elif prev is not None:
+                    remplacees.append(x)
+                    continue
+                dernier[x["command"]] = x
+        rid = {x["id"] for x in remplacees}
+        cands = [x for x in cands if x["id"] not in rid]
+        for x in remplacees:
+            with self.db.tx() as cx:
+                digest = "sha256:" + hashlib.sha256((x["payload"] or "").encode()).hexdigest()
+                cx.execute("INSERT OR IGNORE INTO control_commands(id,ts,command,payload,status,processed_ms,result) "
+                           "VALUES(?,?,?,?,'done',?,?)", (x["id"], x["ts"], x["command"], digest, now, json.dumps(
+                               {"ok": False, "reasons": ["remplacée par une demande plus récente du même réglage"]},
+                               ensure_ascii=False)))
+        if len(cands) > MAX_NEW_PER_CYCLE:
+            # VRAIE saturation seulement : il reste des commandes au-delà du quota de ce cycle
             self.notifier.notify("securite", "Canal de commandes saturé : au plus quelques commandes prises par cycle "
                                  "(arrêt d'urgence prioritaire ; canal SSH disponible)", dedup_key=f"canal-{now // 3_600_000}")
+        cands = cands[:MAX_NEW_PER_CYCLE]
         if now - getattr(self, "_cmd_purge_ms", 0) > 3_600_000:
             self._cmd_purge_ms = now
             self.db.exec("DELETE FROM control_commands WHERE ts < ? AND status='done' AND command != 'emergency_stop'", (now - COMMAND_JOURNAL_RETENTION_MS,))
@@ -646,6 +731,14 @@ class Engine:
                 elif c == "ack_flow":
                     res = self.ack_flow(str(payload["flow_id"]), str(payload.get("note", "rapproché manuellement"))[:500],
                                         payload)
+                elif c == "update_request":
+                    res = self.update_request(payload)
+                elif c == "set_profile":
+                    res = self.set_profile(payload.get("profil"), actor)
+                elif c == "add_sim_capital":
+                    res = self.add_sim_capital(payload.get("montant"), actor)
+                elif c == "set_filters":
+                    res = self.set_filters(payload.get("filtres"), actor)
                 else:
                     res = {"ok": False, "reasons": ["commande inconnue"]}
             except Exception as e:  # noqa: BLE001
@@ -682,6 +775,172 @@ class Engine:
             else:
                 self.db.kv_set("used_command_nonces", used, self.clock.now_ms())
         return why
+
+    # ------------------------------------------------------------ PATCH 9 : fiche détaillée des positions (affichage)
+    def _archiver_ouverture(self, mode: str, mk: str, now: int, p: Any) -> None:
+        """Conserve la décision RÉELLE qui a ouvert la position (raisons, risque, statistiques, objectifs statistiques,
+        stop visé, règles de sortie de la stratégie) pour la fiche et l'historique. Affichage seulement ; ne lève jamais."""
+        try:
+            strat = next((x for x in self.strategies if x.name == p.strategy), None)
+            params = dict(getattr(strat, "p", {}) or {})
+            garder = ("regime", "esperance_nette", "ecart_type", "n_signaux_independants", "cout_aller_retour",
+                      "spread_bps", "t_statistique", "taille_reduite", "objectifs", "stop", "minimum_protegeable",
+                      "contrainte_liante", "profil", "fraction_retenue")
+            rec = {"mode": mode, "marche": mk, "ts": now, "strategie": p.strategy, "action": p.action,
+                   "montant_eur": str(p.amount_quote), "type_ordre": p.order_type, "raisons": list(p.reasons)[-8:],
+                   "risque": p.risk, "confiance": p.confidence, "avantage_prudent": p.edge,
+                   "details": {k: p.details.get(k) for k in garder if k in p.details},
+                   "sortie": {"max_bougies_1h": params.get("max_bars"), "stop_atr": 2.5, "take_profit_fixe": None}}
+            arch = list(self.db.kv_get("positions_ouvertures", []) or [])
+            self.db.kv_set("positions_ouvertures", (arch + [json.loads(json.dumps(rec, default=str))])[-300:], now)
+        except Exception:  # noqa: BLE001
+            log.exception("archivage de la décision d'ouverture impossible", extra={"data": {"market": mk}})
+
+    async def publish_graphs(self) -> None:
+        """Bougies des positions DÉTENUES pour la fiche (1 min, 5 min, 15 min, 1 h, 4 h, 1 j). Ressources bornées :
+        1 min toutes les minutes, 5 et 15 min toutes les 5 min, 1 h / 4 h / 1 j depuis l'historique déjà en mémoire
+        (aucune requête) ; au plus 3 requêtes Bitvavo publiques par position et par minute. Ne lève jamais."""
+        now = self.clock.now_ms()
+        held = set(self.held_positions("simulation")) | (set(self.held_positions("real")) if self.real_exec else set())
+        cache: dict[str, Any] = getattr(self, "_graph_cache", {})
+        self._graph_cache = cache
+        for mk in list(cache):
+            if mk not in held:
+                cache.pop(mk)
+        old = set(self.db.kv_get("graphiques_marches", []) or [])
+        for mk in sorted(held)[:10]:
+            try:
+                g = cache.setdefault(mk, {"ts": {}, "bougies": {}})
+                for iv, every in (("1m", 60_000), ("5m", 300_000), ("15m", 300_000)):
+                    if now - g["ts"].get(iv, 0) >= every:
+                        rows = await self.rest.candles(mk, iv, limit=300)
+                        g["bougies"][iv] = [[int(r[0]), *(float(x) for x in r[1:6])] for r in rows][-300:]
+                        g["ts"][iv] = now
+                df = self.candles.get(mk)
+                if df is not None and len(df):
+                    d = df.copy()
+                    d.index = pd.to_datetime(d.index, unit="ms", utc=True)
+                    for iv, rule in (("1h", None), ("4h", "4h"), ("1d", "1D")):
+                        x = d if rule is None else d.resample(rule, label="left", closed="left").agg(
+                            {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}).dropna()
+                        g["bougies"][iv] = [[int(t.value // 1_000_000), float(r.open), float(r.high), float(r.low),
+                                             float(r.close), float(r.volume)] for t, r in x.tail(300).iterrows()]
+                st = self.states.get(mk)
+                self.db.kv_set(f"graphique_{mk}", {"ts": now, "prix": float(st.last_price) if st and st.last_price
+                                                   else None, "bougies": g["bougies"]}, now)
+            except Exception as e:  # noqa: BLE001 — affichage seulement : jamais bloquant
+                log.warning("graphique de position indisponible", extra={"data": {"market": mk, "err": type(e).__name__}})
+        for mk in old - held:
+            self.db.exec("DELETE FROM kv WHERE k=?", (f"graphique_{mk}",))
+        self.db.kv_set("graphiques_marches", sorted(held), now)
+
+    # ------------------------------------------------------------ PATCH 8 : mise à jour demandée depuis l'iPhone
+    def update_request(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Le moteur ne met RIEN à jour lui-même (aucun accès à Docker ni au système) : il vérifie la signature du
+        propriétaire (mot de passe et code déjà revérifiés par l'API), puis conserve la demande dans SA base. L'agent de
+        mise à jour de l'hôte la lit, revérifie la signature et l'approbation de la version, et l'exécute. Une seule
+        demande à la fois ; aucune commande arbitraire : seul un identifiant de commit (40 hexadécimaux) est accepté."""
+        sf = payload.get("sig_fields")
+        fields: dict[str, Any] = sf if isinstance(sf, dict) else {}
+        commit = str(fields.get("commit") or "")
+        if not re.fullmatch(r"[0-9a-f]{40}", commit) or payload.get("commit") != commit:
+            return {"ok": False, "reasons": ["version invalide : identifiant de commit complet (40 caractères) attendu"]}
+        if not payload.get("password_ok"):
+            return {"ok": False, "reasons": ["ré-authentification du propriétaire requise"]}
+        why = self._verify_signed("update_request", payload)
+        if why is not None:
+            return {"ok": False, "reasons": [why]}
+        now = self.clock.now_ms()
+        cur = self.db.kv_get("maj_demande") or {}
+        if cur and now - int(cur.get("ts", 0)) < MAJ_DEMANDE_TTL_MS:
+            return {"ok": False, "reasons": ["une demande de mise à jour est déjà en attente ou en cours"]}
+        demande = {"id": str(payload["sig_nonce"])[:64], "commit": commit, "ts": now,
+                   "signature": {k: payload.get(k) for k in ("signature", "sig_ts", "sig_nonce", "sig_fields")}}
+        self.db.kv_set("maj_demande", demande, now)
+        self.notifier.notify("securite", f"Mise à jour demandée par le propriétaire : version {commit[:12]}",
+                             dedup_key=f"maj-{demande['id']}")
+        return {"ok": True, "note": "demande transmise au service de mise à jour du serveur ; suivez la progression ici"}
+
+    # ------------------------------------------------------------ profil de stratégie et capital fictif
+    def profile(self) -> P.Profil:
+        """Profil actif de la SIMULATION (base du moteur ; défaut « equilibre » = paramètres d'origine)."""
+        cur = self.db.kv_get("profil_strategie") or {}
+        return P.get(cur.get("profil") if isinstance(cur, dict) else None)
+
+    def set_profile(self, name: Any, actor: str = "owner") -> dict[str, Any]:
+        """Change le profil des NOUVELLES décisions de la simulation, appliqué dès ce cycle. Les positions ouvertes, leurs
+        stops et leurs protections ne sont pas modifiés ; le mode réel n'est jamais concerné."""
+        name = str(name or "")
+        if name not in P.PROFILS:
+            return {"ok": False, "reasons": ["profil inconnu (prudent, equilibre, dynamique ou agressif)"]}
+        now = self.clock.now_ms()
+        old = self.profile().nom
+        self.db.kv_set("profil_strategie", {"profil": name, "depuis_ms": now, "par": actor}, now)
+        hist = self.db.kv_get("profil_historique", []) or []
+        hist = (hist + [{"ts": now, "de": old, "vers": name, "par": actor}])[-50:]
+        self.db.kv_set("profil_historique", hist, now)
+        self.db.exec("INSERT INTO audit(ts,actor,action,ip,ok,details) VALUES(?,?,?,?,?,?)",
+                     (now, actor, "profil de stratégie", "moteur", 1,
+                      json.dumps({"de": old, "vers": name, "portee": "simulation, nouvelles décisions"},
+                                 ensure_ascii=False)))
+        self.last_decision_ms = 0  # application immédiate : décision dans ce même cycle
+        return {"ok": True, "profil": name, "note": "appliqué aux nouvelles décisions de la simulation ; positions "
+                "ouvertes, stops et protections inchangés"}
+
+    def add_sim_capital(self, amount: Any, actor: str = "owner") -> dict[str, Any]:
+        """Apport de capital FICTIF à la simulation : un flux externe « dépôt » identifié, comme un virement. Rien n'est
+        effacé : historique, pertes et performances restent ; le rendement (TWR) et le résultat de trading excluent
+        les apports. Aucun effet sur le mode réel ni sur Bitvavo."""
+        try:
+            amt = D(str(amount)).quantize(D("0.01"))
+        except (ArithmeticError, ValueError, TypeError):
+            return {"ok": False, "reasons": ["montant invalide"]}
+        if not amt.is_finite() or amt < SIM_DEPOSIT_MIN_EUR or amt > SIM_DEPOSIT_MAX_EUR:
+            return {"ok": False, "reasons": [f"montant hors bornes ({SIM_DEPOSIT_MIN_EUR} à {SIM_DEPOSIT_MAX_EUR} €)"]}
+        tot = self.db.one("SELECT COALESCE(SUM(CAST(value_eur AS REAL)),0) t FROM external_flows WHERE mode='simulation' "
+                          "AND kind='deposit' AND source='apport_fictif'")
+        if D(str(tot["t"] if tot else 0)) + amt > SIM_DEPOSITS_TOTAL_MAX_EUR:
+            return {"ok": False, "reasons": [f"cumul des apports fictifs plafonné à {SIM_DEPOSITS_TOTAL_MAX_EUR} €"]}
+        now = self.clock.now_ms()
+        fid = f"sim-apport-{new_id()}"
+        self.db.exec("INSERT INTO external_flows(id,ts,mode,kind,symbol,amount,value_eur,source,identified,note)"
+                     " VALUES(?,?,?,?,?,?,?,?,1,?)", (fid, now, "simulation", "deposit", "EUR", fmt(amt), fmt(amt),
+                                                      "apport_fictif", f"capital fictif ajouté depuis l'application ({actor})"))
+        if self.paper is not None:
+            self.paper.external_deposit("EUR", amt)  # le simulateur voit les mêmes euros que la comptabilité
+        self.db.exec("INSERT INTO audit(ts,actor,action,ip,ok,details) VALUES(?,?,?,?,?,?)",
+                     (now, actor, "apport de capital fictif", "moteur", 1,
+                      json.dumps({"montant_eur": fmt(amt), "flux": fid}, ensure_ascii=False)))
+        self.snapshot(force=True)  # sous-période du rendement (TWR) coupée au moment de l'apport
+        return {"ok": True, "montant_eur": fmt(amt), "flux": fid,
+                "note": "capital FICTIF ajouté ; historique, pertes et performances conservés"}
+
+    def _sim_flows(self) -> list[tuple[int, float]]:
+        """Apports (+) et retraits (−) identifiés de la simulation, en EUR, pour le bilan (rendement hors apports)."""
+        return [(int(r["ts"]), float(D(r["value_eur"])) * (1 if r["kind"] == "deposit" else -1))
+                for r in self.db.q("SELECT ts, kind, value_eur FROM external_flows WHERE mode='simulation' AND "
+                                   "identified=1 ORDER BY ts")]
+
+    def set_filters(self, names: Any, actor: str = "owner") -> dict[str, Any]:
+        """Active (ou retire) des filtres des piliers pour les NOUVELLES entrées de la simulation. L'API ne transmet que
+        des filtres VALIDÉS par le laboratoire ; un filtre ne peut que refuser des entrées, jamais en ajouter ni toucher
+        une sortie, un stop ou le mode réel."""
+        from .analyse.filtres import FILTRES
+
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            return {"ok": False, "reasons": ["liste de filtres invalide"]}
+        bad = [n for n in names if n not in FILTRES]
+        if bad:
+            return {"ok": False, "reasons": [f"filtre inconnu : {', '.join(bad)[:100]}"]}
+        now = self.clock.now_ms()
+        old = sorted(self.db.kv_get("filtres_actifs_simulation", []) or [])
+        new = sorted(set(names))
+        self.db.kv_set("filtres_actifs_simulation", new, now)
+        self.db.exec("INSERT INTO audit(ts,actor,action,ip,ok,details) VALUES(?,?,?,?,?,?)",
+                     (now, actor, "filtres des piliers", "moteur", 1,
+                      json.dumps({"de": old, "vers": new, "portee": "simulation, nouvelles entrées"}, ensure_ascii=False)))
+        self.last_decision_ms = 0
+        return {"ok": True, "filtres": new}
 
     def ack_flow(self, flow_id: str, note: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         r = self.db.one("SELECT * FROM external_flows WHERE id=?", (flow_id,))
@@ -974,6 +1233,7 @@ class Engine:
         sur un marché (réseau, réponse inattendue) le marque non protégé ; les autres marchés sont traités, puis
         la première exception est relancée (comptage des pannes de la boucle)."""
         mode = ex.mode
+        self._exits[mode] = []
         led = self._ledger(mode)
         px = self.prices_eur()
         equity = led.value_eur(px)
@@ -1026,10 +1286,16 @@ class Engine:
                 p = Proposal(mk, "vendre", h.strategy, amount_base=st.info.round_amount(h.qty),
                              reasons=[f"réallocation au profit de {realloc[mk]['au_profit_de']}"])
                 realloc.pop(mk)
+            if p is not None and p.action != "vendre":
+                self._exits[mode].append({"market": mk, "strategy": h.strategy, "action": p.action,
+                                          "accepted": True, "reasons": list(p.reasons)})
             if p is not None and p.action == "vendre" and p.amount_base > 0:
                 status, accepted, reasons = await self._protective_exit(ex, mk, st, h.strategy, "sortie", equity,
                                                                         cash, h.stop)
                 self._record_decision(mode, p, accepted, p.reasons + reasons, False)
+                self._exits[mode].append({"market": mk, "strategy": h.strategy, "action": "vendre",
+                                          "accepted": bool(accepted or status == "DEJA_VENDUE"),
+                                          "reasons": list(p.reasons + reasons)})
                 if accepted or status == "DEJA_VENDUE":
                     return True
                 if mk not in self.held_positions(mode):
@@ -1043,7 +1309,8 @@ class Engine:
             return False
         # P5 : sans niveau de stop calculable (méta perdue, bougies indisponibles), le stop éventuel est RELU ;
         # sinon la position est explicitement signalée (jamais ignorée en silence)
-        ps = await pm.ensure(mk, h.qty, h.stop) if h.stop > 0 else await pm.status(mk, h.qty)
+        ps = (await pm.ensure(mk, h.qty, h.stop, st.best_bid if st is not None else None) if h.stop > 0
+              else await pm.status(mk, h.qty))
         statuses[mk] = {"protege": ps.protected, "etat": ps.state, "declencheur": fmt(ps.trigger) if ps.trigger
                         else None, "quantite_couverte": fmt(ps.covered_qty),
                         "raison": ps.reason if h.stop > 0 or ps.protected else
@@ -1115,7 +1382,12 @@ class Engine:
         held = self.held_positions(mode)
         meta = self._kv_get(f"position_meta_{mode}", {}, mode)
         returns = {m: df["close"].pct_change() for m, df in self.candles.items()}
+        # profil choisi par le propriétaire : SIMULATION seulement (le réel garde les paramètres d'origine)
+        profil = self.profile() if mode == "simulation" else None
+        filtres = set(self.db.kv_get("filtres_actifs_simulation", []) or []) if mode == "simulation" else None
         scanner = []
+        entrees: list[dict[str, Any]] = []
+        rt_cost = float(2 * self.fee_taker)
         for mk, st in self.states.items():
             el = check_eligibility(st, self.limits, now, self.s.quote_currency, self.clock_skew_ms)
             ws = self.ws_feed.status(mk, st.best_bid, st.best_ask, now) if self.ws_feed is not None else None
@@ -1134,12 +1406,20 @@ class Engine:
                 # (phase 6 ; l'exécuteur refait ce calcul de façon atomique au contrôle)
                 committed = self._exposure(mode, px) + ex.pending_buy_quote()
                 props = self.decider.evaluate_entry(st.info, st, df, equity, cash, committed, held.get(mk), depth,
-                                                    held_returns=held_rets)
+                                                    held_returns=held_rets, profil=profil, filtres=filtres)
+                pil = self._piliers(mk, df, rt_cost)
+                if pil.get("disponible"):
+                    row["piliers"] = {k: pil[k]["lecture"] for k in ("technique", "statistique", "historique")}
+                    row["piliers"]["synthese"] = pil["synthese"]["lecture"]
                 for p in props:
                     row.setdefault("propositions", []).append({"strategy": p.strategy, "action": p.action,
                                                                "risk": p.risk, "confidence": p.confidence,
                                                                "edge": p.edge, "reasons": p.reasons,
                                                                "label": "estimation non calibrée"})
+                    ent = {"market": mk, "strategy": p.strategy, "action": p.action, "accepted": False,
+                           "reasons": list(p.reasons), "risk": p.risk, "edge": p.edge, "confidence": p.confidence,
+                           "objectifs": p.details.get("objectifs")}
+                    entrees.append(ent)
                     if p.action != "acheter":
                         if p.strategy != "-":
                             self._record_decision(mode, p, False, p.reasons, True)
@@ -1162,8 +1442,11 @@ class Engine:
                                        purpose="entree")
                     r = await ex.submit(req, cash)
                     self._record_decision(mode, p, r.accepted, p.reasons + r.reasons, False)
+                    ent["accepted"], ent["reasons"] = bool(r.accepted), list(p.reasons + r.reasons)
                     if r.accepted:
+                        self._achats_du_cycle = getattr(self, "_achats_du_cycle", 0) + 1
                         meta[mk] = {"entry_ts": now, "strategy": p.strategy, "stop": str(p.details.get("stop", 0))}
+                        self._archiver_ouverture(mode, mk, now, p)
                         cash -= p.amount_quote
                         auth_spent += p.amount_quote
                     break  # une seule entrée par marché et par cycle
@@ -1171,6 +1454,47 @@ class Engine:
         self._kv_set(f"position_meta_{mode}", meta, mode)
         self.db.kv_set("scanner", {"ts": now, "rows": scanner}, now)
         self.last_decision_ms = now
+        self._publish_explanation(mode, now, scanner, entrees, equity, px)
+
+    def _piliers(self, mk: str, df: pd.DataFrame, rt_cost: float) -> dict[str, Any]:
+        """Trois piliers d'analyse (affichage seulement), recalculés une fois par nouvelle bougie. Ne lève jamais."""
+        try:
+            last = int(df.index[-1])
+            hit = self._piliers_cache.get(mk)
+            if hit is not None and hit[0] == last:
+                return hit[1]
+            from .analyse.piliers import analyser
+
+            out = analyser(df, self.strategies, rt_cost, self._trades_by_market.get(mk))
+            self._piliers_cache[mk] = (last, out)
+            return out
+        except Exception as e:  # noqa: BLE001 — une analyse d'affichage ne doit jamais gêner les décisions
+            log.warning("piliers indisponibles", extra={"data": {"market": mk, "err": type(e).__name__}})
+            return {"disponible": False, "raison": "analyse indisponible"}
+
+    def _publish_explanation(self, mode: str, now: int, scanner: list[dict[str, Any]], entrees: list[dict[str, Any]],
+                             equity: Decimal, px: dict[str, Decimal]) -> None:
+        """Explication du cycle (backend/analyse/explication.py) + piliers détaillés, publiés pour l'API. Ne lève jamais."""
+        try:
+            from .analyse.explication import build
+
+            prof = self.profile() if mode == "simulation" else P.get(P.DEFAULT)
+            exp = build(now_ms=now, mode=mode, etat=self.guardian.state.value, profil={"nom": prof.nom,
+                        "libelle": prof.libelle, "portee": "simulation" if mode == "simulation" else
+                        "réel : paramètres d'origine"}, scanner=scanner, entrees=entrees,
+                        sorties=self._exits.get(mode, []), equity=float(equity),
+                        exposition=float(self._exposure(mode, px)), n_positions=len(self.held_positions(mode)),
+                        filtres=sorted(self.db.kv_get("filtres_actifs_simulation", []) or []) if mode == "simulation"
+                        else [], decision_every_ms=60_000, suspendu=self.writes_suspended)
+            self.db.kv_set("robot_explication", exp, now)
+            keep = {r["market"] for r in scanner}
+            self.db.kv_set("piliers", {"ts": now, "marches": {m: v[1] for m, v in self._piliers_cache.items()
+                                                               if m in keep}}, now)
+        except Exception as e:  # noqa: BLE001
+            if is_disk_full_error(e):
+                self.on_disk_full(e)
+            else:
+                log.warning("explication des décisions indisponible", extra={"data": {"err": type(e).__name__}})
 
     def _exposure(self, mode: str, px: dict[str, Decimal]) -> Decimal:
         """Valeur des positions DÉTENUES (journal des fills), hors ordres en attente. Position sans prix actuel
@@ -1265,7 +1589,7 @@ class Engine:
             self.notifier.notify("arret_protection", f"Sortie {mode} {mk} refusée après annulation du stop : "
                                  f"{'; '.join(r.reasons)[:200]}", dedup_key=f"sortie-{mode}-{mk}")
             if stop > 0:
-                ps = await self.protect[mode].ensure(mk, h3.qty, stop)
+                ps = await self.protect[mode].ensure(mk, h3.qty, stop, st.best_bid)
                 reasons.append(f"stop reposé : {ps.state}" if ps.protected else f"stop NON reposé : {ps.reason}")
         return r.status, False, reasons
 
@@ -1442,13 +1766,23 @@ class Engine:
             from .research.registry import Registry
 
             trades = round_trips(self.db, "simulation")
+            from .analyse.retour import analyse as retour_experience
+            from .learning.bilan import trades_as_dicts
+
+            by_m: dict[str, list[dict[str, Any]]] = {}
+            for t in trades_as_dicts(trades):
+                by_m.setdefault(t["market"], []).append(t)
+            self._trades_by_market = by_m
+            self._piliers_cache.clear()  # l'historique propre de chaque crypto inclut ces transactions
+            self.db.kv_set("retour_experience", {"genere_ms": now, **retour_experience(self.db, trades)}, now)
             stored = self.db.kv_get("apprentissage_propositions", [])
             policies, judged = A.cycle(trades, stored, Registry(self.db, self.clock.now_ms, role="lab"),
                                        float(self.s.initial_capital_eur), now)
             if len(policies) != len(stored):
                 self.db.kv_set("apprentissage_propositions", policies, now)
             self.db.kv_set("bilan_simulation", {
-                "genere_ms": now, "bilan": bilan(self.db, self.s.initial_capital_eur, self.s.monthly_hosting_eur, now),
+                "genere_ms": now, "bilan": bilan(self.db, self.s.initial_capital_eur, self.s.monthly_hosting_eur, now,
+                                                 flows=self._sim_flows()),
                 "apprentissage": {"propositions": judged[-5:],
                                   "note": "en ombre : jamais appliqué au compte simulé ; activation par le propriétaire"},
             }, now)
@@ -1570,6 +1904,11 @@ class Engine:
             await ex.recover()
             await ex.refresh_open()
             await ex.cancel_stale_entries(ENTRY_LIMIT_TTL_MS)
+        if getattr(self, "_remplis_hors_cycle", False) and self.exec is not None and self.exec.mode == "simulation":
+            # PATCH 6 : un ordre limité (ou une partie) vient d'être exécuté (et relu dans le journal) entre deux cycles de décision : la
+            # position est protégée (ou signalée non protégeable) IMMÉDIATEMENT, sans attendre jusqu'à 60 s
+            self._remplis_hors_cycle = False
+            await self.manage_positions(self.exec)
         if self.real_exec is not None and now - self.last_fee_refresh_ms > 3_600_000:
             await self.refresh_fees()
         if now - self.last_decision_ms >= 60_000 and self.writes_suspended:
@@ -1595,7 +1934,13 @@ class Engine:
                 await self.refresh_candles(stale[:20])
             for ex in self.execs():
                 await self.manage_positions(ex)
+            self._achats_du_cycle = 0
             await self.decide()
+            await self.publish_graphs()  # PATCH 9 : fiche des positions (affichage seulement, jamais bloquant)
+            if self._achats_du_cycle and self.exec is not None:
+                # PATCH 6 : protection posée ET relue IMMÉDIATEMENT après un achat (ou une exécution partielle),
+                # sans attendre le cycle suivant ; une position non protégeable est notifiée tout de suite
+                await self.manage_positions(self.exec)
         if self.real_exec is not None and now - self.last_recon_ms > 300_000 and (
                 self.guardian.state == State.REAL or self.held_positions("real")):
             await self._reconcile_real()

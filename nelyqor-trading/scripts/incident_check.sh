@@ -187,6 +187,11 @@ services:
     image: $IMAGE
   news:   # refonte graphique : service des actualités (image de TEST, jamais le tag de production)
     image: $IMAGE
+    environment:
+      NELYQOR_TRADUCTION: "0"   # le modèle réel est vérifié par le workflow nelyqor-traduction
+  laboratoire:   # mise à jour « Stratégies » : un seul passage SANS téléchargement (aucun appel à Bitvavo en test)
+    image: $IMAGE
+    command: ["sh", "-c", "python -m backend.laboratoire.service --une-fois --sans-telechargement && exec sleep infinity"]
   caddy:
     ports: !override ["127.0.0.1:${HTTP_PORT}:80", "127.0.0.1:${HTTPS_PORT}:443"]
     networks:

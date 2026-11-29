@@ -25,6 +25,8 @@ from ..market_data.bitvavo_rest import BitvavoError, OrderStatusUnknown
 from .engine import ExecutionEngine, OrderRequest
 
 log = get_logger("protection")
+MARGE_MINIMUM = D("0.002")      # déclencheur relevé : quantité × déclencheur ≥ minimum × 1,002
+MARGE_DECLENCHEUR = D("0.003")  # un stop relevé doit rester au moins 0,3 % sous le prix (pas de déclenchement immédiat)
 
 
 @dataclass
@@ -78,14 +80,38 @@ class ProtectionManager:
             return ProtectionStatus(market, False, "PARTIAL", live_trigger, qty, r["id"], "quantité couverte insuffisante")
         return ProtectionStatus(market, True, "CONFIRMED", live_trigger, qty, r["id"], "stop confirmé par l'échange")
 
-    async def ensure(self, market: str, position_qty: Decimal, desired_trigger: Decimal) -> ProtectionStatus:
+    @staticmethod
+    def _declencheur_valide(m: Any, qty: Decimal) -> Decimal:
+        """Plus petit déclencheur tel que quantité × déclencheur ≥ minimum Bitvavo (arrondi de prix vers le haut)."""
+        return D(m.round_price(m.min_order_quote * (1 + MARGE_MINIMUM) / qty, up=True))
+
+    async def ensure(self, market: str, position_qty: Decimal, desired_trigger: Decimal,
+                     bid: Decimal | None = None) -> ProtectionStatus:
         """Pose un stop si aucun n'existe, le relève si le déclencheur désiré est plus haut, puis relit."""
         st = await self.status(market, position_qty)
         m = self.ex.markets[market]
         if st.state == "NONE":
             qty = m.round_amount(position_qty)
-            if qty < m.min_order_base or qty * desired_trigger < m.min_order_quote:
-                return ProtectionStatus(market, False, "NONE", reason="position sous les minimums : stop impossible")
+            if qty < m.min_order_base:
+                return ProtectionStatus(market, False, "NONE", reason=(
+                    f"position sous les minimums : quantité {qty} < minimum Bitvavo {m.min_order_base}, stop impossible ; position surveillée "
+                    "par le moteur, aucun renforcement automatique"))
+            if qty * desired_trigger < m.min_order_quote:
+                # PATCH 6 : stop RELEVÉ (jamais abaissé) au plus petit déclencheur valide, s'il reste sous le prix
+                # courant avec une marge ; sinon stop impossible, explication précise (la position reste surveillée)
+                relev = self._declencheur_valide(m, qty)
+                ref = bid
+                if ref is not None and relev < ref * (1 - MARGE_DECLENCHEUR):
+                    log.warning("stop relevé au minimum valide", extra={"data": {"market": market, "voulu": str(desired_trigger),
+                                                                                 "pose": str(relev)}})
+                    desired_trigger = relev
+                else:
+                    return ProtectionStatus(market, False, "NONE", reason=(
+                        f"position sous les minimums : stop impossible, {qty} × stop {desired_trigger} = {(qty * desired_trigger):.2f} € < "
+                        f"minimum Bitvavo {m.min_order_quote} € ; stop valide ≥ {relev} " +
+                        (f"mais le prix ({ref}) est trop proche" if ref is not None else "(prix indisponible)") +
+                        " ; vente automatique par le moteur dès que le stop est atteint et la vente possible, "
+                        "aucun renforcement automatique"))
             res = await self.ex.submit(OrderRequest(market, "sell", self.order_type, amount=qty,
                                                     trigger_amount=desired_trigger,
                                                     trigger_reference=self.trigger_reference,
@@ -100,7 +126,7 @@ class ProtectionManager:
             ok, why = await self.release_for_exit(market)
             if not ok:
                 return ProtectionStatus(market, False, "UNCERTAIN", reason=why)
-            return await self.ensure(market, position_qty, max(desired_trigger, st.trigger or ZERO))
+            return await self.ensure(market, position_qty, max(desired_trigger, st.trigger or ZERO), bid)
         if st.state == "CONFIRMED" and st.trigger is not None and desired_trigger > st.trigger and st.intent_id:
             outcome = await self.ex.update_trigger(st.intent_id, desired_trigger)
             log.info("relèvement du stop", extra={"data": {"market": market, "outcome": outcome}})

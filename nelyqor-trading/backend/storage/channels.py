@@ -211,7 +211,9 @@ class CommandInbox:
         return c
 
     def candidates(self, since_ts: int, always_valid: set[str], taken: set[str] | None = None,
-                   always_valid_since: int | None = None) -> list[dict[str, Any]]:
+                   always_valid_since: int | None = None, limit: int = MAX_NEW_PER_CYCLE) -> list[dict[str, Any]]:
+        """`limit` : MAX_NEW_PER_CYCLE + 1 permet à l'appelant de savoir s'il reste VRAIMENT des commandes en attente
+        au-delà du quota (PATCH 6 : l'alerte « saturé » se déclenchait dès 5 commandes légitimes)."""
         try:
             c = self._load()
         except Exception as e:  # noqa: BLE001 — base piégée/corrompue, mémoire : jamais bloquant pour le moteur
@@ -236,7 +238,7 @@ class CommandInbox:
             sql_other = (f"SELECT {cols} FROM control_commands WHERE {ok} AND command != 'emergency_stop' AND "  # noqa: S608
                          f"(ts >= ? OR (command IN ({marks}) AND ts >= ?)) ORDER BY ts DESC LIMIT ?")
             rows = c.execute(sql_urgent, (*base, 2)).fetchall()  # arrêt d'urgence : toute date, prioritaire
-            rows += c.execute(sql_other, (*base, since_ts, *av, av_since, MAX_NEW_PER_CYCLE)).fetchall()
+            rows += c.execute(sql_other, (*base, since_ts, *av, av_since, limit)).fetchall()
             out = [{"id": r["id"], "ts": int(r["ts"]), "command": r["command"], "payload": r["payload"]} for r in rows]
         except Exception as e:  # noqa: BLE001
             log.error("lecture des commandes impossible", extra={"data": {"err": repr(e)[:200]}})
@@ -244,7 +246,7 @@ class CommandInbox:
         finally:
             c.close()
         out.sort(key=lambda x: (x["command"] != "emergency_stop", x["ts"]))  # urgence d'abord, puis chronologique
-        return out[:MAX_NEW_PER_CYCLE]
+        return out[:limit]
 
 
 # tables publiées vers l'affichage : (requête de sélection dans la base du moteur)

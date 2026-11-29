@@ -12,7 +12,8 @@ on:
         type: boolean
         default: false
   push:
-    branches: ["claude/**"]
+    # PATCH 8 : aussi sur main — l'agent de mise à jour n'installe qu'un commit dont CES tests ont réussi
+    branches: ["claude/**", "main"]
     paths: ["nelyqor-trading/**", ".github/workflows/nelyqor-trading.yml"]
 
 permissions:

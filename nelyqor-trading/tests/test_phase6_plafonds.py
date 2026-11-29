@@ -180,7 +180,7 @@ async def test_simultaneous_entry_orders_capped(tmp_path, mode):
 # ======================================================================== 3. moteur complet (cycle de décision)
 def propose(eng: Engine, amount: D, order: str = "limit") -> None:
     """Le décideur propose un achat sur chaque marché éligible (limite post-only sous le bid : en attente)."""
-    def fake_entry(m, st, df, equity, available, exposure, held, depth, held_returns=None):
+    def fake_entry(m, st, df, equity, available, exposure, held, depth, held_returns=None, **_kw):
         if order == "limit":
             px = (st.best_bid or D(1)) * D("0.99")
             return [Proposal(m.market, "acheter", "test_phase6", amount_quote=amount, order_type="limit",

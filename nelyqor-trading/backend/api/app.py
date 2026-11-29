@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import time
 from datetime import datetime
@@ -75,12 +76,32 @@ class LiquidationBody(ReauthBody, SignedFields):
     estimate_id: str = Field(max_length=64)
 
 
+class MajBody(ReauthBody, SignedFields):
+    commit: str = Field(pattern=r"^[0-9a-f]{40}$")
+
+
 class AckFlowBody(SignedFields):
     flow_id: str = Field(max_length=128)
     note: str = Field(default="", max_length=500)
 
 
+class ProfilBody(BaseModel):
+    profil: str = Field(pattern="^(prudent|equilibre|dynamique|agressif)$")
+
+
+class CapitalBody(BaseModel):
+    montant: str = Field(pattern=r"^[0-9]{1,6}([.,][0-9]{1,2})?$")
+    confirmation: bool = False
+
+
+class FiltresBody(BaseModel):
+    filtres: list[str] = Field(default_factory=list, max_length=4)
+
+
 COMMAND_RETENTION_MS = 7 * 86_400_000
+COURBE_PERIODES: dict[str, int | None] = {"24h": 86_400_000, "7j": 7 * 86_400_000, "30j": 30 * 86_400_000,
+                                          "90j": 90 * 86_400_000, "tout": None}
+COURBE_POINTS = 360  # au plus ~360 points par courbe (iPhone : léger et lisible)
 
 
 def create_app(settings: Settings | None = None, auth: AuthManager | None = None, display: ReadOnlyView | None = None,
@@ -287,6 +308,41 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                 "protections_reelles": database.kv_get("protections_real", {}),
                 "donnees": "réelles" if mode == "real" else "simulation · paper trading"}
 
+    @app.get("/api/portfolio/courbe")
+    def courbe(periode: str = "7j", _: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 7 — courbe du capital : UNIQUEMENT les instantanés enregistrés par le moteur (aucun point interpolé ni
+        lissé, aucune fluctuation inventée). Un point par intervalle = le DERNIER instantané réel de l'intervalle.
+        `ref` = capital initial + apports/retraits enregistrés jusqu'à cet instant (ligne de référence) ;
+        `marqueurs` = achats et ventes réellement exécutés dans la période."""
+        hb = database.kv_get("engine_heartbeat") or {}
+        mode = hb.get("mode", "simulation")
+        now = int(time.time() * 1000)
+        dur = COURBE_PERIODES.get(periode)
+        if periode not in COURBE_PERIODES:
+            raise HTTPException(400, "période inconnue")
+        first = database.one("SELECT MIN(ts) t FROM equity_snapshots WHERE mode=?", (mode,))
+        start = now - dur if dur else int((first or {"t": None})["t"] or now)
+        bucket = max(60_000, (now - start) // COURBE_POINTS)
+        rows = database.q("SELECT e.ts, e.equity_eur FROM equity_snapshots e JOIN (SELECT MAX(ts) m FROM equity_snapshots "
+                          "WHERE mode=? AND ts>=? GROUP BY ts / ?) x ON e.ts = x.m WHERE e.mode=? ORDER BY e.ts",
+                          (mode, start, bucket, mode))
+        flows = database.q("SELECT ts, kind, value_eur FROM external_flows WHERE mode=? AND identified=1 ORDER BY ts", (mode,))
+        initial = s.initial_capital_eur if mode == "simulation" else D(0)
+        pts, net, i = [], D(0), 0
+        for r in rows:
+            while i < len(flows) and int(flows[i]["ts"]) <= int(r["ts"]):
+                net += D(flows[i]["value_eur"]) * (1 if flows[i]["kind"] == "deposit" else -1)
+                i += 1
+            pts.append({"t": int(r["ts"]), "v": str(r["equity_eur"]), "ref": str(initial + net)})
+        fills = database.q("SELECT ts, market, side, amount, price FROM fills WHERE mode=? AND ts>=? ORDER BY ts LIMIT 500",
+                           (mode, start))
+        marq = [{"t": int(f["ts"]), "cote": "achat" if f["side"] == "buy" else "vente", "marche": f["market"],
+                 "montant_eur": str((D(f["amount"]) * D(f["price"])).quantize(D("0.01"))), "prix": str(f["price"])}
+                for f in fills]
+        return {"periode": periode, "mode": mode, "debut_ms": start, "fin_ms": now, "intervalle_ms": bucket,
+                "capital_initial_eur": str(initial), "points": pts, "marqueurs": marq,
+                "source": "instantanés réels du moteur (1 par minute, 1 par jour au-delà de la rétention) — aucun point inventé"}
+
     @app.get("/api/markets")
     def markets(_: Any = Depends(require_session)) -> dict[str, Any]:
         sc = database.kv_get("scanner") or {"ts": None, "rows": []}
@@ -331,6 +387,44 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
             except (OSError, ValueError):
                 suivi = None
         return {"registre": reg, "experiences": exps, "rapport_lab": report, "suivi_prospectif": suivi}
+
+    # ---------------------------------------------------------------- stratégies (mise à jour « Stratégies »)
+    def labo() -> dict[str, Any] | None:
+        return read_lab(Path(os.environ.get("NELYQOR_LABO_FILE", "/laboratoire/laboratoire.json")))
+
+    @app.get("/api/robot")
+    def robot(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """Profil, explication du dernier cycle (analysés, opportunités, raisons, refus, risque, horaires) : copie
+        d'affichage publiée par le moteur."""
+        from ..portfolio import profils as P
+
+        cur = database.kv_get("profil_strategie") or {}
+        nom = cur.get("profil") if isinstance(cur, dict) and cur.get("profil") in P.PROFILS else P.DEFAULT
+        return {"profil": {"actif": nom, "depuis_ms": cur.get("depuis_ms") if isinstance(cur, dict) else None,
+                           "catalogue": P.catalogue(), "limites": P.LIMITES_COMMUNES,
+                           "historique": (database.kv_get("profil_historique", []) or [])[-10:][::-1]},
+                "filtres_actifs": database.kv_get("filtres_actifs_simulation", []) or [],
+                "explication": database.kv_get("robot_explication"),
+                "source": "copie d'affichage publiée par le moteur (lecture seule)"}
+
+    @app.get("/api/robot/piliers/{market}")
+    def piliers(market: str, _: Any = Depends(require_session)) -> dict[str, Any]:
+        if not (3 <= len(market) <= 24) or not all(ch.isalnum() or ch == "-" for ch in market):
+            raise HTTPException(422, "marché invalide")
+        pil = (database.kv_get("piliers") or {}).get("marches", {}).get(market.upper())
+        if pil is None:
+            return {"disponible": False, "raison": "marché non analysé au dernier cycle"}
+        return pil
+
+    @app.get("/api/laboratoire")
+    def laboratoire(_: Any = Depends(require_session)) -> dict[str, Any]:
+        from ..analyse.filtres import describe
+
+        b = database.kv_get("bilan_simulation") or {}
+        return {"laboratoire": labo(), "filtres": describe(),
+                "filtres_actifs": database.kv_get("filtres_actifs_simulation", []) or [],
+                "retour_experience": database.kv_get("retour_experience"),
+                "apprentissage": b.get("apprentissage") if isinstance(b, dict) else None}
 
     @app.get("/api/orders")
     def orders(_: Any = Depends(require_session)) -> dict[str, Any]:
@@ -459,6 +553,73 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                                                **body.model_dump(include={"signature", "sig_ts", "sig_nonce", "sig_fields"})},
                        request)
 
+    # ------------------------------------------------------------ PATCH 9 : fiche détaillée d'une position
+    @app.get("/api/positions/cloturees")
+    def positions_cloturees(_: Any = Depends(require_session)) -> dict[str, Any]:
+        mode = (database.kv_get("engine_heartbeat") or {}).get("mode", "simulation")
+        return {"mode": mode, "positions": _cloturees(database, mode)[-100:][::-1]}
+
+    @app.get("/api/positions/{market}")
+    def position_detail(market: str, _: Any = Depends(require_session)) -> dict[str, Any]:
+        """Données RÉELLES seulement : bougies publiées par le moteur, décision d'achat enregistrée à l'ouverture,
+        état de protection relu par le moteur, ordres de protection, exécutions et positions clôturées."""
+        if not re.fullmatch(r"[A-Z0-9]{1,15}-EUR", market):
+            raise HTTPException(400, "marché invalide")
+        mode = (database.kv_get("engine_heartbeat") or {}).get("mode", "simulation")
+        ouv = [o for o in (database.kv_get("positions_ouvertures", []) or [])
+               if isinstance(o, dict) and o.get("marche") == market and o.get("mode") == mode]
+        stops = [{"ts": int(r["ts"]), "statut": r["status"], "type": r["order_type"], "quantite": r["amount"],
+                  "declencheur": (json.loads(r["details"] or "{}") or {}).get("trigger_amount"),
+                  "maj_ms": r["updated_ms"]}
+                 for r in database.q("SELECT * FROM intents WHERE mode=? AND market=? AND side='sell' AND order_type IN "
+                                     "('stopLoss','stopLossLimit') ORDER BY ts", (mode, market))]
+        fills = [dict(r) for r in database.q("SELECT id, ts, side, amount, price, fee_eur FROM fills WHERE mode=? AND "
+                                             "market=? ORDER BY ts", (mode, market))]
+        return {"marche": market, "mode": mode, "graphique": database.kv_get(f"graphique_{market}"),
+                "ouverture": ouv[-1] if ouv else None, "ouvertures": ouv[-20:],
+                "protection": (database.kv_get(f"protections_{mode}", {}) or {}).get(market),
+                "meta": (database.kv_get(f"position_meta_{mode}", {}) or {}).get(market),
+                "stops": stops[-30:], "executions": fills[-100:], "cloturees": _cloturees(database, mode, market)[-30:][::-1],
+                "frais_taux": _frais_simulation()}
+
+    # ------------------------------------------------------------ PATCH 8 : mises à jour depuis l'iPhone
+    @app.get("/api/mises_a_jour")
+    def mises_a_jour(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """État publié par l'agent de mise à jour de l'HÔTE (fichier monté en lecture seule). L'API n'a accès ni à Docker
+        ni au système : elle ne fait que relayer une demande signée au moteur, qui la transmet à l'agent."""
+        return lire_etat_maj(Path(os.environ.get("NELYQOR_MAJ_ETAT", "/maj/etat.json")))
+
+    @app.post("/api/control/mise_a_jour")
+    def mise_a_jour(body: MajBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
+        if not auth.verify_reauth(body.password, ip_of(request), body.code):
+            raise HTTPException(401, "ré-authentification échouée")
+        return command("update_request", {"password_ok": True, "commit": body.commit,
+                                          **body.model_dump(include={"signature", "sig_ts", "sig_nonce", "sig_fields"})},
+                       request)
+
+    @app.post("/api/control/profil")
+    def set_profil(body: ProfilBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
+        return command("set_profile", {"profil": body.profil}, request)
+
+    @app.post("/api/control/capital_fictif")
+    def capital_fictif(body: CapitalBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
+        if not body.confirmation:
+            raise HTTPException(422, "confirmation requise")
+        return command("add_sim_capital", {"montant": body.montant.replace(",", ".")}, request)
+
+    @app.post("/api/control/filtres")
+    def set_filtres(body: FiltresBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
+        """Un filtre n'est activable que s'il est VALIDÉ par le laboratoire sur données inédites (le retirer est
+        toujours possible). Simulation seulement ; un filtre ne peut que refuser des entrées."""
+        actifs = set(database.kv_get("filtres_actifs_simulation", []) or [])
+        lab = labo() or {}
+        valides = {v["filtre"] for v in lab.get("verdicts_filtres", []) if isinstance(v, dict) and v.get("valide")}
+        nouveaux = [f for f in body.filtres if f not in actifs]
+        refuses = [f for f in nouveaux if f not in valides]
+        if refuses:
+            raise HTTPException(409, f"filtre non validé par le laboratoire : {', '.join(refuses)[:120]}")
+        return command("set_filters", {"filtres": sorted(set(body.filtres))}, request)
+
     @app.post("/api/control/ack_flow")
     def ack_flow(body: AckFlowBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
         return command("ack_flow", body.model_dump(), request)
@@ -558,6 +719,62 @@ def _months_since(ts_ms: int) -> float:
     return max(0.0, (time.time() * 1000 - ts_ms) / (30.44 * 86_400_000))
 
 
+def _frais_simulation() -> str:
+    """Taux de frais « taker » de la simulation (config/strategies.json) : estimations de la fiche, frais inclus."""
+    try:
+        cfg = json.loads((Path(__file__).resolve().parents[2] / "config" / "strategies.json").read_text())
+        return str(cfg["simulation"]["fee_taker"])
+    except Exception:  # noqa: BLE001
+        return "0.0025"
+
+
+def _cloturees(database: Any, mode: str, market: str | None = None) -> list[dict[str, Any]]:
+    """Positions CLÔTURÉES reconstituées depuis le journal des exécutions (aucune estimation) : de la première
+    exécution d'achat jusqu'à la vente qui ramène la quantité à zéro. Frais inclus."""
+    out: list[dict[str, Any]] = []
+    cur: dict[str, dict[str, Any]] = {}
+    q = ("SELECT ts, market, side, amount, price, fee_eur FROM fills WHERE mode=? AND (? IS NULL OR market=?) "
+         "ORDER BY ts")
+    for f in database.q(q, (mode, market, market)):
+        mk, a, px, fee = f["market"], D(f["amount"]), D(f["price"]), D(f["fee_eur"] or "0")
+        t = cur.setdefault(mk, {"marche": mk, "ouverture_ms": int(f["ts"]), "qte": D(0), "achats_eur": D(0),
+                                "ventes_eur": D(0), "frais_eur": D(0), "n": 0})
+        t["n"] += 1
+        t["frais_eur"] += fee
+        if f["side"] == "buy":
+            t["qte"] += a
+            t["achats_eur"] += a * px
+        else:
+            t["qte"] -= a
+            t["ventes_eur"] += a * px
+            if t["qte"] <= D("1e-12"):
+                res = t["ventes_eur"] - t["achats_eur"] - t["frais_eur"]
+                out.append({"marche": mk, "ouverture_ms": t["ouverture_ms"], "cloture_ms": int(f["ts"]),
+                            "achats_eur": str(t["achats_eur"].quantize(D("0.01"))),
+                            "ventes_eur": str(t["ventes_eur"].quantize(D("0.01"))),
+                            "frais_eur": str(t["frais_eur"].quantize(D("0.0001"))),
+                            "resultat_eur": str(res.quantize(D("0.01"))),
+                            "rendement": str((res / t["achats_eur"]).quantize(D("0.0001"))) if t["achats_eur"] else None,
+                            "executions": t["n"]})
+                cur.pop(mk)
+    return out
+
+
+def lire_etat_maj(path: Path) -> dict[str, Any]:
+    try:
+        if path.stat().st_size > 512 * 1024:
+            raise ValueError("état trop volumineux")
+        d = json.loads(path.read_text())
+        if not isinstance(d, dict):
+            raise ValueError("format inattendu")
+        return {**d, "service_installe": True}
+    except FileNotFoundError:
+        return {"service_installe": False, "note": "service de mise à jour non installé sur le serveur "
+                "(docs/MISE_A_JOUR_IPHONE.md, installation initiale)"}
+    except Exception as e:  # noqa: BLE001
+        return {"service_installe": True, "erreur": f"état illisible ({type(e).__name__})"}
+
+
 def _twr_series(snaps: list[dict[str, Any]], flows: list[Any]) -> list[tuple[int, Decimal, Decimal]]:
     """Construit (ts, valeur_avant_flux, flux) : une sous-période se termine à chaque flux externe."""
     out: list[tuple[int, Decimal, Decimal]] = []
@@ -578,12 +795,31 @@ def _twr_series(snaps: list[dict[str, Any]], flows: list[Any]) -> list[tuple[int
 app = create_app() if os.environ.get("NELYQOR_ROLE") == "api" else None
 
 
-_IMPACTS = {"positif", "negatif", "neutre", "indetermine"}
+_IMPACTS = {"haussier", "baissier", "neutre", "indetermine"}
+_IMPACTS_ANCIENS = {"negatif": "baissier", "positif": "haussier"}  # flux produit par une version précédente
+_STATUTS_TRAD = {"original_fr", "traduit", "cache", "indisponible", "rejetee", "langue_non_prise_en_charge", "vide",
+                 "en_attente"}
 _IMPORTANCES = {"elevee", "moyenne", "faible"}
 
 
+def read_lab(path: Path) -> dict[str, Any] | None:
+    """Rapport du laboratoire continu (service `laboratoire`, volume en LECTURE SEULE). Contenu revalidé : dictionnaire
+    JSON de taille bornée, sinon ignoré."""
+    try:
+        if not path.is_file() or path.stat().st_size > 5_000_000:
+            return None
+        d = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(d, dict):
+        return None
+    if not isinstance(d.get("verdicts_filtres", []), list):
+        d["verdicts_filtres"] = []
+    return d
+
+
 def read_news(path: Path) -> dict[str, Any]:
-    vide = {"disponible": False, "actualites": [], "regles": {},
+    vide = {"disponible": False, "actualites": [], "regles": {}, "traduction": {"disponible": False, "moteur": None},
             "note": "Aucune actualité collectée pour l'instant (service « news » arrêté ou en démarrage)."}
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
@@ -598,11 +834,18 @@ def read_news(path: Path) -> dict[str, Any]:
     def lst(v: Any, n: int, m: int) -> list[str]:
         return [x[:m] for x in v if isinstance(x, str)][:n] if isinstance(v, list) else []
 
+    def ms(v: Any) -> int | None:
+        return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else None
+
     out = []
     for c in raw["actualites"][:150]:
         if not isinstance(c, dict) or not txt(c.get("titre"), 300):
             continue
         url = txt(c.get("url"), 2048)
+        imp0 = txt(c.get("impact"), 20)
+        imp = _IMPACTS_ANCIENS.get(imp0, imp0)
+        tr: dict[str, Any] = c["traduction"] if isinstance(c.get("traduction"), dict) else {}
+        fia: dict[str, Any] = c["fiabilite"] if isinstance(c.get("fiabilite"), dict) else {}
         out.append({
             "id": txt(c.get("id"), 64), "titre": txt(c.get("titre"), 300),
             "url": url if url.startswith("https://") else None, "source": txt(c.get("source"), 120),
@@ -610,11 +853,27 @@ def read_news(path: Path) -> dict[str, Any]:
             "date_ms": c["date_ms"] if isinstance(c.get("date_ms"), int) else None,
             "date_type": txt(c.get("date_type"), 60), "cryptos": lst(c.get("cryptos"), 12, 16),
             "themes": lst(c.get("themes"), 8, 40), "extrait": txt(c.get("extrait"), 600),
-            "impact": c.get("impact") if c.get("impact") in _IMPACTS else "indetermine",
+            "impact": imp if imp in _IMPACTS else "indetermine",
             "importance": c.get("importance") if c.get("importance") in _IMPORTANCES else "faible",
             "analyse": lst(c.get("analyse"), 8, 200),
+            # français (mise à jour « Actualités en français ») : champs facultatifs, revalidés
+            "langue": txt(c.get("langue"), 12), "titre_fr": txt(c.get("titre_fr"), 400) or None,
+            "extrait_fr": txt(c.get("extrait_fr"), 800) or None, "resume_fr": lst(c.get("resume_fr"), 4, 320) or None,
+            "impact_explication": txt(c.get("impact_explication"), 300),
+            "traduction": {"statut": tr.get("statut") if tr.get("statut") in _STATUTS_TRAD else "indisponible",
+                           "moteur": txt(tr.get("moteur"), 80) or None, "raison": txt(tr.get("raison"), 120) or None},
+            "fiabilite": {"officiel": bool(fia.get("officiel")),
+                          "editeurs_independants": fia["editeurs_independants"]
+                          if isinstance(fia.get("editeurs_independants"), int) else len(lst(c.get("editeurs"), 6, 120)),
+                          "libelle": txt(fia.get("libelle"), 160)},
+            "pertinence": txt(c.get("pertinence"), 20),
+            "date_publication_ms": ms(c.get("date_publication_ms")), "date_recuperation_ms": ms(c.get("date_recuperation_ms")),
         })
     regles: dict[str, Any] = raw["regles"] if isinstance(raw.get("regles"), dict) else {}
+    filt: dict[str, Any] = raw["filtrage"] if isinstance(raw.get("filtrage"), dict) else {}
+    trad: dict[str, Any] = raw["traduction"] if isinstance(raw.get("traduction"), dict) else {}
     return {"disponible": True, "genere_ms": raw.get("genere_ms") if isinstance(raw.get("genere_ms"), int) else None,
-            "actualites": out, "regles": {k: txt(v, 400) for k, v in regles.items() if isinstance(k, str)},
+            "actualites": out, "regles": {k: txt(v, 600) for k, v in regles.items() if isinstance(k, str)},
+            "filtrage": {k: v for k, v in filt.items() if isinstance(k, str) and isinstance(v, int)},
+            "traduction": {"disponible": bool(trad.get("disponible")), "moteur": txt(trad.get("moteur"), 80) or None},
             "note": "Actualités publiques collectées automatiquement ; aucune n'influence les décisions de trading."}

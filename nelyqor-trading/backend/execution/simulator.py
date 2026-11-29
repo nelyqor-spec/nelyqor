@@ -387,6 +387,37 @@ class SimulatedExchange:
                 self._place_limit(o)
         return fired
 
+    def on_book(self, market: str) -> list[str]:
+        """PATCH 1 : exécution des ordres limités AU REPOS quand le carnet les traverse. Le moteur ne fournit au
+        simulateur que le meilleur prix (pas le flux des transactions) : sans cette règle, un achat limité papier
+        n'était JAMAIS rempli puis expirait (15 min). Règle PESSIMISTE : achat rempli seulement quand le meilleur ASK
+        atteint le prix limite (un vendeur accepte notre prix), vente quand le meilleur BID l'atteint ; quantité bornée
+        par la taille affichée ; prix = prix limite, frais « maker »."""
+        ob = self.books.get(market)
+        if ob is None:
+            return []
+        done = []
+        for o in list(self.orders.values()):
+            if o.market != market or o.status not in ("new", "partiallyFilled") or o.price is None or o.amount is None:
+                continue
+            if o.side == "buy":
+                best = ob.best_ask()
+                ok = best is not None and best <= o.price
+                size = ob.asks.get(best) if ok and best is not None else None
+            else:
+                best = ob.best_bid()
+                ok = best is not None and best >= o.price
+                size = ob.bids.get(best) if ok and best is not None else None
+            if not ok:
+                continue
+            rem = o.amount - o.filled_amount
+            take = self.markets[market].round_amount(min(rem, size) if size else rem)
+            if take > 0:
+                self._fill(o, take, o.price, taker=False)
+                self._finish_or_cancel_remaining(o, final=False)
+                done.append(o.order_id)
+        return done
+
     def on_trade(self, market: str, price: Decimal, volume: Decimal) -> None:
         """Simule un trade de marché : remplit les ordres limités au repos traversés strictement,
         puis évalue les déclenchements (référence lastTrade)."""
