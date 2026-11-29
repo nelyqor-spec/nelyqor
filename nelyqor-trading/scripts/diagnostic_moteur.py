@@ -49,6 +49,7 @@ def rejouer(data: dict[str, pd.DataFrame], infos: dict[str, MarketInfo], bars: i
     motifs: Counter[str] = Counter()
     n_eval = n_sig = 0
     n_indep: list[int] = []
+    stats: list[tuple[str, str, float, float]] = []  # (stratégie, motif, espérance nette, borne basse)
     curve = []
     fees = 0.0
     for t in heures:
@@ -103,7 +104,10 @@ def rejouer(data: dict[str, pd.DataFrame], infos: dict[str, MarketInfo], bars: i
                 n_sig += 1
                 n_indep.append(int(pr.details.get("n_signaux_independants") or 0))
                 if pr.action != "acheter":
-                    motifs[motif(pr.reasons[-1] if pr.reasons else "")[0]] += 1
+                    mo = motif(pr.reasons[-1] if pr.reasons else "")[0]
+                    motifs[mo] += 1
+                    if int(pr.details.get("n_signaux_independants") or 0) >= 20:
+                        stats.append((pr.strategy, mo, float(pr.details.get("esperance_nette") or 0), float(pr.edge)))
                     continue
                 nxt = df.index[df.index > t]
                 if not len(nxt) or len(pos) >= 3:
@@ -133,7 +137,30 @@ def rejouer(data: dict[str, pd.DataFrame], infos: dict[str, MarketInfo], bars: i
             "gagnants": len(wins), "resultat_net_eur": round(last - capital, 4), "frais_eur": round(fees, 4),
             "baisse_max": round(mdd, 4), "positions_ouvertes_fin": len(pos),
             "signaux_independants_median": int(pd.Series(n_indep).median()) if n_indep else 0,
-            "motifs": dict(motifs.most_common()), "transactions": trades[-20:]}
+            "motifs": dict(motifs.most_common()), "transactions": trades[-20:], "esperances": _resume(stats)}
+
+
+def _resume(stats: list[tuple[str, str, float, float]]) -> dict[str, Any]:
+    """Espérance nette historique (après frais) des signaux refusés ayant au moins 20 signaux passés."""
+    out: dict[str, Any] = {}
+    for s in sorted({x[0] for x in stats}):
+        xs = [x for x in stats if x[0] == s]
+        m = pd.Series([x[2] for x in xs])
+        out[s] = {"n": len(xs), "esperance_mediane": round(float(m.median()), 5),
+                  "part_esperance_positive": round(float((m > 0).mean()), 3),
+                  "motifs": dict(Counter(x[1] for x in xs))}
+    j = [x[2] for x in stats if x[1] == "risque_trop_eleve"]
+    out["_refus_objectif_J"] = {"n": len(j), "esperance_mediane": round(float(pd.Series(j).median()), 5) if j else None,
+                                "esperance_max": round(max(j), 5) if j else None}
+    return out
+
+
+def frequences_krach(data: dict[str, pd.DataFrame]) -> dict[str, float]:
+    """Fréquence empirique des variations sur 24 h (fenêtres glissantes, tous marchés) sous -10 % et -35 %."""
+    r = pd.concat([(d["close"].shift(-24) / d["close"] - 1).dropna() for d in data.values()])
+    return {"n_fenetres": int(len(r)), "sous_moins_10pc": round(float((r <= -0.10).mean()), 5),
+            "sous_moins_35pc": round(float((r <= -0.35).mean()), 6),
+            "poids_implicite_du_scenario_-35pc_pour_n=21": round(1 / 23, 4)}
 
 
 async def charger(n: int, jours: int, bars: int, root: Path) -> tuple[dict[str, pd.DataFrame], dict[str, MarketInfo]]:
@@ -176,13 +203,15 @@ def main() -> int:
         runs.append(rejouer(data, infos, a.barres_longues, P.PROFILS[nom], heures))
     out = {"genere": time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()), "marches": sorted(data), "jours": a.jours,
            "hypotheses": {"frais_preneur": FEE, "glissement": SLIP, "capital_eur": 100, "max_positions": 3},
-           "resultats": runs, "duree_s": round(time.time() - t0, 1)}
+           "resultats": runs, "krachs": frequences_krach(data), "duree_s": round(time.time() - t0, 1)}
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     Path(a.out).write_text(json.dumps(out, ensure_ascii=False, indent=1))
     for r in runs:
         print(f"{r['profil']:>10} barres={r['barres']:>5} signaux={r['signaux']:>5} achats={r['achats']:>3} "
               f"A/R={r['allers_retours']:>3} net={r['resultat_net_eur']:>8} € frais={r['frais_eur']:>6} "
               f"DD={r['baisse_max']:>7} n_indep_med={r['signaux_independants_median']:>3} motifs={r['motifs']}")
+        print("    espérances :", json.dumps(r["esperances"], ensure_ascii=False))
+    print("KRACHS :", json.dumps(out["krachs"], ensure_ascii=False))
     return 0
 
 
