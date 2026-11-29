@@ -259,3 +259,43 @@ pas, et le service reste isolé sur son propre réseau, sans secret.
    est alors soumis au traducteur anglais, puis au contrôle de fidélité.
 4. **Premier démarrage** : il faut l'accès sortant du VPS vers `argos-net.com`, une seule fois, puis environ 150 à
    300 Mo de mémoire pour le service `news` (limite portée à 700 Mo, 0,5 CPU).
+
+---
+
+# Complément — trois patchs du moteur
+
+Le détail chiffré et la commande de diagnostic en lecture seule pour le VPS sont dans `docs/DIAGNOSTIC_MOTEUR.md`.
+
+**PATCH 1 — moteur (commit distinct)**
+- Historique de décision : 500 → 3000 bougies, relues depuis la base du moteur et complétées une fois par marché.
+- Ordres limités papier : remplissage pessimiste quand le carnet atteint le prix limite, borné par la taille
+  affichée (avant : jamais remplis).
+- Test de bout en bout isolé :
+  - opportunité, puis achat limité, puis remplissage ;
+  - stop confirmé, puis vente au stop ;
+  - trésorerie, frais et résultat réalisé exacts ;
+  - notifications.
+
+**PATCH 2 — prudence (commit distinct)**
+- Krachs pondérés par leur probabilité mesurée : 2 fois la fréquence pour −35 %, la fréquence mesurée pour −10 %.
+  Seule la part absente de l'historique est ajoutée.
+- Pénalité d'incertitude exprimée en rendement (γ × erreur type × f).
+- Profils comparés sur les mêmes données : test, et rejeu sur données réelles.
+- Inchangés : l'exigence d'un gain net prudent positif, les bornes immuables, les stops, le Guardian et le mode
+  réel.
+
+**PATCH 3 — intelligence**
+- Lecture sur trois horizons : heures, environ 4 h, jours.
+- Objectifs de prix et potentiel après frais (pessimiste, médian, favorable), tirés des issues passées de la stratégie
+  sur la crypto. Ils servent à l'affichage et au journal seulement.
+- Deux nouvelles hypothèses de laboratoire, causales et évaluées sur données inédites :
+  - « régime favorable », issue des pertes « hypothèse invalidée » ;
+  - « tendance longue », qui combine plusieurs horizons.
+- Aucune activation sans validation par le laboratoire et sans votre choix ; jamais dans le mode réel.
+
+**Limites restantes**
+- Sur les 30 derniers jours réels, aucun profil n'aurait acheté : les stratégies actives n'y montrent pas d'avantage
+  net suffisant. C'est un constat, et il ne doit pas être contourné.
+- Le rejeu exécute au marché à l'ouverture suivante. Il ne modélise ni le choix entre ordre limité et ordre au marché,
+  ni la profondeur réelle du carnet.
+- Au premier démarrage, l'historique long se constitue par lots de 20 marchés par cycle (quelques minutes).

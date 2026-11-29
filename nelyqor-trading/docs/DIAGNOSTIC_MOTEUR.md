@@ -41,3 +41,34 @@ Bitvavo : 12 marchés, 30 jours, 100 € fictifs, avec l'historique d'origine pu
 ordre, aucune base de production.
 
 Script : `scripts/diagnostic_moteur.py`.
+
+## Résultats (rejeu du 29/11/2026 : 30 jours réels, 12 marchés EUR les plus liquides, 100 € fictifs)
+
+| Configuration | Signaux | Achats | Motifs de refus |
+|---|---|---|---|
+| Version d'origine (500 bougies) | 447 | 0 | 100 % « historique insuffisant » (médiane : 2 signaux passés indépendants, 20 exigés) |
+| Patch 1 seul (3000 bougies), 4 profils | 448 | 0 | ≈ 50 % gain net insuffisant, 44 % historique insuffisant, 5 % objectif J |
+| Patch 1 + 2, 4 profils | 434 | 0 | gain net insuffisant 225-226, historique insuffisant 183, objectif J 25-26 |
+
+Espérances nettes historiques (après frais, au moins 20 signaux passés) des signaux refusés :
+
+| Stratégie | Signaux | Espérance médiane | Part positive |
+|---|---|---|---|
+| momentum | 145 | −0,18 % | 35 % |
+| breakout | 68 | −0,26 % | 37 % |
+| trend_following | 13 | +0,41 % | 77 % (borne basse prudente ≤ 0) |
+| mean_reversion | 25 | +0,98 % | 100 % (refusé par l'objectif J) |
+
+Fréquence mesurée des baisses sur 24 h (44 955 fenêtres) : ≤ −10 % : 0,98 % ; ≤ −35 % : 0,053 %. Le scénario de
+−35 % pesait jusqu'ici 4,35 % pour n = 21, soit environ 80 fois trop.
+
+**Conclusion.**
+- L'inactivité venait d'abord de deux défauts **techniques** (historique de 500 bougies, ordres limités papier jamais
+  remplis) et de deux défauts **mathématiques** (krachs surpondérés, pénalité d'incertitude sans unité). Les quatre
+  sont corrigés.
+- Après correction, l'inactivité restante sur ces 30 jours est une **prudence justifiée** : les stratégies actives
+  n'y montrent pas d'avantage net suffisant après frais. La seule positive (mean_reversion, environ 1 % par
+  transaction sur environ 22 signaux) reste juste sous le seuil d'aversion au risque, même en profil Agressif.
+- Aucune transaction n'est forcée et aucune protection n'est retirée. Le robot pourra acheter quand une stratégie
+  montrera un avantage plus net, ou quand son historique deviendra plus fourni (plus de signaux indépendants, donc
+  moins d'incertitude et moins de rétrécissement).
