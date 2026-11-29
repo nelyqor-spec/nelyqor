@@ -88,6 +88,8 @@ services:
       - news_data:/news:ro    # actualités du service « news » : LECTURE SEULE (refonte graphique)
       - lab:/lab:ro  # rapport du laboratoire, lecture seule
       - laboratoire_data:/laboratoire:ro  # laboratoire continu (mise à jour « Stratégies ») : LECTURE SEULE
+      # PATCH 8 : état publié par l'agent de mise à jour de l'HÔTE — LECTURE SEULE (aucun socket Docker, aucun accès système)
+      - ${NELYQOR_MAJ_DIR:-/var/lib/nelyqor/maj}:/maj:ro
     # aucun accès à engine_data (base du moteur) ni à engine_state
     secrets:
       - owner_password_hash

@@ -20,6 +20,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -88,7 +89,9 @@ OFFICIAL_REST_URL = "https://api.bitvavo.com/v2"
 OFFICIAL_WS_PREFIX = "wss://ws.bitvavo.com/"
 AUTH_REFRESH_MS = 5_000  # soldes relus chez Bitvavo à chaque cycle de décision (au plus une fois par 5 s)
 KNOWN_COMMANDS = {"pause", "emergency_stop", "resume", "activate_real", "deactivate_real", "liquidation_estimate",
-                  "liquidation_confirm", "ack_flow", "set_profile", "add_sim_capital", "set_filters"}
+                  "liquidation_confirm", "ack_flow", "set_profile", "add_sim_capital", "set_filters",
+                  "update_request"}
+MAJ_DEMANDE_TTL_MS = 15 * 60_000  # PATCH 8 : une demande de mise à jour non prise par l'agent de l'hôte expire
 # ajout de capital FICTIF (simulation seulement) : bornes par apport et sur le cumul des apports fictifs
 SIM_DEPOSIT_MIN_EUR = D("1")
 SIM_DEPOSIT_MAX_EUR = D("100000")
@@ -728,6 +731,8 @@ class Engine:
                 elif c == "ack_flow":
                     res = self.ack_flow(str(payload["flow_id"]), str(payload.get("note", "rapproché manuellement"))[:500],
                                         payload)
+                elif c == "update_request":
+                    res = self.update_request(payload)
                 elif c == "set_profile":
                     res = self.set_profile(payload.get("profil"), actor)
                 elif c == "add_sim_capital":
@@ -770,6 +775,33 @@ class Engine:
             else:
                 self.db.kv_set("used_command_nonces", used, self.clock.now_ms())
         return why
+
+    # ------------------------------------------------------------ PATCH 8 : mise à jour demandée depuis l'iPhone
+    def update_request(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Le moteur ne met RIEN à jour lui-même (aucun accès à Docker ni au système) : il vérifie la signature du
+        propriétaire (mot de passe et code déjà revérifiés par l'API), puis conserve la demande dans SA base. L'agent de
+        mise à jour de l'hôte la lit, revérifie la signature et l'approbation de la version, et l'exécute. Une seule
+        demande à la fois ; aucune commande arbitraire : seul un identifiant de commit (40 hexadécimaux) est accepté."""
+        sf = payload.get("sig_fields")
+        fields: dict[str, Any] = sf if isinstance(sf, dict) else {}
+        commit = str(fields.get("commit") or "")
+        if not re.fullmatch(r"[0-9a-f]{40}", commit) or payload.get("commit") != commit:
+            return {"ok": False, "reasons": ["version invalide : identifiant de commit complet (40 caractères) attendu"]}
+        if not payload.get("password_ok"):
+            return {"ok": False, "reasons": ["ré-authentification du propriétaire requise"]}
+        why = self._verify_signed("update_request", payload)
+        if why is not None:
+            return {"ok": False, "reasons": [why]}
+        now = self.clock.now_ms()
+        cur = self.db.kv_get("maj_demande") or {}
+        if cur and now - int(cur.get("ts", 0)) < MAJ_DEMANDE_TTL_MS:
+            return {"ok": False, "reasons": ["une demande de mise à jour est déjà en attente ou en cours"]}
+        demande = {"id": str(payload["sig_nonce"])[:64], "commit": commit, "ts": now,
+                   "signature": {k: payload.get(k) for k in ("signature", "sig_ts", "sig_nonce", "sig_fields")}}
+        self.db.kv_set("maj_demande", demande, now)
+        self.notifier.notify("securite", f"Mise à jour demandée par le propriétaire : version {commit[:12]}",
+                             dedup_key=f"maj-{demande['id']}")
+        return {"ok": True, "note": "demande transmise au service de mise à jour du serveur ; suivez la progression ici"}
 
     # ------------------------------------------------------------ profil de stratégie et capital fictif
     def profile(self) -> P.Profil:

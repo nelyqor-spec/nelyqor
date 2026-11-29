@@ -75,6 +75,10 @@ class LiquidationBody(ReauthBody, SignedFields):
     estimate_id: str = Field(max_length=64)
 
 
+class MajBody(ReauthBody, SignedFields):
+    commit: str = Field(pattern=r"^[0-9a-f]{40}$")
+
+
 class AckFlowBody(SignedFields):
     flow_id: str = Field(max_length=128)
     note: str = Field(default="", max_length=500)
@@ -548,6 +552,21 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                                                **body.model_dump(include={"signature", "sig_ts", "sig_nonce", "sig_fields"})},
                        request)
 
+    # ------------------------------------------------------------ PATCH 8 : mises à jour depuis l'iPhone
+    @app.get("/api/mises_a_jour")
+    def mises_a_jour(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """État publié par l'agent de mise à jour de l'HÔTE (fichier monté en lecture seule). L'API n'a accès ni à Docker
+        ni au système : elle ne fait que relayer une demande signée au moteur, qui la transmet à l'agent."""
+        return lire_etat_maj(Path(os.environ.get("NELYQOR_MAJ_ETAT", "/maj/etat.json")))
+
+    @app.post("/api/control/mise_a_jour")
+    def mise_a_jour(body: MajBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
+        if not auth.verify_reauth(body.password, ip_of(request), body.code):
+            raise HTTPException(401, "ré-authentification échouée")
+        return command("update_request", {"password_ok": True, "commit": body.commit,
+                                          **body.model_dump(include={"signature", "sig_ts", "sig_nonce", "sig_fields"})},
+                       request)
+
     @app.post("/api/control/profil")
     def set_profil(body: ProfilBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
         return command("set_profile", {"profil": body.profil}, request)
@@ -668,6 +687,21 @@ def _meminfo() -> dict[str, float] | None:
 
 def _months_since(ts_ms: int) -> float:
     return max(0.0, (time.time() * 1000 - ts_ms) / (30.44 * 86_400_000))
+
+
+def lire_etat_maj(path: Path) -> dict[str, Any]:
+    try:
+        if path.stat().st_size > 512 * 1024:
+            raise ValueError("état trop volumineux")
+        d = json.loads(path.read_text())
+        if not isinstance(d, dict):
+            raise ValueError("format inattendu")
+        return {**d, "service_installe": True}
+    except FileNotFoundError:
+        return {"service_installe": False, "note": "service de mise à jour non installé sur le serveur "
+                "(docs/MISE_A_JOUR_IPHONE.md, installation initiale)"}
+    except Exception as e:  # noqa: BLE001
+        return {"service_installe": True, "erreur": f"état illisible ({type(e).__name__})"}
 
 
 def _twr_series(snaps: list[dict[str, Any]], flows: list[Any]) -> list[tuple[int, Decimal, Decimal]]:

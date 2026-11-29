@@ -1,10 +1,10 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261130-1";
-import { ICON, LOGO } from "./icons.js?v=20261130-1";
-import { signCommand } from "./sig.js?v=20261130-1";
-import { IMPACT, IMPORTANCE, MAJORS_N, PERIODES, badgeColor, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261130-1";
-import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261130-1";
+import { DEMO } from "./demo.js?v=20261130-2";
+import { ICON, LOGO } from "./icons.js?v=20261130-2";
+import { signCommand } from "./sig.js?v=20261130-2";
+import { IMPACT, IMPORTANCE, MAJORS_N, PERIODES, badgeColor, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261130-2";
+import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261130-2";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -130,6 +130,53 @@ function chart(points) {
     <polygon fill="url(#${id})" points="0,110 ${line} 300,110"/><polyline fill="none" stroke="${col}" stroke-width="2.2" vector-effect="non-scaling-stroke" points="${line}"/></svg>
     <div class="chart-axis"><span>min ${eur(lp.min)}</span><span>max ${eur(lp.max)}</span></div>`;
 }
+// PATCH 8 — mises à jour depuis l'iPhone : versions, modifications, installation signée, progression, historique
+const MAJ_RES = { reussie: ["ok", "Réussie"], echec_restauree: ["inc", "Échec — version précédente restaurée"], refusee: ["inc", "Refusée"],
+  echec_intervention: ["inc", "Échec — intervention requise"], en_cours: ["sim", "En cours"] };
+const MAJ_HIST = { ok: "réussie", "echec-retour-auto-ok": "échec, restaurée", "echec-retour-auto-ECHEC": "échec, intervention requise",
+  "echec-construction": "construction impossible", "refus-sauvegarde": "sauvegarde impossible", "retour-ok": "retour manuel", "retour-ECHEC": "retour en échec" };
+function majCard(m) {
+  ui.majEnCours = !!(m && m.en_cours);
+  ui.maj = m;
+  const head = `<div class="card" id="maj"><div class="card-t">${ICON.server}<span class="grow">Mises à jour</span></div>`;
+  if (!m) return `${head}<p class="mute">État des mises à jour indisponible.</p></div>`;
+  if (!m.service_installe) return `${head}<p class="mute">${esc(m.note || "Service de mise à jour non installé sur le serveur.")}</p></div>`;
+  const i = m.installee || {}, d = m.disponible || {}, der = m.derniere, pr = m.progression || {};
+  const v = (x) => x && x.court ? `<b>${esc(x.court)}</b> <span class="mute">${esc((x.date || "").slice(0, 10))}</span>` : "—";
+  const res = der && MAJ_RES[der.resultat];
+  return `${head}
+    <div class="row"><span>Version installée</span><span>${v(i)}</span></div>
+    <div class="row"><span>Dernière version approuvée</span><span>${v(d)}</span></div>
+    ${d.sujet ? `<p class="reason">${esc(d.sujet)} — publiée le ${esc((d.date || "").replace("T", " à ").slice(0, 19))}</p>` : ""}
+    ${m.en_cours ? `<div class="maj-prog"><div class="row"><span>Installation en cours</span><b>${esc(pr.n || 0)}/${esc(pr.sur || 4)}</b></div>
+      <div class="bar"><i style="width:${Math.round(100 * (pr.n || 0) / (pr.sur || 4))}%"></i></div><p class="reason">${esc(pr.etape || "")}</p>
+      <p class="reason">Les positions restent protégées ; les données ne sont pas effacées. Retour automatique en cas d'échec.</p></div>`
+    : d.a_jour ? `<p class="reason">Le serveur est à jour.</p>`
+    : `${(d.modifications || []).length ? `<details><summary>${d.modifications.length} modification(s)</summary><ul class="why">${d.modifications.map((x) => `<li><span class="mute">${esc(x.commit)}</span> ${esc(x.sujet)}</li>`).join("")}</ul></details>` : ""}
+       <p class="reason ${d.approuvee ? "" : "bad"}">${esc(d.approbation || "")}</p>
+       ${d.approuvee && d.commit ? `<button class="btn primary" id="btn-maj" data-commit="${esc(d.commit)}">Installer la mise à jour</button>` : ""}`}
+    ${res ? `<div class="row"><span>Dernière demande</span><span class="pill ${res[0]}">${esc(res[1])}</span></div>${der.raison ? `<p class="reason">${esc(der.raison)}</p>` : ""}` : ""}
+    ${(m.historique || []).length ? `<details><summary>Historique des mises à jour</summary>${m.historique.slice(0, 10).map((h) => `<div class="row"><span class="mute">${esc(h.date.slice(0, 16).replace("T", " "))}</span><span>${esc(h.de)} → ${esc(h.vers)} · ${esc(MAJ_HIST[h.statut] || h.statut)}</span></div>`).join("")}</details>` : ""}
+    <p class="reason">Version vérifiée (branche principale de GitHub et tests réussis), sauvegarde avant installation, trading réel jamais activé par une mise à jour.</p></div>`;
+}
+function bindMaj(cmd) {
+  const b = $("#btn-maj");
+  if (!b) return;
+  b.onclick = () => {
+    const commit = b.dataset.commit, court = commit.slice(0, 12);
+    sheet(`<h2>Installer la version ${esc(court)} ?</h2><p>Le serveur fait une sauvegarde vérifiée, installe la version, redémarre les services puis contrôle leur fonctionnement. En cas d'échec, l'ancienne version est restaurée automatiquement.</p>
+      <p class="reason">Interruption de quelques minutes. Capital, positions, historique et protections sont conservés. Le trading réel reste désactivé.</p>
+      <input id="maj-pw" type="password" placeholder="Mot de passe" autocomplete="current-password"><input id="maj-code" inputmode="numeric" autocomplete="one-time-code" placeholder="Code à 6 chiffres (si double authentification)"><input id="maj-sp" type="password" placeholder="Phrase de signature (jamais envoyée)" autocomplete="off"><input id="maj-cf" placeholder="Tapez INSTALLER">
+      <button class="btn primary" id="maj-go">Confirmer l'installation</button>`, "Annuler");
+    $("#maj-go").onclick = () => run(async () => {
+      if ($("#maj-cf").value.trim() !== "INSTALLER") return sheet(`<p class="bad">Confirmation incorrecte : tapez INSTALLER.</p>`);
+      const fields = { commit };
+      const sig = await signed("update_request", fields, $("#maj-sp").value, $("#maj-pw").value);
+      await cmd("/api/control/mise_a_jour", { password: $("#maj-pw").value, code: $("#maj-code").value, confirmation: "INSTALLER", commit, ...sig });
+    });
+  };
+}
+
 // PATCH 7 — courbe du capital : ligne fine, dégradé discret, référence au capital initial (+ apports), repères des
 // achats (▲) et ventes (▼), lecture tactile du montant, de la date et de l'heure. Données réelles uniquement.
 let courbeCur = null;
@@ -474,6 +521,7 @@ const views = {
   },
   async reglages() {
     const st = lastStatus || await api("/api/status");
+    const maj = await api("/api/mises_a_jour").catch(() => null);
     return `${pageHead(icoBox(ICON.settings), "Réglages", "Robot, sécurité et apparence", "")}
     <div class="card"><div class="card-t">${ICON.robot}<span class="grow">Commandes du robot</span></div>
       <div class="row"><span>État</span>${statePill(st.etat)}</div>
@@ -487,6 +535,7 @@ const views = {
       <p class="reason">${ICON.info.replace("<svg", '<svg style="width:14px;height:14px;vertical-align:-2px"')} Aucun dépôt ni retrait n'est possible depuis le robot. Les apports se font manuellement sur Bitvavo.</p></div>
     <div class="card"><div class="card-t">${ICON.palette}<span class="grow">Apparence</span>${q("theme")}</div>
       <div class="seg" id="theme">${["auto", "clair", "sombre"].map((t) => `<button class="btn ${theme() === t ? "primary" : ""}" data-theme-set="${t}">${t[0].toUpperCase() + t.slice(1)}</button>`).join("")}</div></div>
+    ${majCard(maj)}
     <h2>Sécurité du compte</h2>
     ${await securityCard()}
     <div class="card"><div class="card-t">${ICON.server}<span class="grow">Serveur</span></div>
@@ -713,6 +762,7 @@ function bind() {
   }; });
   bindHelp($("#view"));
   bindCourbe();
+  bindMaj(cmd);
   bindSecurity();
   bindLists();
   // ---- onglet Stratégies : profil, piliers, filtres validés, capital fictif
@@ -838,6 +888,7 @@ function start() {
   document.querySelectorAll(".tabs [data-tab]").forEach((b) => { b.onclick = () => go(b.dataset.tab); });
   render();
   setInterval(() => { if (tab === "accueil" && $("#sheet").hidden) render(); }, 30000);
+  setInterval(() => { if (tab === "reglages" && ui.majEnCours && $("#sheet").hidden) render(); }, 5000);  // progression
 }
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});

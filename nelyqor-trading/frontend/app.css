@@ -315,3 +315,7 @@ ul.why { margin: 6px 0; padding-left: 18px; } ul.why li { margin: 4px 0; line-he
 .card.news.open .news-chev { transform: rotate(90deg); }
 .news-more { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 6px; }
 .news-more .reason { margin: 6px 0; } ul.why.resume li { font-size: 14px; }
+
+/* PATCH 8 — progression de la mise à jour */
+.maj-prog .bar { height: 6px; border-radius: 3px; background: rgba(127, 127, 127, .2); overflow: hidden; margin: 6px 0; }
+.maj-prog .bar i { display: block; height: 100%; background: #34d399; transition: width .4s; }
