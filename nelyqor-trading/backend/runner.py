@@ -81,6 +81,24 @@ KNOWN_COMMANDS = {"pause", "emergency_stop", "resume", "activate_real", "deactiv
                   "liquidation_confirm", "ack_flow"}
 
 
+
+def display_fields(st: MarketState, df: Any) -> dict[str, Any]:
+    """Champs d'AFFICHAGE de l'onglet Marchés (refonte graphique) : prix, variation 24 h (ticker Bitvavo) et
+    mini-graphique (clôtures 1 h des 48 dernières heures, si les bougies sont déjà chargées). Lecture seule de
+    données existantes : n'intervient dans aucune décision, aucun calcul de risque ni d'ordre. Absent = None."""
+    out: dict[str, Any] = {"base": st.info.base, "price": None, "variation_24h": None, "sparkline": None}
+    try:
+        if st.last_price:
+            out["price"] = float(st.last_price)
+            if st.open_24h and st.open_24h > 0:
+                out["variation_24h"] = round(float(st.last_price / st.open_24h - 1), 6)
+        if df is not None and len(df) >= 2:
+            closes = [float(x) for x in df["close"].iloc[-48:]]
+            out["sparkline"] = [float(f"{x:.6g}") for x in closes]
+    except Exception:  # noqa: BLE001 — un champ d'affichage ne doit jamais faire échouer le cycle
+        log.warning("champs d'affichage indisponibles", extra={"data": {"market": st.info.market}})
+    return out
+
 class Engine:
     def __init__(self, settings: Settings, db: Database, rest: Any, clock: Clock | None = None,
                  limits: HardLimits | None = None, state_key: bytes | None = None,
@@ -409,6 +427,7 @@ class Engine:
             if st:
                 st.last_price = D(t["last"]) if t.get("last") else st.last_price
                 st.quote_volume_24h = D(t.get("volumeQuote") or 0)
+                st.open_24h = D(t["open"]) if t.get("open") else st.open_24h  # affichage seulement
         if vols:
             self.last_ticker_ms = now
 
@@ -1105,7 +1124,7 @@ class Engine:
                 el.reasons.append(f"flux WebSocket : {ws}")
             row: dict[str, Any] = {"market": mk, "eligible": el.eligible, "reasons": el.reasons,
                                    "spread_bps": float(spread_bps(st.best_bid, st.best_ask) or 0),
-                                   "volume_24h_eur": float(st.quote_volume_24h)}
+                                   "volume_24h_eur": float(st.quote_volume_24h), **display_fields(st, self.candles.get(mk))}
             df = self.candles.get(mk)
             if el.eligible and df is not None:
                 ob = self.paper.books.get(mk) if self.paper else None

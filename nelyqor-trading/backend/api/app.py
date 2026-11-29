@@ -293,6 +293,12 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         return {"maj": paris_str(sc["ts"]) if sc.get("ts") else None, "rows": sc["rows"],
                 "note": "Scores et estimations non calibrés sauf mention contraire."}
 
+    @app.get("/api/actualites")
+    def actualites(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """Actualités détectées par le service `news` (refonte graphique), lues sur son volume en LECTURE SEULE.
+        Contenu externe = DONNÉE : revalidé ici (types, longueurs, liens HTTPS seulement), jamais interprété."""
+        return read_news(Path(os.environ.get("NELYQOR_NEWS_FILE", "/news/actualites.json")))
+
     @app.get("/api/bilan")
     def bilan_simulation(_: Any = Depends(require_session)) -> dict[str, Any]:
         """Bilan financier de la simulation et apprentissage EN OMBRE (phase 8), calculés par le moteur (1/h)."""
@@ -570,3 +576,45 @@ def _twr_series(snaps: list[dict[str, Any]], flows: list[Any]) -> list[tuple[int
 
 
 app = create_app() if os.environ.get("NELYQOR_ROLE") == "api" else None
+
+
+_IMPACTS = {"positif", "negatif", "neutre", "indetermine"}
+_IMPORTANCES = {"elevee", "moyenne", "faible"}
+
+
+def read_news(path: Path) -> dict[str, Any]:
+    vide = {"disponible": False, "actualites": [], "regles": {},
+            "note": "Aucune actualité collectée pour l'instant (service « news » arrêté ou en démarrage)."}
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return vide
+    if not isinstance(raw, dict) or not isinstance(raw.get("actualites"), list):
+        return vide
+
+    def txt(v: Any, n: int) -> str:
+        return v[:n] if isinstance(v, str) else ""
+
+    def lst(v: Any, n: int, m: int) -> list[str]:
+        return [x[:m] for x in v if isinstance(x, str)][:n] if isinstance(v, list) else []
+
+    out = []
+    for c in raw["actualites"][:150]:
+        if not isinstance(c, dict) or not txt(c.get("titre"), 300):
+            continue
+        url = txt(c.get("url"), 2048)
+        out.append({
+            "id": txt(c.get("id"), 64), "titre": txt(c.get("titre"), 300),
+            "url": url if url.startswith("https://") else None, "source": txt(c.get("source"), 120),
+            "editeurs": lst(c.get("editeurs"), 6, 120),
+            "date_ms": c["date_ms"] if isinstance(c.get("date_ms"), int) else None,
+            "date_type": txt(c.get("date_type"), 60), "cryptos": lst(c.get("cryptos"), 12, 16),
+            "themes": lst(c.get("themes"), 8, 40), "extrait": txt(c.get("extrait"), 600),
+            "impact": c.get("impact") if c.get("impact") in _IMPACTS else "indetermine",
+            "importance": c.get("importance") if c.get("importance") in _IMPORTANCES else "faible",
+            "analyse": lst(c.get("analyse"), 8, 200),
+        })
+    regles: dict[str, Any] = raw["regles"] if isinstance(raw.get("regles"), dict) else {}
+    return {"disponible": True, "genere_ms": raw.get("genere_ms") if isinstance(raw.get("genere_ms"), int) else None,
+            "actualites": out, "regles": {k: txt(v, 400) for k, v in regles.items() if isinstance(k, str)},
+            "note": "Actualités publiques collectées automatiquement ; aucune n'influence les décisions de trading."}
