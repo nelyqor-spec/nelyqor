@@ -36,7 +36,7 @@ import pandas as pd  # noqa: E402
 
 from backend.core.config import load_strategy_params  # noqa: E402
 from backend.research.backtest import BTConfig, run_backtest  # noqa: E402
-from backend.strategies.base import build_strategies  # noqa: E402
+from backend.strategies.base import Signals, Strategy, build_strategies  # noqa: E402
 from backend.strategies.court_terme import SelonRegime, bougies_superieures, candidates  # noqa: E402
 
 DAY = 86_400_000
@@ -64,6 +64,22 @@ async def telecharger(rang: int, n: int, jours: int, root: Path) -> dict[str, pd
     finally:
         await rest.client.aclose()
     return {m: store.load_real(m, "5m") for m in marches}
+
+
+class Propre(Strategy):
+    """Enveloppe de l'étude : force du signal sans valeur manquante (trous de cotation des marchés alignés), signaux
+    inchangés. Évite une erreur du simulateur figé sur une force NaN."""
+
+    def __init__(self, inner: Any) -> None:
+        super().__init__({})
+        self.inner, self.name = inner, inner.name
+
+    def bt(self) -> dict[str, float]:
+        return self.inner.bt() if hasattr(self.inner, "bt") else {}
+
+    def signals(self, df: pd.DataFrame) -> Signals:
+        s = self.inner.signals(df)
+        return Signals(s.entry, s.exit, np.clip(np.nan_to_num(s.strength, nan=0.0), 0, 1), s.max_bars)
 
 
 def aligner(data: dict[str, pd.DataFrame], minutes: int) -> dict[str, pd.DataFrame]:
@@ -158,7 +174,7 @@ def main() -> int:
             variantes.append((f"{s.name}+regime@{mn}", SelonRegime(s), mn))
     resultats: dict[str, Any] = {}
     for nom, s, mn in variantes:
-        r = {g: evaluer(d, s, mn, fin) for g, d in groupes.items()}
+        r = {g: evaluer(d, Propre(s), mn, fin) for g, d in groupes.items()}
         syn = {g: synthese(v) for g, v in r.items()}
         ok, manque = valide(syn["inedits"])
         for v in r.values():
