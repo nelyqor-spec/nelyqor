@@ -85,7 +85,19 @@ class Propre(Strategy):
 def aligner(data: dict[str, pd.DataFrame], minutes: int) -> dict[str, pd.DataFrame]:
     frames = {m: (d if minutes == 5 else bougies_superieures(d, minutes)) for m, d in data.items() if len(d)}
     idx = sorted(set().union(*(set(f.index) for f in frames.values())))
-    return {m: f.reindex(idx) for m, f in frames.items()}  # NaN = pas de cotation : aucun prix inventé
+    out = {}
+    for m, f in frames.items():
+        g = f.reindex(idx)
+        # trou INTERNE (aucune transaction pendant la bougie chez Bitvavo) = bougie plate au dernier prix, volume 0 ;
+        # avant la cotation et après la dernière bougie : NaN (aucun prix inventé, aucune transaction possible)
+        a, b = g["close"].first_valid_index(), g["close"].last_valid_index()
+        inner = (g.index >= a) & (g.index <= b)
+        c = g["close"].where(~inner, g["close"].ffill())
+        for k in ("open", "high", "low"):
+            g[k] = g[k].where(g[k].notna() | ~inner, c)
+        g["close"], g["volume"] = c, g["volume"].where(g["volume"].notna() | ~inner, 0.0)
+        out[m] = g
+    return out
 
 
 def mesurer(res: Any, jours: float) -> dict[str, Any]:
