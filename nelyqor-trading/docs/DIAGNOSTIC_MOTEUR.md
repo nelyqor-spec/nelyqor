@@ -72,3 +72,51 @@ Fréquence mesurée des baisses sur 24 h (44 955 fenêtres) : ≤ −10 % : 0,98
 - Aucune transaction n'est forcée et aucune protection n'est retirée. Le robot pourra acheter quand une stratégie
   montrera un avantage plus net, ou quand son historique deviendra plus fourni (plus de signaux indépendants, donc
   moins d'incertitude et moins de rétrécissement).
+
+## PATCH 4 — gestion active du risque : avant / après (rejeu du 29/11/2026, 100 € fictifs)
+
+Les paramètres sont fixés a priori, sans réglage sur ces fenêtres. Le rejeu achète au marché à l'ouverture suivante,
+avec 0,25 % de frais et 5 points de base de glissement par exécution. Le résultat net inclut les positions encore
+ouvertes en fin de fenêtre, valorisées au dernier cours.
+
+**A. Les 30 jours déjà étudiés** (12 marchés les plus liquides)
+
+| Profil | Achats | Ventes | Gains réalisés | Pertes réalisées | Résultat net | Perte max | Investi (moyenne) |
+|---|---|---|---|---|---|---|---|
+| Prudent (avant = après) | 0 | 0 | 0 | 0 | 0 % | 0 % | 0 |
+| Équilibré avant | 0 | 0 | 0 | 0 | 0 % | 0 % | 0 |
+| Équilibré après | 2 | 2 | 0,00 € | −0,38 € | −0,38 % | −0,6 % | 15,57 € (7,79 €) |
+| Dynamique avant | 0 | 0 | 0 | 0 | 0 % | 0 % | 0 |
+| Dynamique après | 6 | 6 | 0,00 € | −1,37 € | −1,37 % | −1,7 % | 53,83 € (8,97 €) |
+| Agressif avant | 0 | 0 | 0 | 0 | 0 % | 0 % | 0 |
+| Agressif après | 11 | 11 | 0,00 € | −2,38 € | −2,38 % | −2,7 % | 86,60 € (7,87 €) |
+
+Motifs de refus, après le patch, en profil Agressif : historique insuffisant 175, espérance négative 133, montant sous
+le minimum 38, risque (objectif J) 31.
+
+**B. Données inédites** (marchés de rang 13 à 24, fenêtre de 30 jours terminée il y a 60 jours)
+
+| Profil | Achats | Ventes | Gains réalisés | Pertes réalisées | Résultat net | Perte max | Investi (moyenne) |
+|---|---|---|---|---|---|---|---|
+| Prudent (avant = après) | 0 | 0 | 0 | 0 | 0 % | 0 % | 0 |
+| Équilibré avant | 0 | 0 | 0 | 0 | 0 % | 0 % | 0 |
+| Équilibré après | 3 | 1 | 0,00 € | −0,23 € | +0,49 % | −1,5 % | 15,00 € (5,00 €) |
+| Dynamique avant | 0 | 0 | 0 | 0 | 0 % | 0 % | 0 |
+| Dynamique après | 4 | 1 | 0,00 € | −0,24 € | +5,54 % | −4,6 % | 20,00 € (5,00 €) |
+| Agressif avant | 0 | 0 | 0 | 0 | 0 % | 0 % | 0 |
+| Agressif après | 11 | 8 | 0,05 € | −1,57 € | +5,65 % | −5,7 % | 57,02 € (5,18 €) |
+
+Motifs de refus, après le patch, en profil Agressif : espérance négative 419, historique insuffisant 248, risque 92,
+montant sous le minimum 72, plafonds (3 positions au plus) 18, comparateur 19.
+
+**Lecture honnête.**
+- Le patch atteint son but mécanique. Le robot ne refuse plus systématiquement : il investit des montants réduits
+  (5 à 9 € en moyenne), proportionnés au profil. Prudent ne change pas, le mode réel non plus.
+- Sur les 30 jours étudiés, toutes les transactions fermées sont perdantes, frais compris. La perte reste petite,
+  parce que les montants sont réduits : −0,4 % à −2,4 % du capital fictif.
+- Sur les données inédites, le résultat est positif (+0,5 % à +5,7 %). Il vient surtout de positions encore ouvertes
+  en fin de fenêtre (gain latent) : les ventes réalisées sont presque toutes perdantes.
+- Ce n'est donc **pas** une preuve de rentabilité : deux fenêtres de 30 jours, trop peu de transactions. Le profil
+  Équilibré reste la valeur par défaut.
+- Beaucoup de signaux restent refusés à juste titre, faute d'espérance positive : momentum et breakout sont négatifs
+  après frais sur les deux fenêtres.
