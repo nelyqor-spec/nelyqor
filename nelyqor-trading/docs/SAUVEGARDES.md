@@ -80,6 +80,9 @@ La phrase des sauvegardes, les mots de passe et les clés **ne sont jamais envoy
 
 ## 3. Mettre à jour sans réinstaller ni perdre de données
 
+> Procédure complète, étape par étape, avec photographie du capital, de l'historique et des positions, sauvegarde
+> chiffrée de la configuration, vérifications avant/après et retour arrière : **`docs/MISE_A_JOUR_VPS.md`**.
+
 ```bash
 sudo scripts/mise_a_jour.sh --verifier    # ce qui est disponible (rien n'est modifié)
 sudo scripts/mise_a_jour.sh --appliquer   # met à jour vers la dernière version validée (branche main)
