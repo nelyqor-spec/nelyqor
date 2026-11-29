@@ -94,6 +94,9 @@ class FiltresBody(BaseModel):
 
 
 COMMAND_RETENTION_MS = 7 * 86_400_000
+COURBE_PERIODES: dict[str, int | None] = {"24h": 86_400_000, "7j": 7 * 86_400_000, "30j": 30 * 86_400_000,
+                                          "90j": 90 * 86_400_000, "tout": None}
+COURBE_POINTS = 360  # au plus ~360 points par courbe (iPhone : léger et lisible)
 
 
 def create_app(settings: Settings | None = None, auth: AuthManager | None = None, display: ReadOnlyView | None = None,
@@ -299,6 +302,41 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                 "protections": database.kv_get(f"protections_{mode}", {}),
                 "protections_reelles": database.kv_get("protections_real", {}),
                 "donnees": "réelles" if mode == "real" else "simulation · paper trading"}
+
+    @app.get("/api/portfolio/courbe")
+    def courbe(periode: str = "7j", _: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 7 — courbe du capital : UNIQUEMENT les instantanés enregistrés par le moteur (aucun point interpolé ni
+        lissé, aucune fluctuation inventée). Un point par intervalle = le DERNIER instantané réel de l'intervalle.
+        `ref` = capital initial + apports/retraits enregistrés jusqu'à cet instant (ligne de référence) ;
+        `marqueurs` = achats et ventes réellement exécutés dans la période."""
+        hb = database.kv_get("engine_heartbeat") or {}
+        mode = hb.get("mode", "simulation")
+        now = int(time.time() * 1000)
+        dur = COURBE_PERIODES.get(periode)
+        if periode not in COURBE_PERIODES:
+            raise HTTPException(400, "période inconnue")
+        first = database.one("SELECT MIN(ts) t FROM equity_snapshots WHERE mode=?", (mode,))
+        start = now - dur if dur else int((first or {"t": None})["t"] or now)
+        bucket = max(60_000, (now - start) // COURBE_POINTS)
+        rows = database.q("SELECT e.ts, e.equity_eur FROM equity_snapshots e JOIN (SELECT MAX(ts) m FROM equity_snapshots "
+                          "WHERE mode=? AND ts>=? GROUP BY ts / ?) x ON e.ts = x.m WHERE e.mode=? ORDER BY e.ts",
+                          (mode, start, bucket, mode))
+        flows = database.q("SELECT ts, kind, value_eur FROM external_flows WHERE mode=? AND identified=1 ORDER BY ts", (mode,))
+        initial = s.initial_capital_eur if mode == "simulation" else D(0)
+        pts, net, i = [], D(0), 0
+        for r in rows:
+            while i < len(flows) and int(flows[i]["ts"]) <= int(r["ts"]):
+                net += D(flows[i]["value_eur"]) * (1 if flows[i]["kind"] == "deposit" else -1)
+                i += 1
+            pts.append({"t": int(r["ts"]), "v": str(r["equity_eur"]), "ref": str(initial + net)})
+        fills = database.q("SELECT ts, market, side, amount, price FROM fills WHERE mode=? AND ts>=? ORDER BY ts LIMIT 500",
+                           (mode, start))
+        marq = [{"t": int(f["ts"]), "cote": "achat" if f["side"] == "buy" else "vente", "marche": f["market"],
+                 "montant_eur": str((D(f["amount"]) * D(f["price"])).quantize(D("0.01"))), "prix": str(f["price"])}
+                for f in fills]
+        return {"periode": periode, "mode": mode, "debut_ms": start, "fin_ms": now, "intervalle_ms": bucket,
+                "capital_initial_eur": str(initial), "points": pts, "marqueurs": marq,
+                "source": "instantanés réels du moteur (1 par minute, 1 par jour au-delà de la rétention) — aucun point inventé"}
 
     @app.get("/api/markets")
     def markets(_: Any = Depends(require_session)) -> dict[str, Any]:

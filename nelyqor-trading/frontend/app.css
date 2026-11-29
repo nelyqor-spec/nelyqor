@@ -148,6 +148,18 @@ label.chk { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; f
 /* ---------------------------------------------------------------- graphiques */
 svg.chart { width: 100%; height: 130px; display: block; margin-top: 6px; overflow: visible; }
 svg.spark { width: 76px; height: 30px; display: block; flex: none; }
+.periodes { display: flex; gap: 4px; margin: 8px 0 2px; }
+.periodes button { flex: 1; min-height: 32px; border: 0; border-radius: 8px; background: transparent; color: var(--mute);
+  font: inherit; font-size: 13px; -webkit-tap-highlight-color: transparent; }
+.periodes button.on { background: rgba(127, 127, 127, .16); color: inherit; font-weight: 600; }
+.courbe-wrap { position: relative; }
+.courbe-tip { display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; font-size: 12px; color: var(--mute); min-height: 18px; }
+.courbe-tip b { color: inherit; font-size: 14px; }
+svg.courbe { touch-action: pan-y; -webkit-user-select: none; user-select: none; cursor: crosshair; }
+svg.courbe .ref { stroke: var(--mute); stroke-width: 1; opacity: .7; }
+svg.courbe .curseur { stroke: var(--mute); stroke-width: 1; }
+svg.courbe .mk.buy, .mk-l.buy, .courbe-tip .buy { fill: #60a5fa; color: #60a5fa; }
+svg.courbe .mk.sell, .mk-l.sell, .courbe-tip .sell { fill: #f59e0b; color: #f59e0b; }
 .chart-axis { display: flex; justify-content: space-between; font-size: 12px; color: var(--mute); margin-top: 2px; }
 
 /* ---------------------------------------------------------------- listes (marchés, transactions, actualités) */

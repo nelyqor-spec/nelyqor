@@ -43,6 +43,8 @@ MODEL_SHA256 = os.environ.get("NELYQOR_MODELE_TRADUCTION_SHA256", MODEL_SHA256_E
 MODEL_MAX_BYTES = 300 * 1024 * 1024
 RETRY_AFTER_S = 6 * 3600
 MOTEUR = "argos-translate en→fr 1.9 (local, CTranslate2)"
+# PATCH 7 : contrôles renforcés (termes protégés, anglais résiduel, typographie) -> anciennes entrées retraduites
+CACHE_VERSION = "v2"
 
 
 class Traducteur(Protocol):
@@ -65,6 +67,72 @@ def _nombres(t: str) -> list[str]:
     return out
 
 
+# PATCH 7 — noms propres et termes financiers à conserver TELS QUELS (jamais traduits : « Chainlink » ne doit pas
+# devenir « lien de chaîne », ni « Tether » « attache ») ; les tickers en capitales (BTC, ETH, SOL…) aussi.
+TERMES_PROTEGES = (
+    "Bitcoin", "Ethereum", "Ether", "Solana", "Cardano", "Polkadot", "Chainlink", "Ripple", "XRP", "Tether", "Dogecoin",
+    "Shiba Inu", "Avalanche", "Polygon", "Litecoin", "Uniswap", "Aave", "Arbitrum", "Optimism", "Celestia", "Toncoin",
+    "Tron", "Stellar", "Cosmos", "Near Protocol", "Sui", "Aptos", "Pepe", "Binance", "Coinbase", "Kraken", "Bitvavo",
+    "MicroStrategy", "Strategy", "BlackRock", "Grayscale", "Fidelity", "OpenSea", "MetaMask", "Bitfinex", "Bybit", "OKX",
+    "ETF", "ETFs", "DeFi", "NFT", "NFTs", "stablecoin", "stablecoins", "altcoin", "altcoins", "memecoin", "memecoins",
+    "staking", "airdrop", "halving", "layer 2", "SEC", "CFTC", "MiCA", "Fed", "Nasdaq", "S&P 500",
+)
+_TERME = re.compile(r"(?<![\w-])(" + "|".join(re.escape(t) for t in sorted(TERMES_PROTEGES, key=len, reverse=True))
+                    + r"|[A-Z]{2,6}(?:-[A-Z]{2,4})?)(?![\w-])")
+_EN_RESIDUEL = frozenset("the and of with from this that which will has have was were been says said amid into "
+                         "their its after before while".split())
+_FR_MOTS = frozenset("le la les un une des du de et est sont pour dans sur avec par au aux ce cette qui que "
+                     "selon après leur été être à il elle".split())
+
+
+def termes(texte: str) -> list[str]:
+    return _TERME.findall(texte or "")
+
+
+def anglais_residuel(t: str) -> bool:
+    """Vrai si une « traduction » contient encore des phrases anglaises (mélange français / anglais)."""
+    mots = [m.lower() for m in re.findall(r"[A-Za-zÀ-ÿ']+", t or "")]
+    if not mots:
+        return False
+    en = sum(1 for m in mots if m in _EN_RESIDUEL)
+    fr = sum(1 for m in mots if m in _FR_MOTS)
+    return en >= 2 and en * 2 >= fr or en >= 4
+
+
+def proteger(texte: str) -> tuple[str, list[str]]:
+    """Remplace chaque terme protégé par un repère neutre (copié tel quel par le modèle), restauré après."""
+    vus: list[str] = []
+
+    def rep(m: re.Match[str]) -> str:
+        vus.append(m.group(0))
+        return f"NQZ{len(vus) - 1}"
+    return _TERME.sub(rep, texte), vus
+
+
+def restaurer(texte: str, vus: list[str]) -> str | None:
+    """Rétablit les termes ; None si un repère a disparu ou a été dupliqué (traduction alors écartée)."""
+    for i in range(len(vus)):
+        if len(re.findall(rf"NQZ\s?{i}(?!\d)", texte)) != 1:
+            return None
+    return re.sub(r"NQZ\s?(\d+)", lambda m: vus[int(m.group(1))], texte)
+
+
+# corrections sûres de formulation (mot à mot connu du modèle -> usage financier français) et typographie française
+_GLOSSAIRE = ((r"\bpièces? stables?\b", "stablecoin"), (r"\bjalonnement\b", "staking"),
+              (r"\bfonds négociés? en bourse\b", "ETF"), (r"\bhaussier sur\b", "optimiste sur"),
+              (r"\bbaleines?\b(?= (?:de|du) (?:Bitcoin|BTC|Ether|ETH))", "gros détenteurs"))
+
+
+def polir(t: str) -> str:
+    for motif, rempl in _GLOSSAIRE:
+        t = re.sub(motif, rempl, t)
+    t = re.sub(r"\s+([:;?!])", "\u202f" + r"\1", t)       # espace fine insécable avant : ; ? !
+    t = re.sub(r"(?<=[^\s\u202f])([;?!])", "\u202f" + r"\1", t)
+    t = re.sub(r"\s+([,.])", r"\1", t)
+    t = re.sub(r"\s{2,}", " ", t).strip()
+    return t[:1].upper() + t[1:] if t else t
+
+
 def controle(source: str, traduction: str) -> str | None:
     """Renvoie None si la traduction est acceptable, sinon la raison du rejet."""
     t = (traduction or "").strip()
@@ -82,6 +150,11 @@ def controle(source: str, traduction: str) -> str | None:
     for x in src_n:
         if x not in dst_n:
             return f"nombre « {x} » absent de la traduction"
+    for x in termes(source):  # noms de cryptos, tickers et termes financiers conservés tels quels
+        if x.lower() not in t.lower():
+            return f"terme « {x} » altéré par la traduction"
+    if anglais_residuel(t):
+        return "traduction incomplète (anglais résiduel)"
     return None
 
 
@@ -98,7 +171,7 @@ class Cache:
 
     @staticmethod
     def cle(texte: str, langue: str = "en") -> str:
-        return hashlib.sha256(f"{langue}\x00{texte}".encode()).hexdigest()
+        return hashlib.sha256(f"{CACHE_VERSION}\x00{langue}\x00{texte}".encode()).hexdigest()
 
     def get(self, texte: str, langue: str = "en") -> str | None:
         r = self.c.execute("SELECT fr FROM t WHERE cle=?", (self.cle(texte, langue),)).fetchone()
@@ -151,12 +224,19 @@ def traduire_textes(textes: list[str], langue: str, traducteur: Traducteur | Non
             break  # reste « en_attente » : traduit au prochain passage (le cache garde l'acquis)
         src = textes[i].strip()
         try:
-            fr = traducteur.traduire([src])[0]
+            fr = polir(traducteur.traduire([src])[0])
+            why = controle(src, fr)
+            if why is not None and why.startswith("terme"):
+                # 2e essai : termes protégés par des repères neutres (le modèle les recopie), puis restaurés
+                masque, vus = proteger(src)
+                brut = restaurer(traducteur.traduire([masque])[0], vus)
+                if brut is not None:
+                    fr = polir(brut)
+                    why = controle(src, fr)
         except Exception as e:  # noqa: BLE001 — panne du moteur : original conservé, jamais d'invention
             log.warning("traduction en échec", extra={"data": {"err": type(e).__name__}})
             out[i] = {"fr": None, "statut": "indisponible"}
             continue
-        why = controle(src, fr)
         if why is not None:
             out[i] = {"fr": None, "statut": "rejetee", "raison": why}
             continue
@@ -303,14 +383,18 @@ def verifier(dest: Path) -> int:  # pragma: no cover - exécuté par le workflow
     m = ModeleLocal(d)
     temoins = ["Bitcoin rises above $100,000 as ETF inflows hit a record.",
                "Exchange XYZ hacked, 40 million in bitcoin stolen.",
-               "The SEC approved the first spot Ether ETF on Tuesday."]
+               "The SEC approved the first spot Ether ETF on Tuesday.",
+               "Chainlink and Polkadot rally as Tether expands its stablecoin reserves.",
+               "Solana staking ETF filing sparks optimism among altcoin traders.",
+               "Whales moved 12,000 BTC to Coinbase amid fears of a deeper correction."]
     from .langue import detecter
 
     ok = sha == MODEL_SHA256
     tout = []
     for s in temoins:
-        fr = m.traduire([s])[0]
-        why = controle(s, fr)
+        res = traduire_textes([s], "en", m, None)[0]
+        why = None if res["statut"] == "traduit" else res.get("raison", res["statut"])
+        fr = str(res["fr"] or "")
         print(f"{s!r} -> {fr!r} ; contrôle : {why or 'ok'}")
         ok = ok and why is None and "\u2581" not in fr
         tout.append(fr)

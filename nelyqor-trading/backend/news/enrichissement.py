@@ -190,6 +190,17 @@ def resume(titre_fr: str | None, extrait_fr: str | None, cryptos: list[str], imp
     return lignes[:4]
 
 
+def _langue_texte(texte: str, defaut: str) -> str:
+    from .traduction import anglais_residuel
+
+    lg = detecter(texte)
+    if lg == "inconnue":
+        lg = defaut
+    if lg == "fr" and anglais_residuel(texte):
+        lg = "en"
+    return lg
+
+
 def enrichir(feed: dict[str, Any], traducteur: Traducteur | None, cache: Cache | None, now_ms: int,
              budget_s: float = 120.0) -> dict[str, Any]:
     """Feed de `build_feed` -> feed d'affichage en français. Ne lève jamais pour une carte isolée."""
@@ -212,8 +223,12 @@ def enrichir(feed: dict[str, Any], traducteur: Traducteur | None, cache: Cache |
     for c in cartes:
         titre, extrait = str(c.get("titre") or ""), str(c.get("extrait") or "")
         langue = detecter(f"{titre}. {extrait}")
+        # PATCH 7 : langue évaluée PAR TEXTE (un titre français suivi d'un extrait anglais, ou l'inverse, donnait une
+        # carte mélangée) ; un texte « français » qui contient des phrases anglaises est traité comme anglais
+        lt, le = _langue_texte(titre, langue), _langue_texte(extrait, langue)
         reste = max(0.0, budget_s - (_t.monotonic() - t0))
-        tr = traduire_textes([titre, extrait], langue, traducteur, cache, budget_s=reste)
+        tr = (traduire_textes([titre], lt, traducteur, cache, budget_s=reste)
+              + traduire_textes([extrait], le, traducteur, cache, budget_s=max(0.0, budget_s - (_t.monotonic() - t0))))
         t_fr, e_fr = tr[0]["fr"], tr[1]["fr"]
         statut = tr[0]["statut"]
         stats[statut] = stats.get(statut, 0) + 1

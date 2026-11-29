@@ -249,3 +249,34 @@ Suite complète : 904 réussis, 1 ignoré (modèle de traduction réel, vérifi�
 **Limite.** Un achat limité exécuté en partie pour un très petit montant (carnet mince) peut encore laisser une quantité sous
 le minimum de stop. Elle est alors signalée tout de suite, jamais affichée protégée, puis protégée dès que le reste de l'ordre
 s'exécute ; l'ordre limité expire au bout de 15 minutes.
+
+## PATCH 7 — Graphique du capital et qualité des actualités (aucun changement du moteur ni des stratégies)
+
+**Graphique.**
+- Nouveau point d'accès en lecture seule `GET /api/portfolio/courbe?periode=24h|7j|30j|90j|tout`. Il ne renvoie **que** des
+  instantanés réels du moteur : un par intervalle, le dernier de l'intervalle, au plus environ 360 points. Aucun point n'est
+  interpolé, lissé ou inventé.
+- La ligne de référence vaut le capital initial plus les apports fictifs enregistrés. Les repères d'achat (▲) et de vente (▼)
+  sont les exécutions réelles de la période.
+- Courbe fine (1,6 px) avec un dégradé discret. Elle est verte si la performance de la période, apports exclus, est positive ou
+  nulle, rouge sinon.
+- Échelle : l'écart vertical couvre au moins 2 % du capital, référence incluse, donc une perte de quelques centimes reste petite.
+  L'abscisse suit le temps réel.
+- Toucher : montant, date, heure, et l'achat ou la vente à cet instant. Le défilement vertical de la page est conservé.
+- La période choisie est mémorisée. Le graphique s'actualise toutes les 30 s avec l'accueil.
+- Numéro de version du cache de l'application : 20261130-1.
+
+**Actualités.**
+- Langue détectée **par texte** : un titre français suivi d'un extrait anglais n'est plus affiché mélangé. Un texte « français »
+  contenant des phrases anglaises est traduit.
+- Contrôle « anglais résiduel » : une traduction encore mélangée est écartée et l'original est affiché, comme avant.
+- Noms de cryptos, tickers, plateformes et termes financiers (ETF, DeFi, staking, stablecoin, SEC…) doivent être conservés tels
+  quels. Sinon, un 2ᵉ essai protège ces termes par des repères neutres ; en cas d'échec, la traduction est écartée.
+- Typographie française (espaces fines avant : ; ? !) et quelques corrections sûres de vocabulaire (« pièce stable » →
+  stablecoin, « jalonnement » → staking…).
+- Cache versionné : les anciennes traductions, faites sans ces contrôles, sont refaites progressivement dans le budget de temps
+  habituel.
+- Sources, dates, liens originaux et impact (dont « Indéterminé ») inchangés. Aucun service payant.
+
+Tests : `tests/test_patch7_graphique_actus.py` (7 tests). Suite complète : 911 réussis, 1 ignoré. Le modèle de traduction réel
+est contrôlé par le workflow `nelyqor-traduction`, avec des phrases témoins difficiles (Chainlink, Tether, staking, BTC…).

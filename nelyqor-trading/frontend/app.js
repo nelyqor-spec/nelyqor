@@ -1,10 +1,10 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261129-2";
-import { ICON, LOGO } from "./icons.js?v=20261129-2";
-import { signCommand } from "./sig.js?v=20261129-2";
-import { IMPACT, IMPORTANCE, MAJORS_N, badgeColor, baseOf, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261129-2";
-import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261129-2";
+import { DEMO } from "./demo.js?v=20261130-1";
+import { ICON, LOGO } from "./icons.js?v=20261130-1";
+import { signCommand } from "./sig.js?v=20261130-1";
+import { IMPACT, IMPORTANCE, MAJORS_N, PERIODES, badgeColor, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261130-1";
+import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261130-1";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -130,6 +130,58 @@ function chart(points) {
     <polygon fill="url(#${id})" points="0,110 ${line} 300,110"/><polyline fill="none" stroke="${col}" stroke-width="2.2" vector-effect="non-scaling-stroke" points="${line}"/></svg>
     <div class="chart-axis"><span>min ${eur(lp.min)}</span><span>max ${eur(lp.max)}</span></div>`;
 }
+// PATCH 7 — courbe du capital : ligne fine, dégradé discret, référence au capital initial (+ apports), repères des
+// achats (▲) et ventes (▼), lecture tactile du montant, de la date et de l'heure. Données réelles uniquement.
+let courbeCur = null;
+function periodeCur() { try { return localStorage.getItem("periode") || "7j"; } catch (_) { return "7j"; } }
+const dateHeure = (t) => new Date(t).toLocaleString("fr-FR", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" });
+function courbe(c, repli) {
+  const per = periodeCur();
+  const tabs = `<div class="periodes" role="tablist" aria-label="Période">${PERIODES.map(([k, l]) => `<button type="button" role="tab" class="${k === per ? "on" : ""}" data-periode="${k}" aria-selected="${k === per}">${l}</button>`).join("")}</div>`;
+  if (!c) return tabs + chart(repli);
+  const W = 300, Hh = 120, g = courbeGeom(c.points, c.marqueurs, W, Hh);
+  courbeCur = g;
+  if (!g) return `${tabs}<p class="mute">Pas encore assez d'historique sur cette période.</p>`;
+  const col = g.up ? "#34d399" : "#fb7185";
+  const id = `g${++gradSeq}`;
+  const line = g.pts.map((p, i) => `${i ? "L" : "M"}${p[0]},${p[1]}`).join("");
+  const ref = g.refPts.map((p, i) => `${i ? "L" : "M"}${p[0]},${p[1]}`).join("");
+  const mk = g.marks.map((m) => m.cote === "achat"
+    ? `<path class="mk buy" d="M${m.x},${m.y + 3}l-3.5,6h7z"><title>Achat ${esc(m.marche)} ${esc(m.montant_eur)} €</title></path>`
+    : `<path class="mk sell" d="M${m.x},${m.y - 3}l-3.5,-6h7z"><title>Vente ${esc(m.marche)} ${esc(m.montant_eur)} €</title></path>`).join("");
+  const d = g.data[g.data.length - 1];
+  return `${tabs}<div class="courbe-wrap"><div class="courbe-tip" id="courbe-tip" aria-live="polite"><b>${eur(d.v)}</b><span>${esc(dateHeure(d.t))}</span></div>
+    <svg class="chart courbe" id="courbe" viewBox="0 0 ${W} ${Hh}" preserveAspectRatio="none" role="img" aria-label="évolution du capital sur la période">
+    <defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${col}" stop-opacity=".22"/><stop offset="1" stop-color="${col}" stop-opacity="0"/></linearGradient></defs>
+    <path d="${line}L${W},${Hh}L0,${Hh}Z" fill="url(#${id})"/>
+    <path class="ref" d="${ref}" fill="none" stroke-dasharray="3 3" vector-effect="non-scaling-stroke"/>
+    <path d="${line}" fill="none" stroke="${col}" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+    ${mk}<line id="courbe-x" class="curseur" x1="0" x2="0" y1="0" y2="${Hh}" vector-effect="non-scaling-stroke" visibility="hidden"/></svg></div>
+    <div class="chart-axis"><span>min ${eur(g.min)}</span><span class="ref-l">- - capital de départ ${eur(c.points[c.points.length - 1].ref)}</span><span>max ${eur(g.max)}</span></div>
+    ${g.marks.length ? `<div class="chart-axis"><span><span class="mk-l buy">▲</span> achats ${g.marks.filter((m) => m.cote === "achat").length} · <span class="mk-l sell">▼</span> ventes ${g.marks.filter((m) => m.cote === "vente").length}</span></div>` : ""}`;
+}
+function bindCourbe() {
+  document.querySelectorAll("[data-periode]").forEach((b) => { b.onclick = () => {
+    try { localStorage.setItem("periode", b.dataset.periode); } catch (_) { /* navigation privée */ }
+    render();
+  }; });
+  const svg = $("#courbe"), tip = $("#courbe-tip"), cur = $("#courbe-x");
+  if (!svg || !courbeCur) return;
+  const g = courbeCur;
+  const show = (ev) => {
+    const r = svg.getBoundingClientRect();
+    const x = ((ev.clientX - r.left) / r.width) * 300;
+    let k = 0;
+    for (let i = 1; i < g.pts.length; i++) if (Math.abs(g.pts[i][0] - x) < Math.abs(g.pts[k][0] - x)) k = i;
+    const d = g.data[k];
+    const m = g.marks.find((mm) => Math.abs(mm.x - g.pts[k][0]) < 3);
+    tip.innerHTML = `<b>${eur(d.v)}</b><span>${esc(dateHeure(d.t))}</span>${m ? `<span class="${m.cote === "achat" ? "buy" : "sell"}">${m.cote === "achat" ? "Achat" : "Vente"} ${esc(m.marche)} · ${eur(m.montant_eur)}</span>` : ""}`;
+    cur.setAttribute("x1", g.pts[k][0]); cur.setAttribute("x2", g.pts[k][0]); cur.setAttribute("visibility", "visible");
+  };
+  svg.style.touchAction = "pan-y";
+  svg.onpointerdown = svg.onpointermove = show;
+  svg.onpointerleave = svg.onpointercancel = () => cur.setAttribute("visibility", "hidden");
+}
 function spark(values, upHint) {
   const lp = linePoints(values, 76, 30, 3);
   if (!lp) return `<svg class="spark" viewBox="0 0 76 30" aria-hidden="true"></svg>`;
@@ -234,8 +286,9 @@ function labCard(suivi) {
 // ---------------------------------------------------------------- vues
 const views = {
   async accueil() {
-    const [st, pf, mk, inc, o] = await Promise.all([api("/api/status"), api("/api/portfolio"), api("/api/markets").catch(() => ({})),
-      api("/api/incidents").catch(() => ({})), api("/api/orders").catch(() => ({ fills: [] })), noms()]);
+    const [st, pf, mk, inc, o, , cb] = await Promise.all([api("/api/status"), api("/api/portfolio"), api("/api/markets").catch(() => ({})),
+      api("/api/incidents").catch(() => ({})), api("/api/orders").catch(() => ({ fills: [] })), noms(),
+      api(`/api/portfolio/courbe?periode=${encodeURIComponent(periodeCur())}`).catch(() => null)]);
     lastStatus = st; banner(st);
     ui.held = positionRows(pf).map((r) => r.marche);
     const reel = modeInfo(st).kind === "real";
@@ -247,7 +300,7 @@ const views = {
       <div class="cap-label">${reel ? "Capital RÉEL (votre argent)" : "Capital FICTIF (simulation)"} ${q(reel ? "mode" : "capital")}</div>
       <div class="big">${eur(pf.equity_eur)}</div>
       ${reel ? `<p class="reason bad">Argent réel : il peut être perdu en totalité.</p>` : `<p class="reason">Ces euros n'existent pas : c'est un entraînement, aucun ordre réel n'est envoyé.</p>`}
-      ${chart(pf.historique)}
+      ${courbe(cb && cb.points ? cb : null, pf.historique)}
       ${pnlRows(pf, "")}
       <div class="row"><span>Frais cumulés ${q("frais")}</span><span id="frais">${eur(pf.frais_eur)}</span></div>
       <div class="row"><span>Rendement ${q("twr")}</span><b class="${cls(pf.twr)}" id="twr">${pct(pf.twr)}</b></div>
@@ -659,6 +712,7 @@ function bind() {
     applyTheme(b.dataset.themeSet); render();
   }; });
   bindHelp($("#view"));
+  bindCourbe();
   bindSecurity();
   bindLists();
   // ---- onglet Stratégies : profil, piliers, filtres validés, capital fictif

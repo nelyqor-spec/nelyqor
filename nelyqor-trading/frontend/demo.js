@@ -67,6 +67,11 @@ const PIL = { disponible: true, technique: { lecture: "favorable", constats: ["t
   historique: { lecture: "neutre", constats: ["momentum : 31 signaux passés sur cette crypto, résultat moyen +0.12 % après frais (52 % gagnants)", "simulation : aucune transaction terminée sur cette crypto"] },
   synthese: { lecture: "neutre", note: "DÉMO : indication non calibrée, pas une probabilité ni une prévision ; n'intervient pas dans les décisions actives" } };
 for (const r of data["/api/markets"].rows) if (r.eligible) r.piliers = { technique: "favorable", statistique: "neutre", historique: "neutre", synthese: r.variation_24h > 0.01 ? "favorable" : "neutre" };
+// courbe de démonstration (FICTIVE, étiquetée) : reprend l'historique de démo ci-dessus
+data["/api/portfolio/courbe"] = { periode: "7j", mode: "simulation", capital_initial_eur: "100", source: "démo : données fictives",
+  points: hist.map((x) => ({ ...x, ref: "100" })),
+  marqueurs: [{ t: hist[40].t, cote: "achat", marche: "BTC-EUR", montant_eur: "20.00", prix: "84000" },
+    { t: hist[90].t, cote: "vente", marche: "ETH-EUR", montant_eur: "12.40", prix: "3100" }] };
 export function DEMO(path) {
   if (path.startsWith("/api/robot/piliers/")) return Promise.resolve(structuredClone(PIL));
   if (path.startsWith("/api/control/")) return Promise.resolve({ ok: false, reasons: ["mode démo : aucune commande n'est envoyée"] });
