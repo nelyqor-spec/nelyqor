@@ -120,3 +120,59 @@ montant sous le minimum 72, plafonds (3 positions au plus) 18, comparateur 19.
   Équilibré reste la valeur par défaut.
 - Beaucoup de signaux restent refusés à juste titre, faute d'espérance positive : momentum et breakout sont négatifs
   après frais sur les deux fenêtres.
+
+## PATCH 5 — stratégies multi-unités de temps : étude hors échantillon (29/11/2026)
+
+Script : `scripts/etude_court_terme.py`. Workflow : `nelyqor-etude-court-terme`.
+
+**Données.** Bougies 5 min réelles de Bitvavo ; 15 et 30 min reconstruites par agrégation de bougies complètes. Deux
+groupes de marchés : « étudiés » (rangs 1 à 12 par volume) et « inédits » (rangs 13 à 24). Trois fenêtres consécutives
+de 30 jours, soit 90 jours.
+
+**Simulation.** Portefeuille de 100 € fictifs, 3 positions au plus, 0,25 % de frais par exécution, 10 points de base
+de glissement, latence d'une bougie. Stops, objectifs et durées sont propres à chaque stratégie.
+
+**Validation, critère fixé avant les résultats** (groupe inédit) :
+- résultat net positif sur au moins 2 fenêtres sur 3 ;
+- facteur de profit d'au moins 1,15 ;
+- au moins 30 transactions ;
+- borne basse du résultat par transaction positive ;
+- baisse maximale moyenne d'au moins −15 %.
+
+**Résultat : aucune des 24 variantes candidates n'est validée.** Elles ne sont donc PAS intégrées au moteur actif.
+Les profils gardent exactement le comportement du PATCH 4.
+
+Sélection (groupe inédit ; 90 jours au total) :
+
+| Variante | Achats | Par jour | Gagnantes | Gains / pertes réalisés | Réalisé | Latent | Rendement moyen par fenêtre | Facteur de profit | Fenêtres positives |
+|---|---|---|---|---|---|---|---|---|---|
+| **Avant** momentum 1 h | 253 | 2,81 | 27 % | 40,13 / −42,70 € | −2,57 € | +1,31 € | −0,42 % | 0,94 | 1/3 |
+| **Avant** breakout 1 h | 202 | 2,24 | 29 % | 38,10 / −44,60 € | −6,50 € | +6,88 € | +0,13 % | 0,85 | 2/3 |
+| **Avant** mean_reversion 1 h | 79 | 0,88 | 27 % | 9,25 / −17,13 € | −7,88 € | −0,04 € | −2,64 % | 0,54 | 0/3 |
+| rebond_confirme 5 min | 40 | 0,44 | 18 % | 10,95 / −8,11 € | +2,84 € | 0 | +0,95 % | 1,35 | 1/3 |
+| rebond_confirme + régime 30 min | 9 | 0,10 | 22 % | 6,66 / −1,42 € | +5,24 € | 0 | +1,74 % | 4,69 | 1/3 (trop peu de transactions) |
+| repli_haussier 15 min | 116 | 1,29 | 34 % | 17,68 / −21,39 € | −3,71 € | 0 | −1,23 % | 0,83 | 1/3 |
+| fausse_cassure 30 min | 113 | 1,26 | 28 % | 9,90 / −19,90 € | −10,01 € | 0 | −3,34 % | 0,50 | 0/3 |
+| cassure_volume + régime 5 min | 25 | 0,28 | 36 % | 3,85 / −4,27 € | −0,42 € | 0 | −0,14 % | 0,90 | 1/3 |
+| repli_haussier 5 min | 195 | 2,17 | 29 % | 18,93 / −36,65 € | −17,72 € | +0,26 € | −5,82 % | 0,52 | 0/3 |
+
+Baisse maximale moyenne par fenêtre : entre −1,2 % et −8,4 % selon la variante.
+
+**Ce que montre l'étude.**
+1. **Fréquence.** Les unités courtes donnent bien plus de transactions (jusqu'à 2 par jour). Mais avec 0,5 % de frais
+   aller-retour et du glissement, la plupart perdent : 15 à 36 % de transactions gagnantes, facteur de profit
+   inférieur à 1.
+2. **Rebonds.** Le « rebond confirmé » est la seule famille positive sur les marchés inédits (facteur de profit 1,35 à
+   4,7). Mais il est négatif ou nul sur le groupe étudié, positif sur une seule fenêtre et fondé sur 9 à 40
+   transactions : non démontré.
+3. **Sélection par régime.** Elle réduit les pertes de la plupart des variantes (moins d'entrées dans les mauvais
+   régimes), sans les rendre rentables.
+4. **Stratégies 1 h actuelles.** Elles sont aussi déficitaires sur ces 90 jours. Le marché de la période est
+   défavorable aux stratégies d'achat seul après frais.
+
+**Conséquences.**
+- Rien n'est activé : augmenter le nombre de transactions avec ces règles aurait dégradé le rapport rendement/risque.
+- Le rebond confirmé est retenu comme **hypothèse prioritaire du laboratoire**. Il sera à réévaluer quand de nouvelles
+  données inédites s'accumuleront, sur des fenêtres plus nombreuses.
+- Limite des rejeux : ordres au marché avec 10 points de base de glissement fixe, sans profondeur réelle du carnet.
+  Les ordres limités pourraient réduire les coûts ; c'est la piste la plus prometteuse pour les unités courtes.
