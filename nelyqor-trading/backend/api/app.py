@@ -351,7 +351,7 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         api_audit = [{**dict(r), "source": "api"} for r in adb.q(
             "SELECT ts,actor,action,ok,details FROM audit ORDER BY ts DESC LIMIT 100")]
         merged = sorted(engine_audit + api_audit, key=lambda r: int(r["ts"] or 0), reverse=True)[:100]
-        return {"notifications": [dict(r) for r in database.q("SELECT * FROM notifications ORDER BY ts DESC LIMIT 50")],
+        return {"notifications": [dict(r) for r in database.q("SELECT * FROM notifications WHERE kind<>'transaction' ORDER BY ts DESC LIMIT 50")],
                 "audit": merged}
 
     @app.get("/api/commands/{cid}")
