@@ -378,3 +378,40 @@ paysage) avec des prix de l'ordre de PUMP : aucun débordement, aucune erreur Ja
   droite, plein écran portrait et paysage.
 
 Suite complète : 935 réussis, 1 ignoré.
+
+## PATCH 11 — Synchronisation des positions et de la comptabilité (aucune stratégie modifiée)
+
+**1. Position soldée restée « ouverte » (PUMP-EUR) : cause confirmée.** Quand le stop vend la position dans le simulateur ou
+chez l'échange entre deux cycles, la fiche `position_meta` (stratégie, stop) n'était jamais retirée. L'iPhone affichait
+donc toute fiche, même sans quantité.
+
+Corrections :
+- **Moteur** : la fiche est retirée dès que le journal confirme qu'aucune quantité n'est détenue ET qu'aucun achat n'est
+  en attente. Son état de protection (alerte devenue obsolète) est retiré en même temps.
+- **API** : seules les positions réellement détenues, protégées ou avec un achat en attente sont publiées.
+- L'historique est conservé : exécutions, positions clôturées, décision d'ouverture.
+- **Ventes partielles et complètes** : chaque exécution reçoit sa nature (ouverture, renfort, vente partielle, vente
+  complète), calculée d'après la quantité détenue avant et après. Elle est affichée dans les dernières transactions,
+  l'historique et la fiche.
+
+**2. Incohérence financière (capital 99,66 €, total −0,34 €, réalisé −0,15 €, latent +4,92 €) : cause confirmée.**
+- Le réalisé venait du journal des exécutions, à jour.
+- Le capital, le total et le latent venaient de la **dernière valorisation du moteur** (un relevé par minute), prise
+  **avant** la vente : elle contenait encore PUMP. Le latent comptait donc la valeur d'une position déjà vendue.
+- L'écart était détecté, mais les montants périmés restaient affichés comme actuels.
+
+Correction : dès qu'une exécution ou un apport est plus récent que la dernière valorisation, le capital, le latent et le
+total sont **recalculés** depuis le journal (trésorerie, quantités, coûts, frais) et les derniers cours publiés. Si un cours
+manque, ces montants ne sont **pas** affichés : la mention « valorisation en cours de mise à jour » les remplace. Le
+total est toujours égal à réalisé + latent.
+
+**3. Décimales.** Dernières transactions et historique : prix à 6 chiffres significatifs (0,0023 € et non 0,00 €), quantités
+au format français.
+
+**4. Apports.** Le résultat est toujours calculé ainsi : capital − capital initial − apports nets. Un apport de 500 € augmente
+le capital de 500 € et laisse le résultat inchangé (test). Le rendement, la courbe du capital (ligne de référence) et le
+bilan restent corrigés des apports. Capital, positions, historique et profil Agressif sont conservés.
+
+Tests : `tests/test_patch11_synchro.py` (7 tests, dont l'incident PUMP reproduit et l'apport de 500 €). Deux attentes de
+la phase 7 sont mises à jour : avant, un total périmé était affiché avec un écart ; désormais il n'est plus affiché comme
+actuel. Suite complète : 942 réussis, 1 ignoré.

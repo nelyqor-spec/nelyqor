@@ -176,13 +176,15 @@ def test_portfolio_gap_when_valuation_older_than_last_fill(client):
     client.post("/api/login", json={"password": PW})
     _publish(client.settings, [("buy", "0.001", "50000", "0.125")], ("100.00", "100.00", "0"), snap_before_fills=True)
     pf = client.get("/api/portfolio").json()
-    # total (valorisation) 0 ; composantes : réalisé 0 + latent (0 − 50,125) => écart publié, jamais un faux total
-    assert D(pf["pnl_trading_eur"]) == 0 and D(pf["pnl_ecart_eur"]) == D("50.12")  # 50,125 arrondi bancaire
-    assert "antérieure à la dernière exécution" in pf["pnl_ecart_raison"]
+    # PATCH 11 : valorisation antérieure à la dernière exécution et aucun cours publié pour recalculer => AUCUN montant
+    # périmé présenté comme actuel (avant : total 0 affiché avec un écart de 50,12 €)
+    assert pf["valorisation_perimee"] is True and pf["pnl_trading_eur"] is None and pf["equity_eur"] is None
+    assert pf["pnl_latent_eur"] is None and "en cours de mise à jour" in pf["pnl_note"]
 
 
 def test_portfolio_without_snapshot_never_estimates_latent(client):
     client.post("/api/login", json={"password": PW})
     _publish(client.settings, [("buy", "0.001", "50000", "0.1")], None)
     pf = client.get("/api/portfolio").json()
-    assert pf["pnl_latent_eur"] is None and "non calculable" in pf["pnl_note"] and pf["pnl_realise_eur"] == "0.00"
+    assert pf["pnl_latent_eur"] is None and pf["pnl_realise_eur"] == "0.00"
+    assert "non calculable" in pf["pnl_note"] or "en cours de mise à jour" in pf["pnl_note"]  # jamais estimé

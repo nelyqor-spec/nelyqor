@@ -296,15 +296,27 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         fees = database.one("SELECT COALESCE(SUM(CAST(fee_eur AS REAL)),0) f FROM fills WHERE mode=?", (mode,))
         months = _months_since(int(snaps[0]["ts"])) if snaps else 0
         hosting = s.monthly_hosting_eur * D(str(round(months, 3)))
-        pnl = last - initial - net
-        split = _pnl_split(database, mode, initial, snaps[-1] if snaps else None, last - initial - net)
-        return {**split, "mode": mode, "equity_eur": str(last), "capital_initial_eur": str(initial), "apports_nets_eur": str(net),
-                "pnl_trading_eur": str(pnl), "twr": str(twr(series)) if len(series) > 1 else "0",
+        split = _pnl_split(database, mode, initial, snaps[-1] if snaps else None, last - initial - net,
+                           prix=_prix_courants(database), net=net)
+        if split.get("valorisation_recalculee"):  # PATCH 11 : valorisation du moteur périmée -> journal + derniers cours
+            last = D(split["valorisation_recalculee"]["equity_eur"])
+        pnl = last - initial - net  # les apports (capital fictif ajouté) ne sont JAMAIS comptés comme un bénéfice
+        perimee = bool(split.get("valorisation_perimee"))
+        # positions publiées = positions RÉELLEMENT détenues (journal), protégées, ou avec un achat encore en attente
+        actifs = {r["market"] for r in database.q("SELECT DISTINCT market FROM intents WHERE mode=? AND side='buy' AND "
+                                                  "status IN ('PENDING','SUBMITTING','UNKNOWN','new','partiallyFilled')",
+                                                  (mode,))}
+        prot = database.kv_get(f"protections_{mode}", {}) or {}
+        garder = set(split.get("positions_detail") or {}) | set(prot) | actifs
+        meta = {k: v for k, v in (database.kv_get(f"position_meta_{mode}", {}) or {}).items() if k in garder}
+        return {**split, "mode": mode, "equity_eur": None if perimee else str(last), "capital_initial_eur": str(initial),
+                "apports_nets_eur": str(net),
+                "pnl_trading_eur": None if perimee else str(pnl), "twr": str(twr(series)) if len(series) > 1 else "0",
                 "frais_eur": f"{fees['f'] if fees else 0:.4f}", "cout_hebergement_estime_eur": str(hosting.quantize(D('0.01'))),
-                "resultat_economique_eur": str((pnl - hosting).quantize(D("0.01"))),
+                "resultat_economique_eur": None if perimee else str((pnl - hosting).quantize(D("0.01"))),
                 "historique": [{"t": r["ts"], "v": r["equity_eur"]} for r in snaps[:: max(1, len(snaps) // 300)]],
-                "positions": database.kv_get(f"position_meta_{mode}", {}),
-                "protections": database.kv_get(f"protections_{mode}", {}),
+                "positions": meta,
+                "protections": prot,
                 "protections_reelles": database.kv_get("protections_real", {}),
                 "donnees": "réelles" if mode == "real" else "simulation · paper trading"}
 
@@ -431,6 +443,9 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         it = [dict(r) for r in database.q("SELECT id,ts,mode,market,side,order_type,amount,amount_quote,price,post_only,"
                                           "strategy,status,last_error,details FROM intents ORDER BY ts DESC LIMIT 200")]
         fl = [dict(r) for r in database.q("SELECT * FROM fills ORDER BY ts DESC LIMIT 200")]
+        nat = _natures(database)
+        for f in fl:
+            f["nature"] = nat.get(f["id"])
         return {"intentions": it, "fills": fl}
 
     @app.get("/api/decisions")
@@ -584,6 +599,9 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                                      "('stopLoss','stopLossLimit') ORDER BY ts", (mode, market))]
         fills = [dict(r) for r in database.q("SELECT id, ts, side, amount, price, fee_eur FROM fills WHERE mode=? AND "
                                              "market=? ORDER BY ts", (mode, market))]
+        nat = _natures(database)
+        for f in fills:
+            f["nature"] = nat.get(f["id"])
         return {"marche": market, "mode": mode, "graphique": database.kv_get(f"graphique_{market}"),
                 "ouverture": ouv[-1] if ouv else None, "ouvertures": ouv[-20:],
                 "protection": (database.kv_get(f"protections_{mode}", {}) or {}).get(market),
@@ -647,11 +665,30 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
     return app
 
 
+def _prix_courants(database: Any) -> dict[str, tuple[Decimal, int]]:
+    """PATCH 11 — derniers cours publiés par le moteur : scanner (tous marchés), puis cours en direct des positions."""
+    out: dict[str, tuple[Decimal, int]] = {}
+    sc = database.kv_get("scanner") or {}
+    for r in sc.get("rows") or []:
+        if isinstance(r, dict) and r.get("price"):
+            out[str(r["market"])] = (D(str(r["price"])), int(sc.get("ts") or 0))
+    for mk, v in (database.kv_get("prix_direct", {}) or {}).items():
+        if isinstance(v, dict) and v.get("prix"):
+            out[mk] = (D(str(v["prix"])), int(v.get("ms") or 0))
+    return out
+
+
 def _pnl_split(database: Any, mode: str, initial: Decimal, snap: dict[str, Any] | None,
-               pnl_total: Decimal | None = None) -> dict[str, Any]:
-    """Bénéfices/pertes RÉALISÉS (ventes faites, frais déduits) et LATENTS (positions encore ouvertes, à la dernière
-    valorisation publiée par le moteur), recalculés depuis le journal des exécutions de la copie d'affichage, par la
-    même comptabilité que le moteur (coût moyen, frais inclus). Jamais d'estimation : non calculable => None + raison."""
+               pnl_total: Decimal | None = None, prix: dict[str, tuple[Decimal, int]] | None = None,
+               net: Decimal = D(0)) -> dict[str, Any]:
+    """Bénéfices/pertes RÉALISÉS (ventes faites, frais déduits) et LATENTS (positions encore ouvertes), recalculés
+    depuis le journal des exécutions de la copie d'affichage, par la même comptabilité que le moteur (coût moyen, frais
+    inclus). Jamais d'estimation : non calculable => None + raison.
+
+    PATCH 11 — SYNCHRONISATION : si une exécution ou un apport est PLUS RÉCENT que la dernière valorisation du moteur
+    (un relevé par minute), cette valorisation est périmée (elle peut encore contenir une position vendue). Le capital,
+    le latent et le total sont alors RECALCULÉS depuis le journal (trésorerie, quantités, coûts, frais) et les derniers
+    cours publiés ; si un cours manque, ils ne sont PAS affichés comme actuels (valorisation_perimee)."""
     from ..accounting.ledger import ExternalFlow, Fill, Ledger
 
     out: dict[str, Any] = {"pnl_realise_eur": None, "pnl_latent_eur": None, "positions_detail": {},
@@ -659,6 +696,7 @@ def _pnl_split(database: Any, mode: str, initial: Decimal, snap: dict[str, Any] 
                            "valorisation_ts": paris_str(int(snap["ts"])) if snap else None,
                            "positions_eur": snap["positions_eur"] if snap else None,
                            "cash_eur": snap["cash_eur"] if snap else None, "pnl_note": ""}
+    last_ev = 0
     try:
         led = Ledger(initial)
         events: list[tuple[int, int, Any]] = []
@@ -668,8 +706,9 @@ def _pnl_split(database: Any, mode: str, initial: Decimal, snap: dict[str, Any] 
         for fl in database.q("SELECT * FROM external_flows WHERE mode=? AND identified=1", (mode,)):
             events.append((int(fl["ts"]), 0, ExternalFlow(fl["ts"], fl["kind"], fl["symbol"], D(fl["amount"]),
                                                           D(fl["value_eur"]))))
-        for _, kind, ev in sorted(events, key=lambda e: (e[0], e[1])):
+        for ts, kind, ev in sorted(events, key=lambda e: (e[0], e[1])):
             led.apply_fill(ev) if kind == 1 else led.apply_flow(ev)
+            last_ev = max(last_ev, ts)
     except (ValueError, ArithmeticError, KeyError, TypeError) as e:
         out["pnl_note"] = f"répartition réalisé/latent non calculable : {str(e)[:160]}"
         return out
@@ -677,8 +716,30 @@ def _pnl_split(database: Any, mode: str, initial: Decimal, snap: dict[str, Any] 
     out["pnl_realise_eur"] = str(led.s.realized_eur.quantize(D("0.01")))
     out["positions_detail"] = {f"{s}-EUR": {"quantite": str(p.qty), "cout_eur": str(p.cost_eur.quantize(D("0.01"))),
                                             "cout_moyen_eur": str(p.avg_cost)} for s, p in held.items()}
+    cost = sum((p.cost_eur for p in held.values()), D(0))
+    perimee = snap is None or last_ev > int(snap["ts"])
+    if perimee and (held or snap is not None or last_ev):
+        px = prix or {}
+        manque = [f"{s}-EUR" for s in held if f"{s}-EUR" not in px]
+        if manque:
+            out.update({"pnl_latent_eur": None, "valorisation_perimee": True,
+                        "pnl_note": "valorisation en cours de mise à jour : exécution plus récente que la dernière "
+                                    f"valorisation du moteur, cours indisponible pour {', '.join(manque)}"})
+            return out
+        pos_val = sum((p.qty * px[f"{s}-EUR"][0] for s, p in held.items()), D(0))
+        cash = led.s.cash.get("EUR", D(0))
+        ts = max([px[f"{s}-EUR"][1] for s in held] + [last_ev])
+        out["valorisation_recalculee"] = {"equity_eur": str((cash + pos_val).quantize(D("0.01"))),
+                                          "positions_eur": str(pos_val.quantize(D("0.01"))),
+                                          "cash_eur": str(cash.quantize(D("0.01"))), "ts": ts}
+        out.update({"positions_eur": out["valorisation_recalculee"]["positions_eur"],
+                    "cash_eur": out["valorisation_recalculee"]["cash_eur"], "valorisation_ts": paris_str(ts),
+                    "pnl_latent_eur": str((pos_val - cost).quantize(D("0.01"))),
+                    "pnl_note": "valorisation recalculée depuis le journal des exécutions (trésorerie, quantités, frais) et "
+                                "les derniers cours, la valorisation du moteur étant antérieure à la dernière exécution"})
+        return out
     if snap is not None:
-        latent = D(snap["positions_eur"]) - sum((p.cost_eur for p in held.values()), D(0))
+        latent = D(snap["positions_eur"]) - cost
         out["pnl_latent_eur"] = str(latent.quantize(D("0.01")))
         out["pnl_note"] = ("total = réalisé + latent (frais déjà déduits de chacun) ; latent : valeur des positions à la "
                            "dernière valorisation du moteur, moins leur coût d'achat (frais inclus)")
@@ -687,12 +748,9 @@ def _pnl_split(database: Any, mode: str, initial: Decimal, snap: dict[str, Any] 
         if pnl_total is not None:
             gap = pnl_total - (led.s.realized_eur + latent)
             if abs(gap) >= D("0.01"):
-                last_fill = database.one("SELECT MAX(ts) t FROM fills WHERE mode=?", (mode,))
-                stale = last_fill is not None and last_fill["t"] is not None and int(last_fill["t"]) > int(snap["ts"])
                 unident = database.one("SELECT COUNT(*) n FROM external_flows WHERE mode=? AND identified=0", (mode,))
                 out["pnl_ecart_eur"] = str(gap.quantize(D("0.01")))
                 out["pnl_ecart_raison"] = (
-                    "valorisation du moteur antérieure à la dernière exécution (mise à jour attendue)" if stale else
                     "mouvement d'argent non identifié (à rapprocher)" if unident and unident["n"] else
                     "valorisation du moteur et journal des exécutions divergent (frais non convertis, poussière, "
                     "flux) : vérifier l'export CSV")
@@ -726,6 +784,23 @@ def _meminfo() -> dict[str, float] | None:
 
 def _months_since(ts_ms: int) -> float:
     return max(0.0, (time.time() * 1000 - ts_ms) / (30.44 * 86_400_000))
+
+
+def _natures(database: Any) -> dict[str, str]:
+    """PATCH 11 — nature de chaque exécution, d'après la quantité détenue AVANT et APRÈS (journal complet) :
+    ouverture, renfort, vente partielle ou vente complète (clôture de la position)."""
+    out: dict[str, str] = {}
+    qte: dict[tuple[str, str], Decimal] = {}
+    for f in database.q("SELECT id, mode, market, side, amount FROM fills ORDER BY ts, id"):
+        k = (f["mode"], f["market"])
+        avant = qte.get(k, D(0))
+        apres = avant + D(f["amount"]) if f["side"] == "buy" else avant - D(f["amount"])
+        qte[k] = apres
+        if f["side"] == "buy":
+            out[f["id"]] = "ouverture" if avant <= D("1e-12") else "renfort"
+        else:
+            out[f["id"]] = "vente_complete" if apres <= D("1e-12") else "vente_partielle"
+    return out
 
 
 def _frais_simulation() -> str:

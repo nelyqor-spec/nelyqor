@@ -1,11 +1,11 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261202-2";
-import { ICON, LOGO } from "./icons.js?v=20261202-2";
-import { signCommand } from "./sig.js?v=20261202-2";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, nbBougies, nomStrategie, periodePossible, prixFmt, scenarios } from "./position.js?v=20261202-2";
-import { IMPACT, IMPORTANCE, MAJORS_N, PERIODES, badgeColor, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261202-2";
-import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261202-2";
+import { DEMO } from "./demo.js?v=20261203-1";
+import { ICON, LOGO } from "./icons.js?v=20261203-1";
+import { signCommand } from "./sig.js?v=20261203-1";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, nbBougies, nomStrategie, periodePossible, prixFmt, scenarios } from "./position.js?v=20261203-1";
+import { IMPACT, IMPORTANCE, MAJORS_N, PERIODES, badgeColor, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261203-1";
+import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261203-1";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -298,6 +298,8 @@ function pnlRows(pf, p) {
   return `<div class="row"><span>Résultat total ${q("pnl")}</span><b class="${cls(pf.pnl_trading_eur)}" id="${p}pnl-total">${eur(pf.pnl_trading_eur)}</b></div>
     <div class="row sub"><span>dont réalisé ${q("realise")}</span><b class="${cls(pf.pnl_realise_eur)}" id="${p}pnl-realise">${eur(pf.pnl_realise_eur)}</b></div>
     <div class="row sub"><span>dont latent ${q("latent")}</span><b class="${cls(pf.pnl_latent_eur)}" id="${p}pnl-latent">${eur(pf.pnl_latent_eur)}</b></div>
+    ${pf.valorisation_perimee ? `<p class="reason warn" id="${p}valo-maj">⏳ Valorisation en cours de mise à jour : une exécution est plus récente que la dernière valorisation du robot. Les montants ne sont pas affichés tant qu'ils ne sont pas à jour.</p>` : ""}
+    ${pf.valorisation_recalculee ? `<p class="reason" id="${p}valo-recalc">Valorisation recalculée depuis les dernières exécutions et les derniers cours (${esc(pf.valorisation_ts || "")}).</p>` : ""}
     ${c.ok ? "" : `<div class="alert orange" id="${p}pnl-ecart"><div class="alert-t">Attention — écart de ${eur(c.ecart)} entre le total et réalisé + latent</div><div class="alert-x">${esc(c.raison)}</div></div>`}`;
 }
 
@@ -349,8 +351,10 @@ function clotureesCard(c) {
 function txRow(x) {
   const total = Number(x.amount) * Number(x.price);
   const real = x.mode === "real";
-  return `<div class="tx" data-fill="${esc(x.id)}">${coin(x.market, true)}<div class="id"><b>${x.side === "buy" ? "Achat" : x.side === "sell" ? "Vente" : esc(x.side)} ${esc(baseOf(x.market))}${real ? ` <span class="pill real">RÉEL</span>` : ""}</b>
-    <span>${paris(x.ts)} · ${esc(x.amount)} × ${eur(x.price)}${real ? "" : " · simulé"}</span></div>
+  const lib = x.side === "buy" ? (x.nature === "renfort" ? "Achat (renfort)" : "Achat") : x.side === "sell"
+    ? (x.nature === "vente_complete" ? "Vente complète" : x.nature === "vente_partielle" ? "Vente partielle" : "Vente") : esc(x.side);
+  return `<div class="tx" data-fill="${esc(x.id)}">${coin(x.market, true)}<div class="id"><b>${lib} ${esc(baseOf(x.market))}${real ? ` <span class="pill real">RÉEL</span>` : ""}</b>
+    <span>${paris(x.ts)} · ${Number(x.amount).toLocaleString("fr-FR", { maximumFractionDigits: 8 })} × ${prixFmt(x.price)}${real ? "" : " · simulé"}</span></div>
     <div class="amt"><b>${eur(total)}</b><div class="mute">frais ${eur(x.fee_eur)}</div></div></div>`;
 }
 
@@ -462,7 +466,7 @@ const views = {
         : `<div class="card"><p class="mute">Décision d'achat non enregistrée pour cette position (ouverte avant le patch 9) : aucune explication n'est reconstituée.</p></div>`;
       body += `<div class="card"><h3>Changements de protection</h3>${(d.stops || []).length ? d.stops.slice().reverse().map((x) => `<div class="row"><span class="mute">${paris(x.ts)}</span><span>${esc(x.type)} ${x.declencheur ? prixFmt(x.declencheur) : ""} · ${esc(x.statut)}</span></div>`).join("") : `<p class="mute">Aucun ordre de protection enregistré${actif ? "" : " : " + esc((row && row.raison) || "")}.</p>`}</div>`;
     } else {
-      body = `<div class="card"><h3>Exécutions</h3>${(d.executions || []).slice().reverse().map((x) => `<div class="row"><span>${x.side === "buy" ? "Achat" : "Vente"} · ${paris(x.ts)}</span><span>${esc(x.amount)} × ${prixFmt(x.price)} · frais ${eur(x.fee_eur)}</span></div>`).join("") || `<p class="mute">Aucune exécution.</p>`}</div>
+      body = `<div class="card"><h3>Exécutions</h3>${(d.executions || []).slice().reverse().map((x) => `<div class="row"><span>${x.side === "buy" ? "Achat" : x.nature === "vente_complete" ? "Vente complète" : x.nature === "vente_partielle" ? "Vente partielle" : "Vente"} · ${paris(x.ts)}</span><span>${esc(x.amount)} × ${prixFmt(x.price)} · frais ${eur(x.fee_eur)}</span></div>`).join("") || `<p class="mute">Aucune exécution.</p>`}</div>
         <div class="card"><h3>Positions clôturées sur ${esc(m)}</h3>${(d.cloturees || []).map((x) => `<div class="row"><span>${paris(x.ouverture_ms)} → ${paris(x.cloture_ms)}</span><b class="${cls(x.resultat_eur)}">${eur(x.resultat_eur)}${x.rendement !== null ? ` (${spct(x.rendement)})` : ""}</b></div>`).join("") || `<p class="mute">Aucune position clôturée sur ce marché.</p>`}</div>`;
     }
     ui.posNiveaux = [{ type: "entree", prix: avg, label: "Entrée" }, stopPx ? { type: "stop", prix: stopPx, label: actif ? "Stop Loss" : "Stop visé (non actif)", actif } : null,

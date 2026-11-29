@@ -1267,6 +1267,16 @@ class Engine:
                                                  f"incertain ; {str(e)[:200]}")
             if done:
                 meta.pop(mk, None)
+        # PATCH 11 : position SOLDÉE hors de cette boucle (stop exécuté par l'échange ou le simulateur entre deux cycles) :
+        # sa fiche est retirée dès que la clôture est confirmée par le journal (aucune quantité détenue) ET qu'aucun
+        # achat n'est encore en attente sur ce marché. L'historique (exécutions, décision d'ouverture) est conservé.
+        detenues = self.held_positions(mode)
+        en_attente = {r["market"] for r in self.db.q(
+            "SELECT DISTINCT market FROM intents WHERE mode=? AND side='buy' AND status IN "
+            "('PENDING','SUBMITTING','UNKNOWN','new','partiallyFilled')", (mode,))}
+        for mk in [m for m in meta if m not in detenues and m not in en_attente]:
+            meta.pop(mk, None)
+            statuses.pop(mk, None)
         self._kv_set(f"position_meta_{mode}", meta, mode)
         self._publish_protections(mode, statuses)
         if first_error is not None:
