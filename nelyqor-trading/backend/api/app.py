@@ -652,7 +652,10 @@ def _twr_series(snaps: list[dict[str, Any]], flows: list[Any]) -> list[tuple[int
 app = create_app() if os.environ.get("NELYQOR_ROLE") == "api" else None
 
 
-_IMPACTS = {"positif", "negatif", "neutre", "indetermine"}
+_IMPACTS = {"haussier", "baissier", "neutre", "indetermine"}
+_IMPACTS_ANCIENS = {"negatif": "baissier", "positif": "haussier"}  # flux produit par une version précédente
+_STATUTS_TRAD = {"original_fr", "traduit", "cache", "indisponible", "rejetee", "langue_non_prise_en_charge", "vide",
+                 "en_attente"}
 _IMPORTANCES = {"elevee", "moyenne", "faible"}
 
 
@@ -688,11 +691,18 @@ def read_news(path: Path) -> dict[str, Any]:
     def lst(v: Any, n: int, m: int) -> list[str]:
         return [x[:m] for x in v if isinstance(x, str)][:n] if isinstance(v, list) else []
 
+    def ms(v: Any) -> int | None:
+        return v if isinstance(v, int) and not isinstance(v, bool) and v > 0 else None
+
     out = []
     for c in raw["actualites"][:150]:
         if not isinstance(c, dict) or not txt(c.get("titre"), 300):
             continue
         url = txt(c.get("url"), 2048)
+        imp0 = txt(c.get("impact"), 20)
+        imp = _IMPACTS_ANCIENS.get(imp0, imp0)
+        tr: dict[str, Any] = c["traduction"] if isinstance(c.get("traduction"), dict) else {}
+        fia: dict[str, Any] = c["fiabilite"] if isinstance(c.get("fiabilite"), dict) else {}
         out.append({
             "id": txt(c.get("id"), 64), "titre": txt(c.get("titre"), 300),
             "url": url if url.startswith("https://") else None, "source": txt(c.get("source"), 120),
@@ -700,11 +710,27 @@ def read_news(path: Path) -> dict[str, Any]:
             "date_ms": c["date_ms"] if isinstance(c.get("date_ms"), int) else None,
             "date_type": txt(c.get("date_type"), 60), "cryptos": lst(c.get("cryptos"), 12, 16),
             "themes": lst(c.get("themes"), 8, 40), "extrait": txt(c.get("extrait"), 600),
-            "impact": c.get("impact") if c.get("impact") in _IMPACTS else "indetermine",
+            "impact": imp if imp in _IMPACTS else "indetermine",
             "importance": c.get("importance") if c.get("importance") in _IMPORTANCES else "faible",
             "analyse": lst(c.get("analyse"), 8, 200),
+            # français (mise à jour « Actualités en français ») : champs facultatifs, revalidés
+            "langue": txt(c.get("langue"), 12), "titre_fr": txt(c.get("titre_fr"), 400) or None,
+            "extrait_fr": txt(c.get("extrait_fr"), 800) or None, "resume_fr": lst(c.get("resume_fr"), 4, 320) or None,
+            "impact_explication": txt(c.get("impact_explication"), 300),
+            "traduction": {"statut": tr.get("statut") if tr.get("statut") in _STATUTS_TRAD else "indisponible",
+                           "moteur": txt(tr.get("moteur"), 80) or None, "raison": txt(tr.get("raison"), 120) or None},
+            "fiabilite": {"officiel": bool(fia.get("officiel")),
+                          "editeurs_independants": fia["editeurs_independants"]
+                          if isinstance(fia.get("editeurs_independants"), int) else len(lst(c.get("editeurs"), 6, 120)),
+                          "libelle": txt(fia.get("libelle"), 160)},
+            "pertinence": txt(c.get("pertinence"), 20),
+            "date_publication_ms": ms(c.get("date_publication_ms")), "date_recuperation_ms": ms(c.get("date_recuperation_ms")),
         })
     regles: dict[str, Any] = raw["regles"] if isinstance(raw.get("regles"), dict) else {}
+    filt: dict[str, Any] = raw["filtrage"] if isinstance(raw.get("filtrage"), dict) else {}
+    trad: dict[str, Any] = raw["traduction"] if isinstance(raw.get("traduction"), dict) else {}
     return {"disponible": True, "genere_ms": raw.get("genere_ms") if isinstance(raw.get("genere_ms"), int) else None,
-            "actualites": out, "regles": {k: txt(v, 400) for k, v in regles.items() if isinstance(k, str)},
+            "actualites": out, "regles": {k: txt(v, 600) for k, v in regles.items() if isinstance(k, str)},
+            "filtrage": {k: v for k, v in filt.items() if isinstance(k, str) and isinstance(v, int)},
+            "traduction": {"disponible": bool(trad.get("disponible")), "moteur": txt(trad.get("moteur"), 80) or None},
             "note": "Actualités publiques collectées automatiquement ; aucune n'influence les décisions de trading."}

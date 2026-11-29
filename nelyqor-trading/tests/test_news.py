@@ -88,7 +88,7 @@ def test_write_feed_atomic_and_api_revalidates(tmp_path, monkeypatch):
     a, b = r["actualites"]
     assert a["url"] is None and a["impact"] == "indetermine" and a["importance"] == "faible" and a["cryptos"] == ["BTC"]
     assert a["titre"].startswith("<script>")  # texte brut transmis comme DONNÉE ; échappé à l'affichage (PWA)
-    assert b["url"] == "https://ex.com/a" and b["impact"] == "negatif"
+    assert b["url"] == "https://ex.com/a" and b["impact"] == "baissier"  # ancien « negatif » relu en « baissier »
     monkeypatch.setenv("NELYQOR_NEWS_FILE", str(path))
     s = Settings(db_path=tmp_path / "e.db", role="api", secrets_dir=tmp_path, cookie_secure=True)
     c = TestClient(create_app(s, AuthManager(hash_password("un-mot-de-passe-solide-42"))), base_url="https://t")

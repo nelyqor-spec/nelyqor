@@ -22,6 +22,12 @@ STATE_KEY = b"cle-de-test-integrite-etat-0123456789"
 
 
 @pytest.fixture(autouse=True)
+def _sans_telechargement_du_modele(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Aucun test ne télécharge le modèle de traduction (≈ 100 Mo) : moteur désactivé sauf test explicite."""
+    monkeypatch.setenv("NELYQOR_TRADUCTION", "0")
+
+
+@pytest.fixture(autouse=True)
 def _canal_monte_ro(monkeypatch: pytest.MonkeyPatch) -> None:
     """Les répertoires temporaires des tests sont inscriptibles : on SIMULE le montage `:ro` du canal de commandes
     dans le moteur (production : drapeau ST_RDONLY réel). Le cas inscriptible est testé explicitement."""
