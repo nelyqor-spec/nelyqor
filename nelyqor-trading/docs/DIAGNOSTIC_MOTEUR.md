@@ -176,3 +176,76 @@ Baisse maximale moyenne par fenêtre : entre −1,2 % et −8,4 % selon la varia
   données inédites s'accumuleront, sur des fenêtres plus nombreuses.
 - Limite des rejeux : ordres au marché avec 10 points de base de glissement fixe, sans profondeur réelle du carnet.
   Les ordres limités pourraient réduire les coûts ; c'est la piste la plus prometteuse pour les unités courtes.
+
+## PATCH 6 — Protection des investissements et canal de commandes
+
+### Incident 1 : TIA-EUR non protégée (29/11/2026 20:08:57, simulation, profil Agressif)
+
+**Cause confirmée.** Le PATCH 4 arrondissait un petit montant au minimum d'**achat** Bitvavo (5 €). Le stop, placé 2,5 ATR sous le
+prix, porte sur la même quantité : 16,01802091 TIA × 0,303556 € = **4,86 € < 5 €**, minimum que Bitvavo exige aussi pour l'ordre
+stop (et pour toute vente). La position était achetable mais ni protégeable ni revendable.
+
+**Corrections.**
+- `sizing.min_achat_protegeable` : montant minimal calculé **avant l'achat**, par crypto, à partir du stop visé : quantité reçue
+  au pire cas (prix × (1 + écart + 0,5 % de glissement)), arrondie vers le bas, telle que quantité × stop ≥ minimum Bitvavo × 1,01
+  et quantité ≥ minimum en base. Pour TIA au moment de l'incident : **≈ 5,21 €** au lieu de 5 €.
+- `size_buy` : le minimum effectif est le plus grand du minimum d'achat et du minimum protégeable. Le montant y est porté
+  seulement si **tous** les plafonds durs le permettent (trésorerie après réserve, position max, exposition, ordre max, profondeur,
+  perte de stress). Sinon l'achat est **refusé** avec une explication chiffrée (minimum protégeable et plafond le plus bas). Un
+  montant déjà au-dessus est inchangé : le robot n'est pas rendu plus prudent.
+- Protection **immédiate** : stop posé et relu chez le simulateur dans le cycle même de l'achat au marché, et dès qu'un achat
+  limité est exécuté (en tout ou partie), sans attendre le cycle de décision suivant.
+- Positions déjà ouvertes et trop petites (comme TIA) :
+  - le stop est **relevé** (jamais abaissé) au plus petit déclencheur valide s'il reste au moins 0,3 % sous le prix ;
+  - sinon la position reste affichée **non protégée** avec un motif précis (quantité × stop, déclencheur valide minimal, prix) ;
+  - elle reste surveillée : vente par le moteur au stop dès que la vente est possible (≥ 5 €) ; sous 5 € elle est invendable
+    chez Bitvavo, quoi qu'on fasse ;
+  - aucun renforcement automatique ; l'historique est conservé.
+- Le simulateur garde les minimums de Bitvavo (aucun contournement).
+
+**Position TIA actuelle sur le VPS.** Après déploiement, elle ne pourra être protégée par un stop natif que si le cours monte assez
+pour qu'un stop relevé (≈ 0,3128 €) soit sous le prix. D'ici là, l'alerte reste affichée avec son motif exact. Elle n'est ni
+effacée ni renforcée.
+
+### Incident 2 : « Canal de commandes saturé » (20:03:25)
+
+**Cause.**
+- **Fausse alerte.** L'alerte se déclenchait dès que **5** commandes étaient lues, alors que la lecture est elle-même plafonnée
+  à 5 : cinq commandes légitimes suffisaient.
+- **Accumulation probable** (déduite du code, journaux du VPS non consultés). Le canal n'était lu qu'au début de chaque cycle.
+  Or le premier cycle après une mise à jour charge 3 000 bougies sur 20 marchés et peut durer plusieurs minutes. Pendant ce
+  temps, l'iPhone n'obtient pas de réponse sous 45 s et le propriétaire renouvelle sa demande de profil.
+
+**Corrections.**
+- Réglages répétés (profil, filtres) : seule la **dernière** demande en attente est appliquée ; les précédentes sont journalisées
+  « remplacées » sans consommer le quota.
+- L'alerte n'est émise qu'en cas de **vraie** saturation (plus de 5 commandes restant en attente).
+- Canal relu au moins toutes les 2 s pendant un long chargement de bougies.
+- L'arrêt d'urgence reste traité en premier, quel que soit le volume.
+
+### Tests (`tests/test_patch6_protection.py`, base isolée)
+
+- Cas TIA reproduit : l'ancien dimensionnement donnait une position non protégeable.
+- Minimum protégeable calculé par crypto, selon la distance au stop.
+- Achat porté au minimum protégeable sous les plafonds durs ; refus expliqué quand aucune taille n'est compatible.
+- Bout en bout sur 100 € (profil Agressif) :
+  - achat ;
+  - stop confirmé dans le même cycle, et valide (quantité × stop ≥ 5 €) ;
+  - baisse, exécution du stop, vente ;
+  - trésorerie exacte, frais compris ;
+  - plafond de position respecté.
+- Exécutions partielles :
+  - 30 TIA : protégée immédiatement ;
+  - 10 TIA : signalée non protégeable, motif précis, notification.
+- Commandes :
+  - sept changements de profil, un de filtres et un STOP : STOP traité en premier, dernier profil appliqué, aucune fausse
+    alerte ;
+  - vraie saturation toujours signalée ;
+  - commandes traitées pendant un long chargement de bougies.
+- Les quatre profils sont inchangés.
+
+Suite complète : 904 réussis, 1 ignoré (modèle de traduction réel, vérifié en CI) ; ruff et mypy sans erreur.
+
+**Limite.** Un achat limité exécuté en partie pour un très petit montant (carnet mince) peut encore laisser une quantité sous
+le minimum de stop. Elle est alors signalée tout de suite, jamais affichée protégée, puis protégée dès que le reste de l'ordre
+s'exécute ; l'ordre limité expire au bout de 15 minutes.

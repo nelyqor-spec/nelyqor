@@ -72,6 +72,8 @@ HISTORY_BARS = 3000
 BACKFILL_LIMIT = 1440
 COMMAND_TTL_MS = 10 * 60_000  # une commande non traitée en 10 min expire (sauf pause / arrêt d'urgence)
 ALWAYS_VALID_COMMANDS = {"pause", "emergency_stop"}
+COALESCED_COMMANDS = {"set_profile", "set_filters"}  # réglages : seule la dernière demande en attente est appliquée
+COMMANDS_DURING_LONG_WORK_MS = 2_000  # long chargement de bougies : canal de commandes relu au moins toutes les 2 s
 ENTRY_LIMIT_TTL_MS = 15 * 60_000
 RECON_OVERLAP_MS = 7 * 86_400_000
 COMMAND_FUTURE_TOLERANCE_MS = 60_000  # commande datée du futur (horloge de l'API) : refusée au-delà
@@ -438,7 +440,8 @@ class Engine:
             if st.best_bid and st.best_ask and self.paper:
                 self.paper.set_book(b["market"], [(st.best_bid, b.get("bidSize") or "0")],
                                     [(st.best_ask, b.get("askSize") or "0")])
-                self.paper.on_book(b["market"])  # PATCH 1 : ordres limités au repos traversés par le carnet
+                if self.paper.on_book(b["market"]):  # PATCH 1 : ordres limités au repos traversés par le carnet
+                    self._remplis_hors_cycle = True  # PATCH 6 : protection vérifiée dès ce cycle (achat ou partiel)
                 self.paper.check_triggers(b["market"])  # stops papier évalués sur le meilleur bid réel
         for m, t in vols.items():
             st = self.states.get(m)
@@ -482,6 +485,10 @@ class Engine:
     async def refresh_candles(self, markets: list[str], limit: int = 500) -> None:
         now = self.clock.now_ms()
         for m in markets:
+            # PATCH 6 : un premier chargement (historique de 3000 bougies × 20 marchés) peut durer plusieurs minutes ;
+            # les commandes (arrêt d'urgence en tête, changement de profil) ne doivent pas attendre la fin du cycle
+            if self.clock.now_ms() - getattr(self, "_cmd_last_ms", 0) >= COMMANDS_DURING_LONG_WORK_MS:
+                await self._safe_commands()
             rows = await self.rest.candles(m, INTERVAL, limit=limit)
             n = self._store_candles(m, rows, now)
             if m not in self._backfilled and not self.writes_suspended:
@@ -614,10 +621,36 @@ class Engine:
         av_since = now - ALWAYS_VALID_MAX_AGE_MS
         taken = {r["id"] for r in self.db.q("SELECT id FROM control_commands WHERE ts >= ? OR command='emergency_stop'",
                                             (min(av_since, now - COMMAND_SCAN_MS),))}
-        cands = self.inbox.candidates(now - COMMAND_SCAN_MS, ALWAYS_VALID_COMMANDS, taken=taken, always_valid_since=av_since)
-        if len(cands) >= MAX_NEW_PER_CYCLE:
+        self._cmd_last_ms = now
+        cands = self.inbox.candidates(now - COMMAND_SCAN_MS, ALWAYS_VALID_COMMANDS, taken=taken, always_valid_since=av_since,
+                                      limit=MAX_NEW_PER_CYCLE + 1)
+        # PATCH 6 : réglages répétés (profil, filtres) — seule la DERNIÈRE demande compte ; les précédentes sont
+        # journalisées « remplacées » sans être exécutées (elles ne consomment plus le quota du cycle)
+        remplacees: list[dict[str, Any]] = []
+        dernier: dict[str, dict[str, Any]] = {}
+        for x in cands:
+            if x["command"] in COALESCED_COMMANDS:
+                prev = dernier.get(x["command"])
+                if prev is not None and prev["ts"] <= x["ts"]:
+                    remplacees.append(prev)
+                elif prev is not None:
+                    remplacees.append(x)
+                    continue
+                dernier[x["command"]] = x
+        rid = {x["id"] for x in remplacees}
+        cands = [x for x in cands if x["id"] not in rid]
+        for x in remplacees:
+            with self.db.tx() as cx:
+                digest = "sha256:" + hashlib.sha256((x["payload"] or "").encode()).hexdigest()
+                cx.execute("INSERT OR IGNORE INTO control_commands(id,ts,command,payload,status,processed_ms,result) "
+                           "VALUES(?,?,?,?,'done',?,?)", (x["id"], x["ts"], x["command"], digest, now, json.dumps(
+                               {"ok": False, "reasons": ["remplacée par une demande plus récente du même réglage"]},
+                               ensure_ascii=False)))
+        if len(cands) > MAX_NEW_PER_CYCLE:
+            # VRAIE saturation seulement : il reste des commandes au-delà du quota de ce cycle
             self.notifier.notify("securite", "Canal de commandes saturé : au plus quelques commandes prises par cycle "
                                  "(arrêt d'urgence prioritaire ; canal SSH disponible)", dedup_key=f"canal-{now // 3_600_000}")
+        cands = cands[:MAX_NEW_PER_CYCLE]
         if now - getattr(self, "_cmd_purge_ms", 0) > 3_600_000:
             self._cmd_purge_ms = now
             self.db.exec("DELETE FROM control_commands WHERE ts < ? AND status='done' AND command != 'emergency_stop'", (now - COMMAND_JOURNAL_RETENTION_MS,))
@@ -1186,7 +1219,8 @@ class Engine:
             return False
         # P5 : sans niveau de stop calculable (méta perdue, bougies indisponibles), le stop éventuel est RELU ;
         # sinon la position est explicitement signalée (jamais ignorée en silence)
-        ps = await pm.ensure(mk, h.qty, h.stop) if h.stop > 0 else await pm.status(mk, h.qty)
+        ps = (await pm.ensure(mk, h.qty, h.stop, st.best_bid if st is not None else None) if h.stop > 0
+              else await pm.status(mk, h.qty))
         statuses[mk] = {"protege": ps.protected, "etat": ps.state, "declencheur": fmt(ps.trigger) if ps.trigger
                         else None, "quantite_couverte": fmt(ps.covered_qty),
                         "raison": ps.reason if h.stop > 0 or ps.protected else
@@ -1320,6 +1354,7 @@ class Engine:
                     self._record_decision(mode, p, r.accepted, p.reasons + r.reasons, False)
                     ent["accepted"], ent["reasons"] = bool(r.accepted), list(p.reasons + r.reasons)
                     if r.accepted:
+                        self._achats_du_cycle = getattr(self, "_achats_du_cycle", 0) + 1
                         meta[mk] = {"entry_ts": now, "strategy": p.strategy, "stop": str(p.details.get("stop", 0))}
                         cash -= p.amount_quote
                         auth_spent += p.amount_quote
@@ -1463,7 +1498,7 @@ class Engine:
             self.notifier.notify("arret_protection", f"Sortie {mode} {mk} refusée après annulation du stop : "
                                  f"{'; '.join(r.reasons)[:200]}", dedup_key=f"sortie-{mode}-{mk}")
             if stop > 0:
-                ps = await self.protect[mode].ensure(mk, h3.qty, stop)
+                ps = await self.protect[mode].ensure(mk, h3.qty, stop, st.best_bid)
                 reasons.append(f"stop reposé : {ps.state}" if ps.protected else f"stop NON reposé : {ps.reason}")
         return r.status, False, reasons
 
@@ -1778,6 +1813,11 @@ class Engine:
             await ex.recover()
             await ex.refresh_open()
             await ex.cancel_stale_entries(ENTRY_LIMIT_TTL_MS)
+        if getattr(self, "_remplis_hors_cycle", False) and self.exec is not None and self.exec.mode == "simulation":
+            # PATCH 6 : un ordre limité (ou une partie) vient d'être exécuté (et relu dans le journal) entre deux cycles de décision : la
+            # position est protégée (ou signalée non protégeable) IMMÉDIATEMENT, sans attendre jusqu'à 60 s
+            self._remplis_hors_cycle = False
+            await self.manage_positions(self.exec)
         if self.real_exec is not None and now - self.last_fee_refresh_ms > 3_600_000:
             await self.refresh_fees()
         if now - self.last_decision_ms >= 60_000 and self.writes_suspended:
@@ -1803,7 +1843,12 @@ class Engine:
                 await self.refresh_candles(stale[:20])
             for ex in self.execs():
                 await self.manage_positions(ex)
+            self._achats_du_cycle = 0
             await self.decide()
+            if self._achats_du_cycle and self.exec is not None:
+                # PATCH 6 : protection posée ET relue IMMÉDIATEMENT après un achat (ou une exécution partielle),
+                # sans attendre le cycle suivant ; une position non protégeable est notifiée tout de suite
+                await self.manage_positions(self.exec)
         if self.real_exec is not None and now - self.last_recon_ms > 300_000 and (
                 self.guardian.state == State.REAL or self.held_positions("real")):
             await self._reconcile_real()

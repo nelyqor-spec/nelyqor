@@ -29,7 +29,7 @@ from .risk import (
     position_cap,
     risk_score,
 )
-from .sizing import size_buy
+from .sizing import min_achat_protegeable, size_buy
 
 
 @dataclass
@@ -308,6 +308,12 @@ class DecisionEngine:
                 continue
             atr_v = float(ind.atr(df["high"].to_numpy(float), df["low"].to_numpy(float), c)[-1])
             stress = D(str(min(0.5, 3 * atr_v / c[-1] + 0.1)))
+            # PATCH 6 : le stop visé est connu AVANT le dimensionnement -> montant minimal permettant de le poser
+            stop_vise = float(c[-1] - 2.5 * atr_v)
+            prix_ref = max(st.best_ask or ZERO, st.last_price or ZERO, D(str(c[-1])))
+            min_prot = (min_achat_protegeable(m, prix_ref, D(str(stop_vise)), glissement=spread_frac + D("0.005"))
+                        if stop_vise > 0 else None)
+            p.details["minimum_protegeable"] = float(min_prot) if min_prot is not None else None
             sz = size_buy(equity=equity, available_quote=available, current_exposure=exposure,
                           position_value=(held.qty * (st.last_price or ZERO)) if held else ZERO, risk=rs,
                           confidence=conf, limits=self.limits, market=m, fee_rate=self.fee_taker,
@@ -317,7 +323,8 @@ class DecisionEngine:
                           reserve_fraction=profil.reserve if profil is not None else None,
                           cap_base_fraction=base,
                           exposure_fraction=profil.exposition_max if profil is not None else None,
-                          round_up_to_min=bool(profil is not None and profil.arrondi_minimum))
+                          round_up_to_min=bool(profil is not None and profil.arrondi_minimum),
+                          min_protegeable=min_prot)
             p.reasons += sz.reasons
             p.details["contrainte_liante"] = sz.binding
             if sz.amount_quote <= 0:
@@ -337,7 +344,7 @@ class DecisionEngine:
                 out.append(p)
                 continue
             p.action, p.amount_quote = "acheter", sz.amount_quote
-            p.details["stop"] = float(c[-1] - 2.5 * atr_v)
+            p.details["stop"] = stop_vise
             if choice.action == "acheter_limite" and st.best_bid:
                 lim = min(st.best_bid, D(str(c[-1] * 0.999)))
                 p.order_type, p.limit_price, p.post_only = "limit", m.round_price(lim), True

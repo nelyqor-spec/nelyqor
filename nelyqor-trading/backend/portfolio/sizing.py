@@ -22,8 +22,13 @@ def size_buy(*, equity: Decimal, available_quote: Decimal, current_exposure: Dec
              depth_quote: Decimal, stress_loss_frac: Decimal, max_stress_loss_eur: Decimal,
              optimizer_target: Decimal | None = None, reserve_fraction: Decimal | None = None,
              cap_base_fraction: Decimal = D("0.5"), exposure_fraction: Decimal | None = None,
-             round_up_to_min: bool = False) -> SizingResult:
-    """`reserve_fraction` et `exposure_fraction` (profil) ne peuvent que DURCIR les bornes immuables."""
+             round_up_to_min: bool = False, min_protegeable: Decimal | None = None) -> SizingResult:
+    """`reserve_fraction` et `exposure_fraction` (profil) ne peuvent que DURCIR les bornes immuables.
+
+    PATCH 6 — `min_protegeable` : montant d'achat minimal pour que la quantité reçue puisse être PROTÉGÉE par un stop
+    valide chez Bitvavo (quantité × déclencheur ≥ minimum de l'ordre, après glissement et arrondi de la quantité) et
+    revendue. Le minimum effectif est le plus grand du minimum d'achat et de ce minimum protégeable : un achat
+    « acceptable à l'achat » mais impossible à protéger n'est plus jamais passé."""
     reasons: list[str] = []
     reserve = equity * max(limits.min_reserve_fraction, reserve_fraction or ZERO)
     expo = min(limits.max_total_exposure_fraction, exposure_fraction) if exposure_fraction is not None \
@@ -49,16 +54,53 @@ def size_buy(*, equity: Decimal, available_quote: Decimal, current_exposure: Dec
     amt = market.round_quote(max(ZERO, amt))
     if risk > 45:
         reasons.append(f"risque {risk:.0f}/100 > 45 : montant réduit par le plafond")
-    if amt < market.min_order_quote:
+    mn = market.min_order_quote
+    if min_protegeable is not None and min_protegeable > mn:
+        mn = min_protegeable
+    if amt < mn:
         # PATCH 4 (profil qui l'autorise) : capital de 100 €, minimum Bitvavo 5 € — un montant calculé d'au moins la
         # moitié du minimum est porté AU minimum seulement si TOUS les plafonds durs (trésorerie après réserve,
         # position max, exposition, ordre max, profondeur, perte de stress, max Bitvavo) le permettent.
-        mn = market.min_order_quote
         hard = [v for k, v in caps.items() if k not in ("plafond_risque", "optimiseur")]
         fits = all(v >= mn for v in hard) and (available_quote - reserve) / (1 + fee_rate) >= mn
         if round_up_to_min and amt >= mn / 2 and fits:
-            reasons.append(f"montant {amt} porté au minimum Bitvavo {mn} : plafonds durs et perte de stress respectés")
-            return SizingResult(market.round_quote(mn), reasons, "minimum_bitvavo")
+            up = _ceil_quote(market, mn)
+            quoi = "minimum Bitvavo" if mn == market.min_order_quote else "minimum protégeable (achat + stop valide)"
+            reasons.append(f"montant {amt} porté au {quoi} {up} : plafonds durs et perte de stress respectés")
+            return SizingResult(up, reasons, "minimum_bitvavo" if mn == market.min_order_quote else "minimum_protegeable")
+        if mn > market.min_order_quote:
+            lim = min(hard + [(available_quote - reserve) / (1 + fee_rate)])
+            reasons.append(f"montant {amt} < minimum protégeable {_ceil_quote(market, mn)} € (achat minimum "
+                           f"{market.min_order_quote} € ET stop de protection valide : quantité × stop ≥ "
+                           f"{market.min_order_quote} € après glissement et arrondis) : achat refusé"
+                           + ("" if lim >= mn else f" ; plafond dur le plus bas {market.round_quote(max(ZERO, lim))} €"))
+            return SizingResult(ZERO, reasons, "minimum_protegeable")
         reasons.append(f"montant {amt} < minimum Bitvavo {market.min_order_quote} : refusé (pas d'arrondi vers le haut)")
         return SizingResult(ZERO, reasons, binding)
     return SizingResult(amt, reasons, binding)
+
+
+def _ceil_quote(market: MarketInfo, q: Decimal) -> Decimal:
+    """Arrondi VERS LE HAUT au pas de cotation (un minimum ne doit jamais être manqué par arrondi)."""
+    r = market.round_quote(q)
+    if r < q:
+        r += D(1).scaleb(-market.notional_decimals)
+    return r
+
+
+def min_achat_protegeable(market: MarketInfo, prix_achat: Decimal, stop: Decimal,
+                          glissement: Decimal = D("0.005"), marge: Decimal = D("0.01")) -> Decimal | None:
+    """PATCH 6 — montant d'achat (euros dépensés hors frais) minimal pour que la position reçue puisse porter un stop
+    VALIDE chez Bitvavo et être revendue :
+    - quantité reçue (pire cas) = montant / (prix × (1 + glissement)), arrondie VERS LE BAS au pas de quantité ;
+    - stop valide : quantité ≥ minimum en base ET quantité × déclencheur ≥ minimum en euros (× (1 + marge)) ;
+    - les frais d'achat sont comptés à part (prélevés sur le disponible) ; s'ils étaient prélevés sur la quantité,
+      la marge les couvre (0,25 % < 1 %).
+    Le déclencheur ne peut ensuite que MONTER (jamais abaissé) : la validité du stop est donc acquise.
+    None = pas de stop calculable (pas d'exigence supplémentaire)."""
+    if stop <= 0 or prix_achat <= 0:
+        return None
+    pas = D(1).scaleb(-market.quantity_decimals)
+    q_min = max(market.min_order_base, market.min_order_quote * (1 + marge) / stop)
+    q_min = (q_min / pas).to_integral_value(rounding="ROUND_CEILING") * pas + pas  # un pas de plus : arrondi bas
+    return _ceil_quote(market, q_min * prix_achat * (1 + glissement))
