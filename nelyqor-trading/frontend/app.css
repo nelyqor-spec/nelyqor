@@ -251,3 +251,13 @@ button.btn svg, a.btn svg, .link svg, .back svg { width: 20px; height: 20px; fle
 .gen-t .pill { flex: none; }
 .gen .grow > .mute, .gen .grow > .reason { display: block; margin-top: 3px; }
 .reason { overflow-wrap: anywhere; }
+/* montants : jamais coupés entre le nombre et « € » ou « % » */
+.row > :last-child { overflow-wrap: normal; word-break: normal; }
+.row > b:last-child, .stat b, .mk .px b, .tx .amt b { white-space: nowrap; }
+.mk .id > b, .mk .id > span { display: block; }
+.mk svg.spark { flex: 0 1 76px; min-width: 40px; }
+.mk .id { flex: 1 0 70px; }
+.mk svg.spark { flex: 0 1 76px; min-width: 32px; }
+@media (max-width: 360px) { .mk { gap: 8px; } .mk .coin { width: 32px; height: 32px; } }
+@media (max-width: 360px) { .mk svg.spark { display: none; } .mk .px b { font-size: 14px; } }
+.details svg.spark { display: block; width: 120px; height: 34px; }

@@ -369,12 +369,12 @@ function marketList() {
     const open = ui.mOpen.has(r.market);
     const isFav = fav.includes(r.market);
     return `<div class="card" data-mk="${esc(r.market)}"><div class="tx" style="padding:0">
-      <button class="mk" data-mk-open="${esc(r.market)}" aria-expanded="${open}">${coin(b)}<span class="id"><b>${esc(b)}</b><span>${esc((NOMS && NOMS[b]) || b)} · ${esc(r.market.split("-")[1] || "")}</span></span>
+      <button class="mk" data-mk-open="${esc(r.market)}" aria-expanded="${open}">${coin(b)}<span class="id"><b>${esc(b)}</b><span>${esc((NOMS && NOMS[b]) || r.market)}</span></span>
         ${spark(r.sparkline, v === null || v === undefined ? undefined : v >= 0)}
         <span class="px"><b>${price(r.price)}</b><span class="${cls(v)}">${spct(v)}</span></span></button>
       <button class="fav ${isFav ? "on" : ""}" data-fav="${esc(r.market)}" aria-label="${isFav ? "Retirer des" : "Ajouter aux"} favoris">${isFav ? ICON.starFull : ICON.star}</button></div>
       <div class="chips"><span class="chip ${r.eligible ? "good" : "warn"}">${r.eligible ? "Éligible" : "Filtré"}</span>${(r.propositions || []).slice(0, 2).map((p) => `<span class="chip info">${esc(p.strategy)} → ${esc(p.action)}</span>`).join("")}</div>
-      ${open ? `<div class="details">
+      ${open ? `<div class="details"><div class="row"><span>${esc(r.market)} · 48 h</span>${spark(r.sparkline, v === null || v === undefined ? undefined : v >= 0)}</div>
         <div class="row mute"><span>Spread ${Number(r.spread_bps).toFixed(1)} bps</span><span>Vol. 24 h ${eur(r.volume_24h_eur)}</span></div>
         ${(r.reasons || []).length ? `<p class="reason">${esc(r.reasons.join(" · "))}</p>` : ""}
         ${(r.propositions || []).map((p) => `<div class="row"><span>${esc(p.strategy)} → <b>${esc(p.action)}</b></span>
