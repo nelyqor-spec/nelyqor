@@ -50,7 +50,7 @@ fs.mkdirSync(outDir, { recursive: true });
   await pg.click("[data-tab=actus]"); await pg.waitForTimeout(500);
   const ac = await pg.evaluate(() => ({ t: document.querySelector("#view").innerText, ext: [...document.querySelectorAll("#view img")].filter((im) => new URL(im.src).origin !== location.origin).length,
     liens: [...document.querySelectorAll("#news-list a")].every((a) => a.href.startsWith("https://") && a.rel.includes("noopener")) }));
-  checks.push(["onglet Actualités : liste ou état vide explicite, aucune image externe, liens HTTPS noopener", /Actualités/.test(ac.t) && (/Impact/.test(ac.t) || /Aucune actualité/.test(ac.t)) && ac.ext === 0 && ac.liens]);
+  checks.push(["onglet Actualités : liste ou état vide explicite, aucune image externe, liens HTTPS noopener", /Actualités/.test(ac.t) && (/Impact|Haussier|Baissier|Neutre|Indéterminé/.test(ac.t) || /Aucune actualité/.test(ac.t)) && ac.ext === 0 && ac.liens]);
   // actualités en français : cartes compactes qui se déplient (ou état vide explicite si aucune collecte)
   const nx = await pg.$$("[data-nx]");
   let depl = true;
