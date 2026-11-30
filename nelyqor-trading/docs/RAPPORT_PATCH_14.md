@@ -267,3 +267,70 @@ Les 12 configurations détaillées (variantes base, atr et atr+mtf pour chaque u
   stratégie, à évaluer selon le même protocole.
 - Limite : seule la version « bougies » des règles est testable sur l'historique public (pas de carnet ni de côté des
   transactions). Les filtres à la seconde ne peuvent être jugés qu'en observation prospective.
+
+## 11. Correction complémentaire : anticiper les points d'entrée (trois méthodes à la seconde)
+
+**Ajout** : `backend/strategies/anticipation.py`. Le module détecte, chaque seconde et sans attendre la clôture d'une
+bougie, l'accumulation d'acheteurs (pression acheteuse sur 30 s), la cadence inhabituelle des transactions, le volume de la
+minute par rapport à la normale, l'élan naissant (10 s / 60 s / 5 min), le franchissement de la résistance des 30 dernières
+minutes, et le premier repli après une impulsion. Il compare trois méthodes indépendantes, fixées à l'avance :
+
+- **avant l'accélération** ;
+- **accélération confirmée** ;
+- **repli puis reprise**.
+
+Les règles de sortie sont communes aux trois :
+- stop selon la volatilité réelle (2,5 σ, entre 1,5 % et 8 %) ;
+- stop suiveur 3 σ ;
+- vente de la moitié à +4 % ;
+- durée maximale 2 h.
+
+La taille dépend du risque : 0,5 % du capital risqué par opération, plafond 5 %, multipliée par la confiance statistique.
+Cette confiance est **nulle tant qu'aucune méthode n'est validée**.
+
+Le moteur applique les trois méthodes aux marchés sous surveillance renforcée, **en observation seulement** :
+- exécutions virtuelles à la première transaction réelle survenue au moins 2 s après la décision ;
+- journal `opportunites` (origine `anticipation/<méthode>`), affiché dans le Radar ;
+- aucun ordre, aucun portefeuille, aucune stratégie active modifiée.
+
+**Étude** (`scripts/etude_anticipation.py`, workflow `nelyqor-etude-anticipation`, 30/11/2026) :
+- données : **transactions publiques réelles** de Bitvavo agrégées à la seconde (prix, quantité, côté acheteur ou
+  vendeur) ;
+- échantillon : 115 nouvelles cotations, 5 105 heures couvertes sans interruption depuis l'ouverture ;
+- répartition : étude sur les 60 % des cotations les plus anciennes, vérification sur les 40 % les plus récentes ;
+- coûts : frais 0,25 % et glissement 0,5 % par ordre ;
+- aucune anticipation : test automatique qui modifie le futur et vérifie que les décisions passées ne changent pas.
+
+| Méthode | Opérations | Net moyen / opération | IC 95 % | Facteur de profit | Gagnantes | Brut avant coûts | Avance dans le mouvement* | Achats au sommet | Potentiel max. 60 min | Faux signaux | Sorties prématurées |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Avant l'accélération | 473 → 348 | −1,78 % → −1,42 % | entièrement < 0 | 0,12 → 0,23 | 13 % → 20 % | −0,29 % → +0,07 % | 0,59 → 0,53 | 24 % → 17 % | +1,9 % → +3,3 % | 23 % → 22 % | 15 % → 28 % |
+| Accélération confirmée | 332 → 339 | −1,64 % → −1,65 % | entièrement < 0 | 0,18 → 0,18 | 18 % → 19 % | −0,15 % → −0,16 % | 0,60 → 0,57 | 14 % → 12 % | +3,8 % → +4,2 % | 33 % → 39 % | 26 % → 37 % |
+| Repli puis reprise | 208 → 240 | −1,82 % → −1,86 % | entièrement < 0 | 0,30 → 0,31 | 34 % → 30 % | −0,34 % → −0,38 % | 0,59 → 0,61 | 5 % → 6 % | +7,0 % → +7,1 % | 29 % → 33 % | 59 % → 51 % |
+
+\* 0 = entrée au plus bas des 30 minutes précédentes, 1 = entrée au plus haut de l'heure suivante.
+
+Les cases donnent « étude → inédites ». Le coût moyen (frais + glissement) est de 1,48 % par opération pour les trois
+méthodes. Avec la taille selon le risque (5 % du capital par opération au plus), le résultat cumulé est négatif pour les
+trois.
+
+**Constats.**
+1. **Les entrées sont plus précoces qu'avec les bougies** (achats au sommet ramenés à 5–24 %), mais elles se situent encore
+   au milieu du mouvement (avance ≈ 0,55–0,6). Le signal brut ne vaut presque rien : de −0,4 % à +0,07 % avant frais.
+2. **Les coûts dominent** : environ 1,5 % par aller-retour. Aucune méthode ne dégage un mouvement net suffisant.
+   « Avant l'accélération » a un brut proche de zéro, mais son potentiel moyen (+2 à +3 %) est trop faible pour couvrir
+   les coûts.
+3. **Repli puis reprise** est la méthode la plus « sûre » sur le point d'entrée (5–6 % d'achats au sommet, potentiel
+   +7 %, facteur de profit le plus élevé 0,30–0,31, le plus stable), mais elle reste perdante.
+4. **Retournements brutaux élevés** (44–71 % des sorties sous le stop) : les transactions des nouvelles cotations sont
+   espacées et les prix sautent les stops serrés.
+5. Le carnet d'ordres historique n'est pas publié par Bitvavo : le **déséquilibre du carnet** n'a pas pu être testé sur
+   l'historique. C'est la seule information encore inexploitée, d'où l'**observation prospective** mise en place.
+
+**Conclusion.**
+- **Aucune méthode n'est rentable ni validée** (choix sur l'étude : « accélération confirmée », non validée sur les
+  données inédites).
+- Meilleur compromis entre risque et qualité d'entrée : **repli puis reprise**, mais **perdant**.
+- Les trois méthodes restent en **observation**, avec une taille réelle nulle. La stratégie événementielle reste en
+  observation et le trading réel reste désactivé.
+- Une validation exigera, en observation prospective, au moins 30 opérations par méthode avec une borne basse de l'IC à
+  95 % > 0 après frais et glissement réels.
