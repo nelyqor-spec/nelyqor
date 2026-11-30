@@ -91,7 +91,10 @@ AUTH_REFRESH_MS = 5_000  # soldes relus chez Bitvavo à chaque cycle de décisio
 KNOWN_COMMANDS = {"pause", "emergency_stop", "resume", "activate_real", "deactivate_real", "liquidation_estimate",
                   "liquidation_confirm", "ack_flow", "set_profile", "add_sim_capital", "set_filters",
                   "update_request"}
-MAJ_DEMANDE_TTL_MS = 15 * 60_000  # PATCH 8 : une demande de mise à jour non prise par l'agent de l'hôte expire
+MAJ_DEMANDE_TTL_MS = 15 * 60_000
+# PATCH 10 : fréquence de lecture des bougies des positions détenues (fiche ; affichage seulement)
+GRAPH_REFRESH_MS = (("1m", 60_000), ("5m", 300_000), ("15m", 300_000), ("1h", 300_000), ("4h", 900_000),
+                    ("1d", 900_000))  # PATCH 8 : une demande de mise à jour non prise par l'agent de l'hôte expire
 # ajout de capital FICTIF (simulation seulement) : bornes par apport et sur le cumul des apports fictifs
 SIM_DEPOSIT_MIN_EUR = D("1")
 SIM_DEPOSIT_MAX_EUR = D("100000")
@@ -797,9 +800,12 @@ class Engine:
             log.exception("archivage de la décision d'ouverture impossible", extra={"data": {"market": mk}})
 
     async def publish_graphs(self) -> None:
-        """Bougies des positions DÉTENUES pour la fiche (1 min, 5 min, 15 min, 1 h, 4 h, 1 j). Ressources bornées :
-        1 min toutes les minutes, 5 et 15 min toutes les 5 min, 1 h / 4 h / 1 j depuis l'historique déjà en mémoire
-        (aucune requête) ; au plus 3 requêtes Bitvavo publiques par position et par minute. Ne lève jamais."""
+        """Bougies des positions DÉTENUES pour la fiche, TOUTES lues chez Bitvavo (PATCH 10 : 1 h, 4 h et 1 j ne viennent
+        plus de l'historique du moteur, qui ne garde que des bougies CLÔTURÉES rafraîchies toutes les 2 h — d'où un dernier
+        chandelier en retard de plusieurs heures). La dernière bougie renvoyée par Bitvavo est celle EN FORMATION (données
+        réelles, non clôturées) ; l'heure de chaque lecture est publiée. Ressources bornées : 1 min chaque minute ;
+        5 min, 15 min et 1 h toutes les 5 min ; 4 h et 1 j toutes les 15 min (≈ 1,7 requête publique par position et par
+        minute, 10 positions au plus). Affichage seulement ; ne lève jamais."""
         now = self.clock.now_ms()
         held = set(self.held_positions("simulation")) | (set(self.held_positions("real")) if self.real_exec else set())
         cache: dict[str, Any] = getattr(self, "_graph_cache", {})
@@ -811,28 +817,37 @@ class Engine:
         for mk in sorted(held)[:10]:
             try:
                 g = cache.setdefault(mk, {"ts": {}, "bougies": {}})
-                for iv, every in (("1m", 60_000), ("5m", 300_000), ("15m", 300_000)):
+                for iv, every in GRAPH_REFRESH_MS:
                     if now - g["ts"].get(iv, 0) >= every:
                         rows = await self.rest.candles(mk, iv, limit=300)
-                        g["bougies"][iv] = [[int(r[0]), *(float(x) for x in r[1:6])] for r in rows][-300:]
+                        # Bitvavo renvoie la plus RÉCENTE d'abord : tri croissant + un seul chandelier par horodatage
+                        # (le dernier reçu), pour que la bougie la plus récente soit toujours à droite
+                        uniques = {int(r[0]): [int(r[0]), *(float(x) for x in r[1:6])] for r in rows}
+                        g["bougies"][iv] = [uniques[t] for t in sorted(uniques)][-300:]
                         g["ts"][iv] = now
-                df = self.candles.get(mk)
-                if df is not None and len(df):
-                    d = df.copy()
-                    d.index = pd.to_datetime(d.index, unit="ms", utc=True)
-                    for iv, rule in (("1h", None), ("4h", "4h"), ("1d", "1D")):
-                        x = d if rule is None else d.resample(rule, label="left", closed="left").agg(
-                            {"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"}).dropna()
-                        g["bougies"][iv] = [[int(t.value // 1_000_000), float(r.open), float(r.high), float(r.low),
-                                             float(r.close), float(r.volume)] for t, r in x.tail(300).iterrows()]
                 st = self.states.get(mk)
                 self.db.kv_set(f"graphique_{mk}", {"ts": now, "prix": float(st.last_price) if st and st.last_price
-                                                   else None, "bougies": g["bougies"]}, now)
+                                                   else None, "prix_ms": now, "lu_ms": dict(g["ts"]),
+                                                   "bougies": g["bougies"]}, now)
             except Exception as e:  # noqa: BLE001 — affichage seulement : jamais bloquant
                 log.warning("graphique de position indisponible", extra={"data": {"market": mk, "err": type(e).__name__}})
         for mk in old - held:
             self.db.exec("DELETE FROM kv WHERE k=?", (f"graphique_{mk}",))
         self.db.kv_set("graphiques_marches", sorted(held), now)
+
+    def publish_live_prices(self) -> None:
+        """PATCH 10 : dernier cours (ticker Bitvavo déjà lu à chaque cycle, AUCUNE requête en plus) des positions
+        détenues, avec son heure, pour la bougie en formation et la ligne du prix. Une seule écriture ; ne lève jamais."""
+        try:
+            held = self.db.kv_get("graphiques_marches", []) or []
+            if not held:
+                return
+            now = self.clock.now_ms()
+            out = {mk: {"prix": float(st.last_price), "ms": int(st.ts_received_ms or now)}
+                   for mk in held if (st := self.states.get(mk)) is not None and st.last_price}
+            self.db.kv_set("prix_direct", out, now)
+        except Exception:  # noqa: BLE001
+            log.warning("prix en direct non publiés")
 
     # ------------------------------------------------------------ PATCH 8 : mise à jour demandée depuis l'iPhone
     def update_request(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1252,6 +1267,16 @@ class Engine:
                                                  f"incertain ; {str(e)[:200]}")
             if done:
                 meta.pop(mk, None)
+        # PATCH 11 : position SOLDÉE hors de cette boucle (stop exécuté par l'échange ou le simulateur entre deux cycles) :
+        # sa fiche est retirée dès que la clôture est confirmée par le journal (aucune quantité détenue) ET qu'aucun
+        # achat n'est encore en attente sur ce marché. L'historique (exécutions, décision d'ouverture) est conservé.
+        detenues = self.held_positions(mode)
+        en_attente = {r["market"] for r in self.db.q(
+            "SELECT DISTINCT market FROM intents WHERE mode=? AND side='buy' AND status IN "
+            "('PENDING','SUBMITTING','UNKNOWN','new','partiallyFilled')", (mode,))}
+        for mk in [m for m in meta if m not in detenues and m not in en_attente]:
+            meta.pop(mk, None)
+            statuses.pop(mk, None)
         self._kv_set(f"position_meta_{mode}", meta, mode)
         self._publish_protections(mode, statuses)
         if first_error is not None:
@@ -1892,6 +1917,7 @@ class Engine:
         self.update_ws_markets()
         self.check_ws_feed()
         await self._safe_commands()
+        self.publish_live_prices()  # PATCH 10 : cours en direct des positions (affichage)
         if self.real_exec is not None and not self._open_orders_checked:
             try:  # premier cycle après démarrage : ordres ouverts chez l'échange vs journal (D7)
                 await self.check_open_orders(self.real_exec)

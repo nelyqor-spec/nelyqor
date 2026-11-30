@@ -104,7 +104,8 @@ async def test_moteur_publie_les_bougies_des_positions_et_archive_la_decision(tm
     g = db.kv_get("graphique_BTC-EUR")
     assert set(g["bougies"]) == {"1m", "5m", "15m", "1h", "4h", "1d"} and g["prix"]
     assert all(len(v) <= 300 for v in g["bougies"].values())
-    assert sorted(appels) == ["15m", "1m", "5m"]          # 1 h / 4 h / 1 j : aucune requête (historique en mémoire)
+    # PATCH 10 : toutes les unités lues chez Bitvavo (l'historique du moteur ne contient que des bougies clôturées)
+    assert sorted(appels) == ["15m", "1d", "1h", "1m", "4h", "5m"]
     clock.advance(61_000)
     appels.clear()
     await eng.publish_graphs()

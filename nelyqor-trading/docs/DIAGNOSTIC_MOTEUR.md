@@ -324,3 +324,94 @@ Aucun changement des stratégies ni des décisions financières.
 
 Tests : `tests/test_patch9_positions.py` (4 tests). Suite complète : 931 réussis, 1 ignoré. Contrôle iPhone 13 en mode
 démo : aucun débordement horizontal, aucune erreur JavaScript.
+
+## PATCH 10 — Synchronisation et lisibilité des graphiques (affichage seulement)
+
+**Cause du décalage (confirmée dans le code).**
+- En 1 h, 4 h et 1 j, les bougies venaient de l'historique du moteur. Celui-ci ne garde que des bougies **clôturées** et ne
+  se rafraîchit que lorsque la dernière a 2 h : le dernier chandelier avait donc jusqu'à 2 à 3 h de retard, sans bougie en
+  cours.
+- En 1, 5 et 15 min, les bougies avaient 1 à 5 min de retard, et le cours affiché n'était publié qu'une fois par minute.
+
+**Corrections.**
+- Toutes les unités sont lues chez Bitvavo, triées dans l'ordre chronologique. La dernière bougie est celle **en
+  formation** (données réelles).
+- Fréquence de lecture : 1 min chaque minute ; 5 min, 15 min et 1 h toutes les 5 min ; 4 h et 1 j toutes les 15 min.
+  Cela fait environ 1,7 requête publique par position et par minute.
+- Cours en direct publié à chaque cycle, depuis le ticker **déjà lu** : aucune requête en plus. Un point d'accès léger
+  `/api/positions/{marché}/prix` est interrogé toutes les 10 s.
+- Bougie en formation :
+  - dessinée en pointillés et signalée « en cours » à la lecture tactile ;
+  - mise à jour avec le dernier cours réel s'il tombe dans sa période ;
+  - jamais de bougie créée, jamais de valeur inventée.
+- Heure des dernières données (cours et bougies) affichée sous le graphique.
+- Axe des prix :
+  - largeur **mesurée** sur les libellés : aucune valeur coupée, en portrait comme en plein écran ou en paysage ;
+  - pas « rond » et décimales suffisantes pour les faibles valeurs (0,0023 / 0,0024…) ;
+  - au moins 4 graduations, 22 px d'écart minimum, aucune superposition avec l'étiquette du cours ;
+  - étiquettes des niveaux écartées automatiquement.
+- Axe du temps : repères ronds à l'**heure locale** de l'iPhone, adaptés à l'unité et au zoom (heures, demi-heures, jours ;
+  date seule à minuit).
+- Actualisation : les nouvelles données mettent à jour le graphique **sans** réinitialiser le zoom ni la position, qui
+  reste collée au présent si l'on y était. Le dessin passe par `requestAnimationFrame`, et le plein écran bloque le
+  défilement de la page.
+
+Tests : `tests/test_patch10_graphiques.py` (3 tests). L'attente du test du PATCH 9 sur les requêtes est mise à jour
+(changement voulu). Suite complète : 934 réussis, 1 ignoré. Affichage vérifié sur iPhone 13 (portrait, plein écran,
+paysage) avec des prix de l'ordre de PUMP : aucun débordement, aucune erreur JavaScript.
+
+**Complément PATCH 10 — ordre des bougies, période d'affichage, étiquettes.**
+- **Heures dans l'ordre inverse (15 min, et aussi 1 et 5 min) : cause confirmée.** Bitvavo renvoie les bougies de la plus
+  récente à la plus ancienne, et la version installée (PATCH 9) les publiait telles quelles.
+  - Le moteur les trie par horodatage croissant et garde **un seul** chandelier par horodatage.
+  - L'iPhone refait le même tri et le même dédoublonnage (`preparerBougies`) avant tout dessin : la plus récente est
+    toujours à droite.
+- **Période affichée indépendante de l'unité** des chandeliers :
+  - périodes : 1 h, 6 h, 24 h, 7 j, 30 j, 90 j ;
+  - une période n'est proposée que si elle donne de 6 à 300 chandeliers ;
+  - défauts : 1 min → 1 h, 5 min → 6 h, 15 min → 24 h, 1 h → 7 j, 4 h → 30 j, 1 j → 90 j.
+- **Étiquettes** d'entrée, de stop, d'objectif ET du cours actuel écartées d'au moins 20 px, avec un petit trait de rappel
+  vers leur ligne. Les graduations de l'axe s'effacent sous l'étiquette du cours.
+- **Tests** : six unités livrées à l'envers et avec doublon → ordre croissant, sans doublon, plus récente à droite.
+  Passage à minuit (date affichée). Dernier chandelier = cours actuel. Périodes par défaut valides.
+- **Vérification iPhone 13** : les six unités, sélection des périodes, lecture tactile de la bougie la plus récente à
+  droite, plein écran portrait et paysage.
+
+Suite complète : 935 réussis, 1 ignoré.
+
+## PATCH 11 — Synchronisation des positions et de la comptabilité (aucune stratégie modifiée)
+
+**1. Position soldée restée « ouverte » (PUMP-EUR) : cause confirmée.** Quand le stop vend la position dans le simulateur ou
+chez l'échange entre deux cycles, la fiche `position_meta` (stratégie, stop) n'était jamais retirée. L'iPhone affichait
+donc toute fiche, même sans quantité.
+
+Corrections :
+- **Moteur** : la fiche est retirée dès que le journal confirme qu'aucune quantité n'est détenue ET qu'aucun achat n'est
+  en attente. Son état de protection (alerte devenue obsolète) est retiré en même temps.
+- **API** : seules les positions réellement détenues, protégées ou avec un achat en attente sont publiées.
+- L'historique est conservé : exécutions, positions clôturées, décision d'ouverture.
+- **Ventes partielles et complètes** : chaque exécution reçoit sa nature (ouverture, renfort, vente partielle, vente
+  complète), calculée d'après la quantité détenue avant et après. Elle est affichée dans les dernières transactions,
+  l'historique et la fiche.
+
+**2. Incohérence financière (capital 99,66 €, total −0,34 €, réalisé −0,15 €, latent +4,92 €) : cause confirmée.**
+- Le réalisé venait du journal des exécutions, à jour.
+- Le capital, le total et le latent venaient de la **dernière valorisation du moteur** (un relevé par minute), prise
+  **avant** la vente : elle contenait encore PUMP. Le latent comptait donc la valeur d'une position déjà vendue.
+- L'écart était détecté, mais les montants périmés restaient affichés comme actuels.
+
+Correction : dès qu'une exécution ou un apport est plus récent que la dernière valorisation, le capital, le latent et le
+total sont **recalculés** depuis le journal (trésorerie, quantités, coûts, frais) et les derniers cours publiés. Si un cours
+manque, ces montants ne sont **pas** affichés : la mention « valorisation en cours de mise à jour » les remplace. Le
+total est toujours égal à réalisé + latent.
+
+**3. Décimales.** Dernières transactions et historique : prix à 6 chiffres significatifs (0,0023 € et non 0,00 €), quantités
+au format français.
+
+**4. Apports.** Le résultat est toujours calculé ainsi : capital − capital initial − apports nets. Un apport de 500 € augmente
+le capital de 500 € et laisse le résultat inchangé (test). Le rendement, la courbe du capital (ligne de référence) et le
+bilan restent corrigés des apports. Capital, positions, historique et profil Agressif sont conservés.
+
+Tests : `tests/test_patch11_synchro.py` (7 tests, dont l'incident PUMP reproduit et l'apport de 500 €). Deux attentes de
+la phase 7 sont mises à jour : avant, un total périmé était affiché avec un écart ; désormais il n'est plus affiché comme
+actuel. Suite complète : 942 réussis, 1 ignoré.

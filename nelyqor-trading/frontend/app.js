@@ -1,11 +1,11 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261201-1";
-import { ICON, LOGO } from "./icons.js?v=20261201-1";
-import { signCommand } from "./sig.js?v=20261201-1";
-import { UNITES, chandeliers, nomStrategie, prixFmt, scenarios } from "./position.js?v=20261201-1";
-import { IMPACT, IMPORTANCE, MAJORS_N, PERIODES, badgeColor, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261201-1";
-import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261201-1";
+import { DEMO } from "./demo.js?v=20261203-1";
+import { ICON, LOGO } from "./icons.js?v=20261203-1";
+import { signCommand } from "./sig.js?v=20261203-1";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, nbBougies, nomStrategie, periodePossible, prixFmt, scenarios } from "./position.js?v=20261203-1";
+import { IMPACT, IMPORTANCE, MAJORS_N, PERIODES, badgeColor, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261203-1";
+import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261203-1";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -161,25 +161,59 @@ function majCard(m) {
     ${(m.historique || []).length ? `<details><summary>Historique des mises à jour</summary>${m.historique.slice(0, 10).map((h) => `<div class="row"><span class="mute">${esc(h.date.slice(0, 16).replace("T", " "))}</span><span>${esc(h.de)} → ${esc(h.vers)} · ${esc(MAJ_HIST[h.statut] || h.statut)}</span></div>`).join("")}</details>` : ""}
     <p class="reason">Version vérifiée (branche principale de GitHub et tests réussis), sauvegarde avant installation, trading réel jamais activé par une mise à jour.</p></div>`;
 }
+// PATCH 10 — période affichée indépendante de l'unité des chandeliers (défaut cohérent : 1 min → 1 h, 15 min → 24 h…)
+function perG(u) { const p = ui.posPeriode; return p && periodePossible(p, u) ? p : PERIODE_DEFAUT[u]; }
+// PATCH 10 — heure des dernières données réelles (cours et bougies) ; bougie « en cours » = non clôturée
+const hms = (t) => new Date(t).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+function majTexte(g, u, direct) {
+  const lu = (g && g.lu_ms && g.lu_ms[u]) || (g && g.ts);
+  return `Dernière actualisation : cours ${direct && direct.ms ? hms(direct.ms) : g && g.prix_ms ? hms(g.prix_ms) : "—"} · bougies ${esc(UNITES.find((x) => x[0] === u)[1])} ${lu ? hms(lu) : "—"} (Bitvavo). Bougie en pointillés : en cours de formation, mise à jour avec le dernier cours réel.`;
+}
+function bougiesPos(u) {
+  const bg = ((ui.posData.graphique || {}).bougies || {})[u] || [];
+  return fusionDirect(bg, u, ui.posDirect);
+}
+function niveauxPos() {
+  const nv = (ui.posNiveaux || []).filter((l) => l.type !== "prix");
+  const px = (ui.posDirect && ui.posDirect.prix) || ((ui.posData || {}).graphique || {}).prix;
+  return px ? [...nv, { type: "prix", prix: Number(px), label: "" }] : nv;
+}
 function bindPosition() {
   document.querySelectorAll("[data-pos]").forEach((b) => { b.onclick = () => {
-    ui.pos = b.dataset.pos; ui.posTab = "graphique"; if (tab !== "position") ui.posBack = tab; go("position");
+    ui.pos = b.dataset.pos; ui.posTab = "graphique"; ui.posDirect = null; ui.posVue = null; if (tab !== "position") ui.posBack = tab; go("position");
   }; });
   const back = $("#pos-back"); if (back) back.onclick = () => go(ui.posBack || "accueil");
   document.querySelectorAll("[data-ptab]").forEach((b) => { b.onclick = () => { ui.posTab = b.dataset.ptab; render(); }; });
-  document.querySelectorAll("[data-unite]").forEach((b) => { b.onclick = () => { ui.posUnite = b.dataset.unite; render(); }; });
+  document.querySelectorAll("[data-unite]").forEach((b) => { b.onclick = () => { ui.posUnite = b.dataset.unite; ui.posVue = null; render(); }; });
+  document.querySelectorAll("[data-periode-g]").forEach((b) => { b.onclick = () => { ui.posPeriode = b.dataset.periodeG; ui.posVue = null; render(); }; });
+  ui.posChart = null;
   const cv = $("#pos-chart");
   if (!cv || !ui.posData) return;
-  const u = ui.posUnite || "15m", bg = ((ui.posData.graphique || {}).bougies || {})[u] || [];
+  const u = ui.posUnite || "15m";
   const tip = $("#pos-tip");
-  const fmtH = (t) => new Date(t).toLocaleString("fr-FR", u === "1d" ? { day: "2-digit", month: "2-digit" } : u === "4h" ? { day: "2-digit", hour: "2-digit", minute: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
-  const ch = chandeliers(cv, bg, ui.posNiveaux || [], { fmt: (p) => prixFmt(p).replace("\u00a0€", ""), heure: fmtH,
-    lecture: (b) => { tip.innerHTML = `<b>${esc(dateHeure(b[0]))}</b> O ${prixFmt(b[1])} · H ${prixFmt(b[2])} · B ${prixFmt(b[3])} · C <b>${prixFmt(b[4])}</b>`; } });
-  const fs = $("#pos-fs");
-  if (fs) fs.onclick = () => { $("#pos-chart-wrap").classList.toggle("fs"); ch.dessiner(); };
-  const w = $("#pos-chart-wrap");
-  const fx = $("#pos-fs-x");
-  if (fx) fx.onclick = () => { w.classList.remove("fs"); ch.dessiner(); };
+  const v = ui.posVue || {};
+  ui.posChart = chandeliers(cv, bougiesPos(u), niveauxPos(), { unite: u, dec: decimales, n: v.n || nbBougies(perG(u), u), fin: v.auBout ? null : v.fin,
+    maintenant: () => Date.now(), vue: (x) => { ui.posVue = x; },
+    lecture: (b, enCours) => { tip.innerHTML = `<b>${esc(dateHeure(b[0]))}</b>${enCours ? ` <span class="pill sim">en cours</span>` : ""} O ${prixFmt(b[1])} · H ${prixFmt(b[2])} · B ${prixFmt(b[3])} · C <b>${prixFmt(b[4])}</b>`; } });
+  const w = $("#pos-chart-wrap"), fs = $("#pos-fs"), fx = $("#pos-fs-x");
+  const plein = (on) => { w.classList.toggle("fs", on); document.body.classList.toggle("no-scroll", on); requestAnimationFrame(() => ui.posChart && ui.posChart.dessiner()); };
+  if (fs) fs.onclick = () => plein(!w.classList.contains("fs"));
+  if (fx) fx.onclick = () => plein(false);
+}
+// cours en direct toutes les 10 s (requête légère), bougies toutes les 60 s : graphique MIS À JOUR, jamais réinitialisé
+async function rafraichirPosition(complet) {
+  if (tab !== "position" || !ui.pos || !$("#sheet").hidden) return;
+  try {
+    const p = await api(`/api/positions/${encodeURIComponent(ui.pos)}/prix`);
+    if (p && p.direct) ui.posDirect = p.direct;
+    if (complet) ui.posData = await api(`/api/positions/${encodeURIComponent(ui.pos)}`);
+  } catch (_) { return; }
+  const u = ui.posUnite || "15m";
+  if (ui.posChart && $("#pos-chart")) {
+    ui.posChart.maj(bougiesPos(u), niveauxPos());
+    const el = $("#pos-prix"); if (el && ui.posDirect) el.textContent = prixFmt(ui.posDirect.prix);
+    const mj = $("#pos-maj"); if (mj) mj.innerHTML = majTexte(ui.posData.graphique, u, ui.posDirect);
+  } else if (complet) render();
 }
 function bindMaj(cmd) {
   const b = $("#btn-maj");
@@ -264,6 +298,8 @@ function pnlRows(pf, p) {
   return `<div class="row"><span>Résultat total ${q("pnl")}</span><b class="${cls(pf.pnl_trading_eur)}" id="${p}pnl-total">${eur(pf.pnl_trading_eur)}</b></div>
     <div class="row sub"><span>dont réalisé ${q("realise")}</span><b class="${cls(pf.pnl_realise_eur)}" id="${p}pnl-realise">${eur(pf.pnl_realise_eur)}</b></div>
     <div class="row sub"><span>dont latent ${q("latent")}</span><b class="${cls(pf.pnl_latent_eur)}" id="${p}pnl-latent">${eur(pf.pnl_latent_eur)}</b></div>
+    ${pf.valorisation_perimee ? `<p class="reason warn" id="${p}valo-maj">⏳ Valorisation en cours de mise à jour : une exécution est plus récente que la dernière valorisation du robot. Les montants ne sont pas affichés tant qu'ils ne sont pas à jour.</p>` : ""}
+    ${pf.valorisation_recalculee ? `<p class="reason" id="${p}valo-recalc">Valorisation recalculée depuis les dernières exécutions et les derniers cours (${esc(pf.valorisation_ts || "")}).</p>` : ""}
     ${c.ok ? "" : `<div class="alert orange" id="${p}pnl-ecart"><div class="alert-t">Attention — écart de ${eur(c.ecart)} entre le total et réalisé + latent</div><div class="alert-x">${esc(c.raison)}</div></div>`}`;
 }
 
@@ -315,8 +351,10 @@ function clotureesCard(c) {
 function txRow(x) {
   const total = Number(x.amount) * Number(x.price);
   const real = x.mode === "real";
-  return `<div class="tx" data-fill="${esc(x.id)}">${coin(x.market, true)}<div class="id"><b>${x.side === "buy" ? "Achat" : x.side === "sell" ? "Vente" : esc(x.side)} ${esc(baseOf(x.market))}${real ? ` <span class="pill real">RÉEL</span>` : ""}</b>
-    <span>${paris(x.ts)} · ${esc(x.amount)} × ${eur(x.price)}${real ? "" : " · simulé"}</span></div>
+  const lib = x.side === "buy" ? (x.nature === "renfort" ? "Achat (renfort)" : "Achat") : x.side === "sell"
+    ? (x.nature === "vente_complete" ? "Vente complète" : x.nature === "vente_partielle" ? "Vente partielle" : "Vente") : esc(x.side);
+  return `<div class="tx" data-fill="${esc(x.id)}">${coin(x.market, true)}<div class="id"><b>${lib} ${esc(baseOf(x.market))}${real ? ` <span class="pill real">RÉEL</span>` : ""}</b>
+    <span>${paris(x.ts)} · ${Number(x.amount).toLocaleString("fr-FR", { maximumFractionDigits: 8 })} × ${prixFmt(x.price)}${real ? "" : " · simulé"}</span></div>
     <div class="amt"><b>${eur(total)}</b><div class="mute">frais ${eur(x.fee_eur)}</div></div></div>`;
 }
 
@@ -377,7 +415,7 @@ const views = {
     const row = positionRows(pf).find((r) => r.marche === m);
     const det = (pf.positions_detail || {})[m] || {};
     const g = d.graphique || {}, o = d.ouverture || null, od = (o && o.details) || {};
-    const cur = g.prix || pxOf(ui.mkCache, m), avg = Number(det.cout_moyen_eur || 0), qte = Number(det.quantite || 0);
+    const cur = (ui.posDirect && ui.posDirect.prix) || g.prix || pxOf(ui.mkCache, m), avg = Number(det.cout_moyen_eur || 0), qte = Number(det.quantite || 0);
     const actif = !!(row && row.statut === "actif");
     const stopPx = actif ? Number(row.declencheur) : Number((d.meta || {}).stop || od.stop || 0);
     const objectif = od.objectifs && od.objectifs.prix_favorable ? Number(od.objectifs.prix_favorable) : null;
@@ -393,8 +431,10 @@ const views = {
       const u = ui.posUnite || "15m";
       body = `<div class="unites">${UNITES.map(([k, l]) => `<button type="button" class="${k === u ? "on" : ""}" data-unite="${k}">${l}</button>`).join("")}
         <button type="button" class="icon-btn" id="pos-fs" aria-label="Plein écran">⤢</button></div>
+        <div class="unites periodes-g" aria-label="Période affichée"><span class="mute">Période</span>${PERIODES_G.map(([k, l]) => `<button type="button" class="${k === perG(u) ? "on" : ""}" data-periode-g="${k}"${periodePossible(k, u) ? "" : " disabled"}>${l}</button>`).join("")}</div>
         <div class="pos-chart-wrap" id="pos-chart-wrap"><canvas id="pos-chart" aria-label="graphique en chandeliers"></canvas><button type="button" class="fs-close" id="pos-fs-x" aria-label="Quitter le plein écran">✕</button>
         <div class="pos-tip" id="pos-tip">Touchez le graphique pour lire une bougie ; pincez pour zoomer, glissez pour vous déplacer.</div></div>
+        <p class="reason" id="pos-maj">${majTexte(g, u, ui.posDirect)}</p>
         ${(g.bougies && (g.bougies[u] || []).length) ? "" : `<p class="mute">Bougies pas encore publiées par le moteur pour cette unité (mise à jour chaque minute, positions détenues seulement).</p>`}
         <p class="reason">Ligne bleue : prix moyen d'entrée. Rouge : stop ${actif ? "ACTIF chez l'échange" : "visé, NON actif"}. ${objectif ? "Vert pointillé : objectif STATISTIQUE (pas un ordre)." : ""} Aucun Take Profit fixe : sortie dynamique.</p>`;
     } else if (t === "details") {
@@ -426,7 +466,7 @@ const views = {
         : `<div class="card"><p class="mute">Décision d'achat non enregistrée pour cette position (ouverte avant le patch 9) : aucune explication n'est reconstituée.</p></div>`;
       body += `<div class="card"><h3>Changements de protection</h3>${(d.stops || []).length ? d.stops.slice().reverse().map((x) => `<div class="row"><span class="mute">${paris(x.ts)}</span><span>${esc(x.type)} ${x.declencheur ? prixFmt(x.declencheur) : ""} · ${esc(x.statut)}</span></div>`).join("") : `<p class="mute">Aucun ordre de protection enregistré${actif ? "" : " : " + esc((row && row.raison) || "")}.</p>`}</div>`;
     } else {
-      body = `<div class="card"><h3>Exécutions</h3>${(d.executions || []).slice().reverse().map((x) => `<div class="row"><span>${x.side === "buy" ? "Achat" : "Vente"} · ${paris(x.ts)}</span><span>${esc(x.amount)} × ${prixFmt(x.price)} · frais ${eur(x.fee_eur)}</span></div>`).join("") || `<p class="mute">Aucune exécution.</p>`}</div>
+      body = `<div class="card"><h3>Exécutions</h3>${(d.executions || []).slice().reverse().map((x) => `<div class="row"><span>${x.side === "buy" ? "Achat" : x.nature === "vente_complete" ? "Vente complète" : x.nature === "vente_partielle" ? "Vente partielle" : "Vente"} · ${paris(x.ts)}</span><span>${esc(x.amount)} × ${prixFmt(x.price)} · frais ${eur(x.fee_eur)}</span></div>`).join("") || `<p class="mute">Aucune exécution.</p>`}</div>
         <div class="card"><h3>Positions clôturées sur ${esc(m)}</h3>${(d.cloturees || []).map((x) => `<div class="row"><span>${paris(x.ouverture_ms)} → ${paris(x.cloture_ms)}</span><b class="${cls(x.resultat_eur)}">${eur(x.resultat_eur)}${x.rendement !== null ? ` (${spct(x.rendement)})` : ""}</b></div>`).join("") || `<p class="mute">Aucune position clôturée sur ce marché.</p>`}</div>`;
     }
     ui.posNiveaux = [{ type: "entree", prix: avg, label: "Entrée" }, stopPx ? { type: "stop", prix: stopPx, label: actif ? "Stop Loss" : "Stop visé (non actif)", actif } : null,
@@ -434,7 +474,7 @@ const views = {
     const scard = (k, titre, v, sous, note) => `<div class="scen ${k}"><span>${titre}</span>${v}${sous ? `<small>${sous}</small>` : ""}${note ? `<em>${note}</em>` : ""}</div>`;
     return `<div class="pos-top"><button class="icon-btn" id="pos-back" aria-label="Retour">${ICON.back}</button><h1>Détail de la position</h1><span></span></div>
       <div class="pos-hero">${coin(m)}<div><b>${esc(m)}</b><span class="mute">${ICON.markets} ${esc(nomStrategie((o && o.strategie) || (row && row.strategie)))} · ${actif ? `<span class="good">${ICON.shield} Position protégée</span>` : `<span class="bad">${ICON.alert} NON protégée</span>`}</span></div></div>
-      <div class="pos-price"><b>${prixFmt(cur)}</b>${lat !== null ? `<span class="pill ${lat >= 0 ? "ok" : "inc"}">${spct(lat)}</span>` : ""}</div>
+      <div class="pos-price"><b id="pos-prix">${prixFmt(cur)}</b>${lat !== null ? `<span class="pill ${lat >= 0 ? "ok" : "inc"}">${spct(lat)}</span>` : ""}</div>
       ${!actif && row ? `<p class="reason bad">⚠ NON PROTÉGÉE : ${esc(row.raison || "raison non publiée")}</p>` : ""}
       <div class="ptabs">${tabs.map(([k, l]) => `<button type="button" class="${k === t ? "on" : ""}" data-ptab="${k}">${l}</button>`).join("")}</div>
       ${body}
@@ -1000,7 +1040,8 @@ function start() {
   document.querySelectorAll(".tabs [data-tab]").forEach((b) => { b.onclick = () => go(b.dataset.tab); });
   render();
   setInterval(() => { if (tab === "accueil" && $("#sheet").hidden) render(); }, 30000);
-  setInterval(() => { if (tab === "position" && $("#sheet").hidden && !document.querySelector(".pos-chart-wrap.fs")) render(); }, 60000);  // cours en direct
+  setInterval(() => rafraichirPosition(false), 10000);  // PATCH 10 : cours en direct (léger)
+  setInterval(() => rafraichirPosition(true), 60000);   // bougies : mise à jour sans réinitialiser zoom ni position
   setInterval(() => { if (tab === "reglages" && ui.majEnCours && $("#sheet").hidden) render(); }, 5000);  // progression
 }
 
