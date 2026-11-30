@@ -208,6 +208,7 @@ class Engine:
         self.evenementiel: Any = None  # PATCH 14 : stratégie événementielle (désactivable, jamais en réel)
         self.anticipation: Any = None  # correction du PATCH 14 : 3 méthodes d'entrée anticipée, OBSERVATION seulement
         self.sorties_dynamiques: Any = None  # correction du PATCH 14 : sorties dynamiques, OBSERVATION seulement
+        self.adaptatif: Any = None  # PATCH 14 final : trading adaptatif à court terme, OBSERVATION (portefeuilles virtuels)
         self._init_evenementiel()
         # phase 7 : surveillance du disque (backend/core/disk.py) ; en « critique », écritures non critiques suspendues
         self.disk_th = DiskThresholds.from_env()
@@ -871,6 +872,12 @@ class Engine:
                 self.sorties_dynamiques.seconde(now, suivies, photos)
             except Exception:  # noqa: BLE001
                 log.warning("observation des sorties dynamiques ignorée")
+        if self.adaptatif is not None:
+            try:
+                vols = {m: float(st.quote_volume_24h or 0) for m, st in self.states.items()}
+                self.adaptatif.seconde(now, self.hf.marches, photos, vols)
+            except Exception:  # noqa: BLE001 — observation : jamais bloquante
+                log.warning("observation du trading adaptatif ignorée")
         return photos
 
     # ------------------------------------------------------------ PATCH 14 : stratégie événementielle et radar
@@ -894,6 +901,8 @@ class Engine:
         self.anticipation = ObservateurAnticipation(journal)  # aucun ordre, aucun portefeuille : exécutions virtuelles
         from .execution.sortie_dynamique import ObservateurSorties
         self.sorties_dynamiques = ObservateurSorties(journal)  # sorties dynamiques : OBSERVATION avant toute activation
+        from .strategies.adaptatif_direct import ObservateurAdaptatif
+        self.adaptatif = ObservateurAdaptatif(journal)  # trading adaptatif : OBSERVATION, aucun ordre
         try:  # reprise après redémarrage : positions virtuelles / suivies et historique de la stratégie
             from .strategies.evenementiel import PositionEv
             e = self.db.kv_get("evenementiel_etat") or {}
@@ -1026,6 +1035,7 @@ class Engine:
             "evenementiel": self.evenementiel.etat() if self.evenementiel is not None else None,
             "anticipation": self.anticipation.etat() if self.anticipation is not None else None,
             "sorties_dynamiques": self.sorties_dynamiques.etat() if self.sorties_dynamiques is not None else None,
+            "adaptatif": self.adaptatif.etat() if self.adaptatif is not None else None,
         }, self.clock.now_ms())
 
     # ------------------------------------------------------------ PATCH 9 : fiche détaillée des positions (affichage)
@@ -2112,8 +2122,13 @@ class Engine:
                 held += list(self.held_positions(mode))
             except Exception:  # noqa: BLE001 — journal illisible : la sélection se rabat sur les marchés liquides
                 log.warning("positions illisibles pour la sélection du WebSocket", extra={"data": {"mode": mode}})
+        sel = (self.adaptatif.marches if self.adaptatif is not None else {})
+
+        def interet(m: str) -> tuple[float, float]:  # PATCH 14 final : marchés établis les plus intéressants d'abord
+            sc = (sel.get(m) or {}).get("score_selection")
+            return (sc if sc is not None else -1e9, float(self.states[m].quote_volume_24h or 0))
         liquid = sorted((m for m, st in self.states.items() if st.info.quote == self.s.quote_currency
-                         and st.info.is_trading), key=lambda m: self.states[m].quote_volume_24h, reverse=True)
+                         and st.info.is_trading), key=interet, reverse=True)
         surv = [m for m in (self.evenementiel.surveillance if self.evenementiel is not None else {}) if m not in held]
         if self.sorties_dynamiques is not None:  # surveillance renforcée après une vente (réinvestissement observé)
             surv += [m for m in self.sorties_dynamiques.marches_surveillance() if m not in held and m not in surv]

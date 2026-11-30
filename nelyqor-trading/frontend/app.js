@@ -1,11 +1,11 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261207-3";
-import { ICON, LOGO } from "./icons.js?v=20261207-3";
-import { signCommand } from "./sig.js?v=20261207-3";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, nbBougies, nomStrategie, periodePossible, prixFmt, scenarios } from "./position.js?v=20261207-3";
-import { IMPACT, IMPORTANCE, MAJORS_N, PERIODES, badgeColor, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261207-3";
-import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261207-3";
+import { DEMO } from "./demo.js?v=20261208-1";
+import { ICON, LOGO } from "./icons.js?v=20261208-1";
+import { signCommand } from "./sig.js?v=20261208-1";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, nbBougies, nomStrategie, periodePossible, prixFmt, scenarios } from "./position.js?v=20261208-1";
+import { IMPACT, IMPORTANCE, MAJORS_N, PERIODES, badgeColor, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261208-1";
+import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261208-1";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -452,7 +452,18 @@ const views = {
     const ops = r.opportunites || [];
     const perf = ev.performance || {};
     const modes = [["observation", "Observation"], ["simulation", "Simulation"], ["arret", "Arrêt"]];
-    return `<div class="pos-top"><button class="icon-btn" data-goto="ia" aria-label="Retour">${ICON.back}</button><h1>Opportunity Radar</h1><span></span></div>
+    const ad = r.adaptatif || {};
+    const DEC = { acheter: ["ok", "acheter"], attendre: ["inc", "attendre (en euros)"], racheter: ["ok", "racheter"], vendre: ["bad", "vendre"], conserver: ["sim", "conserver"] };
+    const REG = { haussier: "haussier", baissier: "baissier", lateral: "latéral", volatil: "fortement volatil", peu_liquide: "peu liquide", retournement: "retournement potentiel", inconnu: "indéterminé" };
+    const adCard = `<div class="card"><div class="card-t">${ICON.robot}<span class="grow">Trading adaptatif</span><span class="pill inc">expérimental</span></div>
+      <p class="reason">${esc(ad.statut || "Observation : aucune décision active, aucun ordre.")} Cycle : acheter → conserver → vendre → attendre en euros → racheter, seulement si l'espérance nette après frais, spread et glissement est positive.</p>
+      ${Object.entries(ad.portefeuilles || {}).map(([k, p]) => `<div class="row"><span>Portefeuille virtuel ${esc(k)} €</span><b class="${cls(p.resultat_realise_eur)}">${eur(p.resultat_realise_eur)} · ${esc(p.operations)} op. · ${esc(Object.keys(p.positions || {}).length)} en cours</b></div>`).join("")}
+      ${Object.entries(ad.marches || {}).slice(0, 12).map(([m, x]) => `<div class="radar-item"><div class="row"><span><b>${esc(m)}</b> · ${esc(REG[x.regime] || x.statut || "—")}</span><span class="pill ${(DEC[x.decision] || ["sim"])[0]}">${esc((DEC[x.decision] || [0, x.decision || x.statut])[1])}</span></div>
+        ${x.raisons ? `<ul class="why">${x.raisons.map((y) => `<li>${esc(y)}</li>`).join("")}</ul>` : `<p class="mute">${esc(x.raison || "")}</p>`}
+        ${x.esperance && x.esperance.moyenne != null ? `<p class="mute">Rentabilité nette estimée (passé, ${esc(x.esperance.n)} cas) : ${esc((x.esperance.moyenne * 100).toFixed(2))} % · coût aller-retour ${esc(((x.cout_aller_retour || 0) * 100).toFixed(2))} %</p>` : ""}</div>`).join("") || `<p class="mute">Analyse en cours de démarrage.</p>`}
+      ${(ad.donnees_insuffisantes || []).length ? `<p class="mute">Données insuffisantes : ${esc(ad.donnees_insuffisantes.join(", "))}</p>` : ""}</div>`;
+    return `<div class="pos-top"><button class="icon-btn" data-goto="ia" aria-label="Retour">${ICON.back}</button><h1>Trading adaptatif</h1><span></span></div>
+    ${adCard}
     <div class="card"><div class="card-t">${ICON.robot}<span class="grow">Stratégie événementielle</span></div>
       <div class="seg" id="radar-mode">${modes.map(([k, l]) => `<button class="btn ${r.mode === k ? "primary" : ""}" data-radar-mode="${k}">${l}</button>`).join("")}</div>
       <p class="reason">Observation : décisions et exécutions VIRTUELLES au carnet réel (rien n'est acheté). Simulation : portefeuille fictif. Le mode réel n'est pas disponible pour cette stratégie (validation statistique et autorisation requises).</p>
@@ -710,8 +721,8 @@ const views = {
     const s = await api("/api/strategies");
     const rep = s.rapport_lab;
     return `${pageHead(icoBox(ICON.ia), "IA", "Stratégies, modèles et laboratoire", "")}
-    <button type="button" class="card radar-lien" data-goto="radar"><div class="card-t">${ICON.target}<span class="grow">Opportunity Radar</span>${ICON.chevron}</div>
-      <p class="mute">Nouvelles cotations, annonces, projets sous surveillance, stratégie événementielle et analyse à la seconde.</p></button>
+    <button type="button" class="card radar-lien" data-goto="radar"><div class="card-t">${ICON.target}<span class="grow">Trading adaptatif et Radar</span>${ICON.chevron}</div>
+      <p class="mute">Pourquoi le robot achète, conserve, vend, attend ou rachète ; tendance détectée ; rentabilité nette estimée. En second plan : nouvelles cotations et analyse à la seconde.</p></button>
     ${labCard(s.suivi_prospectif)}
     <div class="card"><div class="card-t">${ICON.layers}<span class="grow">Registre des stratégies</span></div>
       ${s.registre.map((r) => `<div class="row"><span><b>${esc(r.name)}</b><br><span class="mute">${esc(r.version)}</span></span><span class="pill ${r.status === "actif" ? "real" : "sim"}">${esc(r.status)}</span></div>`).join("") || `<p class="mute">Registre vide.</p>`}</div>
