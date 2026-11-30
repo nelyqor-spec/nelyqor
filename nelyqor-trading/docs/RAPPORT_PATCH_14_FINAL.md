@@ -96,3 +96,94 @@ d'étude restent dans `reports/` et dans les rapports.
 - stratégie événementielle et Opportunity Radar.
 
 **Trading réel** : désactivé. Aucune activation automatique.
+
+## 5. Résultats financiers (étude `nelyqor-etude-adaptative`, 30/11/2026)
+
+**Données** :
+- 15 cryptomonnaies établies et liquides : BTC, ETH, XRP, SOL, ADA, HYPE, NEAR, PEPE, SUI, WLD, TAO, TRUMP, ICNT, LINK,
+  QNT ;
+- critères : plus d'1 M€ échangés sur 24 h, spread ≤ 0,25 %, plus d'un an d'historique, stablecoins exclus ;
+- 120 jours de bougies 1 min réelles : 30 jours d'apprentissage seul, puis **étude** (49 jours) et **inédites**
+  (41 jours) ;
+- conditions rencontrées : 36 jours haussiers, 26 baissiers, 58 latéraux.
+
+**Méthode** :
+- coût par ordre mesuré de 0,33 % (BTC) à 0,84 % (ICNT), moyenne 0,51 % (taker, demi-spread actuel, glissement) ;
+- capital et risque identiques pour toutes les configurations (25 % et 1 % de risque par position, au plus 5 positions,
+  minimum 5 €) ;
+- aucune anticipation : apprentissage uniquement sur les résultats déjà sortis.
+
+Résultats en % du capital, « étude → inédites ». Les pourcentages sont identiques à 100 € et à 500 € ; en euros :
+
+| Configuration | Rentabilité nette | 100 € | 500 € | Transactions | Taux de réussite | Perte max. | Durée moy. |
+|---|---|---|---|---|---|---|---|
+| Robot actuel (stratégies 1 h) | −7,4 % → −13,2 % | −7,44 € → −12,35 € | −37,21 € → −61,74 € | 35 → 13 | 17 % → 15 % | −13 % → −13 % | 38 h → 28 h |
+| Achat-conservation | **+47,8 % → −26,4 %** | +47,16 € → −38,92 € | +235,81 € → −194,59 € | 15 positions | — | −13 % → −28 % | toute la période |
+| Sorties dynamiques | −3,4 % → −3,3 % | −3,40 € → −3,16 € | −16,99 € → −15,82 € | 16 → 18 | 31 % → 39 % | −5 % → −4 % | 3,6 h → 3,0 h |
+| Dynamiques + rachat | −3,3 % → −4,0 % | −3,29 € → −3,90 € | −16,45 € → −19,49 € | 16 → 18 (3 cycles) | 31 % → 39 % | −5 % → −5 % | 3,8 h → 3,6 h |
+| **Adaptative complète** | **0 % → 0 %** | 0 € → 0 € | 0 € → 0 € | **0** (reste en euros) | — | 0 % | — |
+| Adaptative, hypothèse maker | 0 % → 0 % | 0 € | 0 € | 0 | — | 0 % | — |
+
+Aucun résultat n'est significativement positif : l'IC à 95 % du rendement quotidien contient 0 ou est négatif pour
+toutes les configurations qui négocient.
+
+**Apprentissage de l'approche adaptative** : 15 000 signaux suivis virtuellement sur toute la fenêtre.
+
+| Configuration d'achat | Régime | Signaux | Net moyen | Gagnants |
+|---|---|---|---|---|
+| Retour à la moyenne | latéral | 6 664 | −0,94 % | 14 % |
+| Rebond sur support | latéral | 4 264 | −0,89 % | 12 % |
+| Cassure de résistance | latéral | 2 191 | −0,79 % | 20 % |
+| Cassure de résistance | haussier | 1 054 | −0,88 % | 20 % |
+| Début de tendance | haussier | 2 120 | −0,92 % | 16 % |
+| Reprise après baisse | baissier | 1 293 | −0,89 % | 15 % |
+| Reprise après baisse | latéral / retournement | 125 | −0,70 % / −1,15 % | 17 % / 8 % |
+
+**Lecture honnête.**
+1. **Aucune configuration n'est rentable.** Sur des cryptomonnaies établies, les mouvements de quelques minutes à
+   quelques heures sont en moyenne **plus petits que le coût d'un aller-retour** (0,7 à 1,7 %). Chaque configuration
+   adaptative perd entre 0,7 % et 1,2 % par signal, avec seulement 8 à 20 % de gagnants.
+2. **L'approche adaptative a fait ce qu'elle doit faire : elle est restée en euros.** L'apprentissage n'a jamais trouvé
+   d'espérance nette positive, donc elle n'a rien acheté. Son 0 % vient de l'**absence de transactions**, pas d'une
+   rentabilité.
+   - C'est mieux que le robot actuel (−13 % sur les données inédites) et que l'achat-conservation (−26 % sur les données
+     inédites).
+   - **Ce n'est pas une stratégie rentable.**
+3. Les **sorties dynamiques** réduisent nettement les pertes du robot actuel : −3,3 % au lieu de −13,2 % sur les données
+   inédites, perte maximale −4 % au lieu de −13 %. C'est cohérent avec les études précédentes, mais cela reste
+   **perdant**.
+4. Le **rachat** n'apporte rien de mesurable : seulement 3 cycles, résultat identique ou un peu moins bon.
+5. L'**achat-conservation** dépend entièrement de la tendance du marché : +48 % en phase haussière, −26 % en phase
+   baissière.
+6. L'hypothèse **maker** (frais 0,15 %) ne suffit pas non plus : aucun achat autorisé.
+
+**Conséquence** : l'approche adaptative reste **expérimentale, en observation**. Elle apprend en direct sur les
+portefeuilles virtuels. Elle n'achètera, et seulement de manière virtuelle, que lorsqu'une configuration aura montré
+une espérance nette positive sur au moins 30 résultats passés. Aucune activation sans votre validation.
+
+## 6. Tests techniques
+
+- 994 tests passent, dont les nouveaux tests du trading adaptatif :
+  - coûts sans double comptage ;
+  - absence d'anticipation ;
+  - régimes ;
+  - apprentissage qui reste en euros ;
+  - portefeuille : minimum 5 €, aucun achat ni vente dupliqués ;
+  - marchés aux données insuffisantes signalés.
+- Nouveau test : un échec de réauthentification ne déconnecte plus.
+- ruff et mypy (112 fichiers) sont propres.
+- Les contrôles automatiques `nelyqor-trading` et `nelyqor-deploy-check` passent.
+
+## 7. Limites restantes
+
+- **Biais du survivant** : les marchés sont choisis selon leur liquidité actuelle.
+- **Fenêtre courte** : 120 jours, un seul cycle haussier puis baissier.
+- **Glissement modélisé, non mesuré** : le carnet historique est indisponible. Le spread vient d'un relevé instantané.
+- **Données à la seconde non testables sur l'historique** pour les marchés établis (pression, carnet). Elles ne servent
+  qu'aux sorties en direct.
+- **Ordres maker** : comparés seulement de façon optimiste ; leur exécution n'est pas simulée.
+- **Rachat du robot actuel** : la règle de rachat exige un prix plus bas. L'approche adaptative, elle, rachète selon
+  l'espérance, comme demandé.
+- **Vue globale** : l'exposition et les corrélations ne sont utilisées que comme recommandations.
+- **Apprentissage en direct** : il repart de zéro à chaque redémarrage du moteur, car il n'est pas encore persistant.
+  Le robot reste donc en euros au moins le temps d'accumuler 30 résultats par configuration.
