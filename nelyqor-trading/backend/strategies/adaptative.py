@@ -42,7 +42,9 @@ N_MIN_APPRENTISSAGE = 30
 # ------------------------------------------------------------------ coûts
 def couts(spread_rel: float, montant_eur: float, volume_minute_eur: float, frais: float = FRAIS_TAKER) -> dict[str, float]:
     """Coût d'un aller-retour (achat + vente) en fraction du montant. Spread : une fois (moitié par ordre)."""
-    gliss = min(0.02, GLISS_BASE + 0.5 * montant_eur / max(volume_minute_eur, 1.0))
+    # glissement : base + part de l'ordre rapportée au volume d'une minute (un ordre au marché consomme la profondeur du
+    # carnet, en général bien supérieure au volume d'une minute sur un marché établi), plafonné à 0,5 % par ordre
+    gliss = min(0.005, GLISS_BASE + 0.1 * montant_eur / max(volume_minute_eur, 1.0))
     total = 2 * frais + max(spread_rel, 0.0) + 2 * gliss
     return {"frais": 2 * frais, "spread": max(spread_rel, 0.0), "glissement": 2 * gliss, "total": total,
             "par_ordre": frais + max(spread_rel, 0.0) / 2 + gliss}

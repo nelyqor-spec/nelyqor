@@ -67,7 +67,9 @@ async def telecharger(n_marches: int, jours: int) -> dict[str, dict[str, Any]]:
                 spr[b["market"]] = (ask - bid) / ((ask + bid) / 2)
             except (KeyError, TypeError, ValueError, ZeroDivisionError):
                 continue
-        cands = sorted((m for m in vol if vol[m] >= 1e6 and spr.get(m, 1) <= 0.0025), key=lambda m: -vol[m])
+        stables = {"USDC", "USDT", "EURC", "DAI", "EURS", "EURT", "PYUSD", "FDUSD", "TUSD"}
+        cands = sorted((m for m in vol if vol[m] >= 1e6 and spr.get(m, 1) <= 0.0025 and m.split("-")[0] not in stables),
+                       key=lambda m: -vol[m])   # cryptomonnaies volatiles seulement (les stablecoins ne se tradent pas ici)
         for m in cands:
             if len(out) >= n_marches:
                 break
@@ -98,7 +100,7 @@ async def telecharger(n_marches: int, jours: int) -> dict[str, dict[str, Any]]:
 
 # ------------------------------------------------------------------ phase A : trajectoires par marché
 def cout_ordre(d: dict[str, Any], vol_min_eur: float, frais: float = FRAIS_TAKER) -> float:
-    return frais + d["spread"] / 2 + GLISS_BASE + 0.5 * 50.0 / max(vol_min_eur, 1.0)
+    return frais + d["spread"] / 2 + min(0.005, GLISS_BASE + 0.1 * 50.0 / max(vol_min_eur, 1.0))   # même modèle que couts()
 
 
 def candidats_adaptatifs(m: str, a: np.ndarray, f: dict[str, np.ndarray], co: float) -> list[dict[str, Any]]:
@@ -322,7 +324,7 @@ def main() -> int:
         i0 = int(np.searchsorted(arr[:, 0], debut))
         cands["achat_conservation"].append({"marche": m, "cle": "bh", "t_entree": int(arr[i0, 0]), "t_sortie": int(arr[-1, 0]),
                                             "net": arr[-1, 4] * (1 - co) / (arr[i0, 1] * (1 + co)) - 1, "dist_stop": 1.0})
-        print(f"{m}: adaptative {len(ad)} signaux, robot {len(rb['robot_actuel'])}", flush=True)
+        print(f"{m}: adaptative {len(ad)} signaux, robot {len(rb['robot_actuel'])}, coût par ordre {co:.4%}", flush=True)
     co_moy = float(np.mean(cos)) if cos else FRAIS_TAKER
     coupe = debut + int((tmax - debut) * 0.55)
     res: dict[str, Any] = {}
