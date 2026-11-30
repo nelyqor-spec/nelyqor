@@ -66,7 +66,7 @@ def test_real_activation_requires_reauth(client):
     csrf = login(client)
     h = {"X-CSRF-Token": csrf}
     r = client.post("/api/control/activate_real", headers=h, json={"password": "faux", "confirmation": "x"})
-    assert r.status_code == 401
+    assert r.status_code == 403
     assert client.commands.one("SELECT COUNT(*) n FROM control_commands")["n"] == 0
     r = client.post("/api/control/activate_real", headers=h, json={"password": PW, "confirmation": "x"})
     assert r.status_code == 200

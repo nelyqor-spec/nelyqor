@@ -1,11 +1,11 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261203-1";
-import { ICON, LOGO } from "./icons.js?v=20261203-1";
-import { signCommand } from "./sig.js?v=20261203-1";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, nbBougies, nomStrategie, periodePossible, prixFmt, scenarios } from "./position.js?v=20261203-1";
-import { IMPACT, IMPORTANCE, MAJORS_N, PERIODES, badgeColor, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261203-1";
-import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261203-1";
+import { DEMO } from "./demo.js?v=20261214-1";
+import { ICON, LOGO } from "./icons.js?v=20261214-1";
+import { signCommand } from "./sig.js?v=20261214-1";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, nbBougies, nomStrategie, periodePossible, prixFmt, scenarios } from "./position.js?v=20261214-1";
+import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261214-1";
+import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261214-1";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -24,17 +24,46 @@ let NOMS = null;
 const store = { get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (_) { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) { /* privé */ } } };
 const ui = { mFiltre: "tous", mQ: "", mOpen: new Set(), mData: null, nFiltre: "toutes", nData: null, nOpen: new Set(), held: [] };
 
-async function api(path, opts = {}) {
-  if (demo) return DEMO(path);
+// PATCH 12 — couche réseau : (1) une requête identique en cours est PARTAGÉE (aucun doublon) ; (2) les dernières
+// réponses sont gardées EN MÉMOIRE (jamais sur le disque) pour afficher une page immédiatement, puis la relire en
+// arrière-plan ; leur âge est affiché (« données d'il y a … — actualisation ») : rien de périmé n'est présenté comme
+// actuel. Toute commande (POST) vide ce cache. Session, sel de signature, état des commandes et exports : jamais en cache.
+const CACHE = new Map(), EN_VOL = new Map();
+const FRAIS_MS = 8000;          // au-delà, une donnée affichée depuis le cache est relue en arrière-plan et signalée
+const SANS_CACHE = [/^\/api\/commands\//, /^\/api\/command_salt/, /^\/api\/export\//, /^\/api\/session/];
+let rapide = false;             // pendant la construction d'une page : réponses en mémoire acceptées
+let aRelire = [];               // relectures déclenchées par la page en cours de construction
+let ageAffiche = 0;             // âge de la donnée la plus ancienne affichée depuis le cache (ms)
+async function reseau(path, opts = {}) {
   const r = await fetch(path, {
     credentials: "same-origin", ...opts,
     headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf, ...(opts.headers || {}) },
   });
-  if (r.status === 401) { showLogin(); throw new Error("auth"); }
+  if (r.status === 401) { showLogin(csrf ? "Votre session a expiré (2 h sans activité ou 12 h depuis la connexion) : reconnectez-vous." : ""); throw new Error("auth"); }
   const ct = r.headers.get("content-type") || "";
   const body = ct.includes("json") ? await r.json() : await r.text();
   if (!r.ok) throw new Error(body.error || r.statusText);
   return body;
+}
+function charger(path) {
+  if (EN_VOL.has(path)) return EN_VOL.get(path);
+  const pr = reseau(path).then((d) => { CACHE.set(path, { t: Date.now(), d }); return d; }).finally(() => EN_VOL.delete(path));
+  EN_VOL.set(path, pr);
+  return pr;
+}
+async function api(path, opts = {}) {
+  if (demo) return DEMO(path);
+  if (opts.method && opts.method !== "GET") {
+    try { return await reseau(path, opts); } finally { CACHE.clear(); }  // l'état a pu changer : tout est à relire
+  }
+  if (opts.frais || SANS_CACHE.some((rx) => rx.test(path))) return reseau(path, opts);
+  const c = CACHE.get(path);
+  if (rapide && c) {
+    const age = Date.now() - c.t;
+    if (age > FRAIS_MS) { aRelire.push(charger(path)); ageAffiche = Math.max(ageAffiche, age); }
+    return structuredClone(c.d);
+  }
+  return structuredClone(await charger(path));
 }
 const post = (p, b = {}) => api(p, { method: "POST", body: JSON.stringify(b) });
 
@@ -76,7 +105,7 @@ async function signed(command, fields, phrase, password) {
 
 async function waitCommand(id) {
   for (let i = 0; i < 30; i++) {
-    const c = await api(`/api/commands/${id}`);
+    const c = await api(`/api/commands/${id}`, { frais: true });
     if (c.status === "done") return c.result;
     await new Promise((r) => setTimeout(r, 1500));
   }
@@ -157,6 +186,7 @@ function majCard(m) {
     : `${(d.modifications || []).length ? `<details><summary>${d.modifications.length} modification(s)</summary><ul class="why">${d.modifications.map((x) => `<li><span class="mute">${esc(x.commit)}</span> ${esc(x.sujet)}</li>`).join("")}</ul></details>` : ""}
        <p class="reason ${d.approuvee ? "" : "bad"}">${esc(d.approbation || "")}</p>
        ${d.approuvee && d.commit ? `<button class="btn primary" id="btn-maj" data-commit="${esc(d.commit)}">Installer la mise à jour</button>` : ""}`}
+    ${!m.en_cours && m.precedente && m.precedente.commit ? `<button class="btn" id="btn-maj-retour" data-commit="${esc(m.precedente.commit)}">Revenir à la version précédente (${esc(m.precedente.court)})</button>` : ""}
     ${res ? `<div class="row"><span>Dernière demande</span><span class="pill ${res[0]}">${esc(res[1])}</span></div>${der.raison ? `<p class="reason">${esc(der.raison)}</p>` : ""}` : ""}
     ${(m.historique || []).length ? `<details><summary>Historique des mises à jour</summary>${m.historique.slice(0, 10).map((h) => `<div class="row"><span class="mute">${esc(h.date.slice(0, 16).replace("T", " "))}</span><span>${esc(h.de)} → ${esc(h.vers)} · ${esc(MAJ_HIST[h.statut] || h.statut)}</span></div>`).join("")}</details>` : ""}
     <p class="reason">Version vérifiée (branche principale de GitHub et tests réussis), sauvegarde avant installation, trading réel jamais activé par une mise à jour.</p></div>`;
@@ -204,9 +234,9 @@ function bindPosition() {
 async function rafraichirPosition(complet) {
   if (tab !== "position" || !ui.pos || !$("#sheet").hidden) return;
   try {
-    const p = await api(`/api/positions/${encodeURIComponent(ui.pos)}/prix`);
+    const p = await api(`/api/positions/${encodeURIComponent(ui.pos)}/prix`, { frais: true });
     if (p && p.direct) ui.posDirect = p.direct;
-    if (complet) ui.posData = await api(`/api/positions/${encodeURIComponent(ui.pos)}`);
+    if (complet) ui.posData = await api(`/api/positions/${encodeURIComponent(ui.pos)}`, { frais: true });
   } catch (_) { return; }
   const u = ui.posUnite || "15m";
   if (ui.posChart && $("#pos-chart")) {
@@ -216,11 +246,10 @@ async function rafraichirPosition(complet) {
   } else if (complet) render();
 }
 function bindMaj(cmd) {
-  const b = $("#btn-maj");
-  if (!b) return;
-  b.onclick = () => {
-    const commit = b.dataset.commit, court = commit.slice(0, 12);
-    sheet(`<h2>Installer la version ${esc(court)} ?</h2><p>Le serveur fait une sauvegarde vérifiée, installe la version, redémarre les services puis contrôle leur fonctionnement. En cas d'échec, l'ancienne version est restaurée automatiquement.</p>
+  // PATCH 14 : même procédure (ré-authentification + signature) pour installer OU revenir à la version précédente
+  for (const b of [$("#btn-maj"), $("#btn-maj-retour")].filter(Boolean)) b.onclick = () => {
+    const commit = b.dataset.commit, court = commit.slice(0, 12), retour = b.id === "btn-maj-retour";
+    sheet(`<h2>${retour ? "Revenir à la version" : "Installer la version"} ${esc(court)} ?</h2><p>${retour ? "Le serveur revient à la version précédente déjà installée avec succès (image conservée), redémarre les services puis contrôle leur fonctionnement. Les données ne sont pas rembobinées." : "Le serveur fait une sauvegarde vérifiée, installe la version, redémarre les services puis contrôle leur fonctionnement. En cas d'échec, l'ancienne version est restaurée automatiquement."}</p>
       <p class="reason">Interruption de quelques minutes. Capital, positions, historique et protections sont conservés. Le trading réel reste désactivé.</p>
       <input id="maj-pw" type="password" placeholder="Mot de passe" autocomplete="current-password"><input id="maj-code" inputmode="numeric" autocomplete="one-time-code" placeholder="Code à 6 chiffres (si double authentification)"><input id="maj-sp" type="password" placeholder="Phrase de signature (jamais envoyée)" autocomplete="off"><input id="maj-cf" placeholder="Tapez INSTALLER">
       <button class="btn primary" id="maj-go">Confirmer l'installation</button>`, "Annuler");
@@ -315,8 +344,13 @@ function alertsCard(st, pf, inc) {
   </div>`;
 }
 
+// PATCH 13 — états précis : protection active / déclenchée (vente en cours) / vente impossible sous le minimum
+// (position résiduelle non protégée) / reste négligeable ; une vente exécutée apparaît dans l'historique (« Vente complète »)
+const ETATS_PROT = { DECLENCHEE: "⏳ Protection déclenchée — vente en cours", VENTE_IMPOSSIBLE_MINIMUM: "⚠ Vente impossible sous le minimum — position résiduelle NON protégée",
+  RESIDU_NEGLIGEABLE: "Reste négligeable (≤ 0,01 €) — invendable, sans risque significatif" };
 function protLine(r) {
-  if (r.statut === "actif") return `<span class="prot-ok">✔ Stop actif chez l'échange${r.declencheur ? " · déclenchement " + prixFmt(r.declencheur) : ""}</span>`;
+  if (r.statut === "actif") return `<span class="prot-ok">✔ Protection active · Stop actif chez l'échange${r.declencheur ? " · déclenchement " + prixFmt(r.declencheur) : ""}</span>`;
+  if (ETATS_PROT[r.etat]) return `<span class="${r.statut === "residu" ? "mute" : "prot-ko"}">${ETATS_PROT[r.etat]}</span>`;
   return `<span class="prot-ko">⚠ NON PROTÉGÉE${r.statut === "inconnue" ? " (protection non confirmée)" : ""}</span>`;
 }
 
@@ -328,11 +362,11 @@ function positionsCard(pf, mk) {
   return `<div class="card" id="positions"><div class="card-t">${ICON.wallet}<span class="grow">Positions ouvertes (${rows.length})</span>${q("positions")}</div>
     ${rows.length ? rows.map((r) => {
       const cur = pxOf(mk, r.marche), avg = Number(r.cout_moyen_eur), lat = cur && avg > 0 ? cur / avg - 1 : null;
-      const ok = r.statut === "actif";
+      const ok = r.statut === "actif" || r.statut === "residu";
       return `<button type="button" class="pos ${ok ? "ok" : "ko"}" data-market="${esc(r.marche)}" data-statut="${r.statut}" data-pos="${esc(r.marche)}">
       <div class="pos-head">${coin(r.marche)}<div class="pos-id"><b>${esc(r.marche)}</b>${r.mode === "real" ? ` <span class="pill real">RÉEL</span>` : ""}
         <span class="mute">${ICON.markets} ${esc(r.strategie ? nomStrategie(r.strategie) : "stratégie inconnue")}</span></div>
-        <span class="pill ${ok ? "ok" : "inc"}">${ok ? `${ICON.shield} Protégée` : `${ICON.alert} Non protégée`}</span>${ICON.chevron}</div>
+        <span class="pill ${ok ? "ok" : "inc"}">${r.statut === "residu" ? "Reste négligeable" : ok ? `${ICON.shield} Protégée` : r.etat === "DECLENCHEE" ? `${ICON.alert} Vente en cours` : `${ICON.alert} Non protégée`}</span>${ICON.chevron}</div>
       <div class="pos-px"><b>${cur ? prixFmt(cur) : "cours indisponible"}</b>${lat !== null ? `<b class="${cls(lat)}">${spct(lat)}</b>` : ""}</div>
       <div class="row mute"><span>Qté : ${r.quantite ? Number(r.quantite).toLocaleString("fr-FR", { maximumFractionDigits: 8 }) : "—"}</span><span>Entrée : ${prixFmt(r.cout_moyen_eur)}</span></div>
       <div class="prot">${protLine(r)}</div>
@@ -405,8 +439,178 @@ function labCard(suivi) {
   </div>`;
 }
 
+// ---------------------------------------------------------------- PATCH 14 (accueil) : portefeuilles
+// Trois portefeuilles indépendants ; /api/portefeuilles alimente la vue d'ensemble et la page de détail.
+// Courbes : points réels seulement (interpolation monotone, sans dépassement), dégradé, couleur par portefeuille,
+// lecture tactile (valeur + date). Les géométries sont gardées en mémoire pour la lecture tactile, sans recalcul.
+const GEO = new Map();
+let geoSeq = 0;
+function periodePf() { try { const p = localStorage.getItem("periodePf"); return PERIODES_PF.some(([k]) => k === p) ? p : "24h"; } catch (_) { return "24h"; } }
+const eur0 = (v) => Number(v).toLocaleString("fr-FR", { style: "currency", currency: "EUR", maximumFractionDigits: Math.abs(v) >= 100 ? 0 : 2 });
+const heureAxe = (t, span) => new Date(t).toLocaleString("fr-FR", span > 2 * 86_400_000 ? { day: "2-digit", month: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
+const periodesPf = () => { const per = periodePf(); return `<div class="pf-periodes" role="tablist" aria-label="Période">${PERIODES_PF.map(([k, l]) => `<button type="button" role="tab" class="${k === per ? "on" : ""}" data-periode-pf="${k}" aria-selected="${k === per}">${l}</button>`).join("")}</div>`; };
+function graphePf(points, couleur, { grand = false, cible = "", label = "évolution" } = {}) {
+  const W = 300, H = grand ? 150 : 110, g = pfGeom(points, W, H);
+  if (!g) return `<p class="mute pf-vide">Pas encore assez de valeurs enregistrées sur cette période.</p>`;
+  const id = `pf${++geoSeq}`, line = cheminMonotone(g.pts), last = g.pts[g.pts.length - 1];
+  GEO.set(id, g);
+  return `<div class="pf-graphe${cible ? " cliquable" : ""}"${cible ? ` data-goto="portefeuilles" data-cible="${esc(cible)}"` : ""}>
+    <div class="pf-tip" id="${id}-tip" aria-live="polite"></div>
+    <div class="pf-plot"><svg class="pf-svg" id="${id}" data-geo="${id}" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="${esc(label)}">
+      <defs><linearGradient id="${id}-g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${couleur}" stop-opacity=".32"/><stop offset="1" stop-color="${couleur}" stop-opacity="0"/></linearGradient></defs>
+      ${g.ticks.map((t) => `<line class="pf-grille" x1="0" x2="${W}" y1="${t.y}" y2="${t.y}" vector-effect="non-scaling-stroke"/>`).join("")}
+      <path d="${line}L${W},${H}L0,${H}Z" fill="url(#${id}-g)"/>
+      <path d="${line}" fill="none" stroke="${couleur}" stroke-width="${grand ? 2.4 : 2}" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+      <line id="${id}-x" class="curseur" x1="0" x2="0" y1="0" y2="${H}" vector-effect="non-scaling-stroke" visibility="hidden"/></svg>
+      <span class="pf-point" id="${id}-p" style="left:calc((100% - 58px) * ${last[0] / W});top:${(last[1] / H) * 100}%;background:${couleur}"></span>
+      <div class="pf-y">${g.ticks.map((t) => `<span style="top:${(t.y / H) * 100}%">${esc(eur0(t.v))}</span>`).join("")}</div></div>
+    <div class="pf-x">${g.xt.map((t) => `<span>${esc(heureAxe(t, g.t1 - g.t0))}</span>`).join("")}</div></div>`;
+}
+function bindGraphes() {
+  document.querySelectorAll("[data-geo]").forEach((svg) => {
+    const id = svg.dataset.geo, g = GEO.get(id), tip = $(`#${id}-tip`), cur = $(`#${id}-x`), pt = $(`#${id}-p`);
+    if (!g) return;
+    const show = (ev) => {
+      const r = svg.getBoundingClientRect(), x = ((ev.clientX - r.left) / r.width) * 300;
+      let k = 0;
+      for (let i = 1; i < g.pts.length; i++) if (Math.abs(g.pts[i][0] - x) < Math.abs(g.pts[k][0] - x)) k = i;
+      const d = g.data[k], [px, py] = g.pts[k], H = svg.viewBox.baseVal.height;
+      tip.innerHTML = `<b>${eur(d.v)}</b><span>${esc(dateHeure(d.t))}</span>`; tip.classList.add("on");
+      cur.setAttribute("x1", px); cur.setAttribute("x2", px); cur.setAttribute("visibility", "visible");
+      pt.style.left = `calc((100% - 58px) * ${px / 300})`; pt.style.top = `${(py / H) * 100}%`;
+    };
+    const fin = () => { cur.setAttribute("visibility", "hidden"); tip.classList.remove("on"); const l = g.pts[g.pts.length - 1]; pt.style.left = `calc((100% - 58px) * ${l[0] / 300})`; pt.style.top = `${(l[1] / svg.viewBox.baseVal.height) * 100}%`; };
+    // glisser = lecture des valeurs ; simple pression = ouverture du détail (graphique de l'accueil)
+    let x0 = null, glisse = false;
+    svg.style.touchAction = "pan-y";
+    svg.onpointerdown = (ev) => { x0 = ev.clientX; glisse = false; show(ev); };
+    svg.onpointermove = (ev) => { if (x0 !== null && Math.abs(ev.clientX - x0) > 6) glisse = true; if (x0 !== null || ev.pointerType === "mouse") show(ev); };
+    svg.onpointerup = () => { x0 = null; };
+    svg.onpointerleave = svg.onpointercancel = () => { x0 = null; fin(); };
+    svg.addEventListener("click", (ev) => { if (glisse) { ev.stopPropagation(); glisse = false; } }, true);
+  });
+  document.querySelectorAll("[data-periode-pf]").forEach((b) => { b.onclick = () => {
+    try { localStorage.setItem("periodePf", b.dataset.periodePf); } catch (_) { /* navigation privée */ }
+    render();
+  }; });
+  document.querySelectorAll("[data-cible]").forEach((b) => { b.addEventListener("click", () => { ui.pfCible = b.dataset.cible; }, true); });
+}
+const varTxt = (r, p) => (r === null || r === undefined ? "—" : `${Number(r) > 0 ? "+" : ""}${eur(r)}${p !== null && p !== undefined ? ` (${spct(p)})` : ""}`);
+const couleurPf = (k) => COULEURS_PF[k] || COULEURS_PF.principal;
+function sparkPf(points, k) {
+  const lp = linePoints((points || []).map((x) => x[1]), 76, 30, 3);
+  if (!lp) return `<svg class="spark" viewBox="0 0 76 30" aria-hidden="true"></svg>`;
+  return `<svg class="spark" viewBox="0 0 76 30" aria-hidden="true"><path fill="none" stroke="${couleurPf(k)}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" d="${cheminMonotone(lp.pts)}"/></svg>`;
+}
+const jourFr = (t) => (t ? new Date(t).toLocaleDateString("fr-FR", { timeZone: "Europe/Paris", day: "2-digit", month: "long", year: "numeric" }) : "non enregistrée");
+function vueEnsemble(r, reel) {
+  const t = r.total || {};
+  return `<div class="card hero pf-hero" id="pf-ensemble">
+    <div class="pf-tete"><span class="mute">Vue d'ensemble</span><span class="pill ${reel ? "real" : "ok"}">${reel ? "RÉEL" : "Simulation"}</span></div>
+    <div class="cap-label">Valeur totale des portefeuilles ${q("capital")}</div>
+    <div class="big" id="pf-total">${eur(t.valeur_eur)}</div>
+    <div class="pf-var ${cls(t.resultat_eur)}" id="pf-var">${varTxt(t.resultat_eur, t.rendement)}</div>
+    <div class="mute">Capital initial cumulé : ${eur(t.capital_initial_eur)}</div>
+    ${graphePf(t.points, COULEURS_PF.total, { grand: true, cible: "principal", label: "évolution cumulée des trois portefeuilles" })}
+    ${periodesPf()}
+    <button class="link" data-goto="portefeuilles" data-cible="principal" id="go-portefeuilles"><span>Détail des trois portefeuilles</span>${ICON.chevron}</button>
+    <p class="reason">${reel ? "Portefeuille principal en <b>argent RÉEL</b> ; les deux portefeuilles adaptatifs restent <b>virtuels</b> (aucun ordre). Portefeuilles <b>indépendants</b>"
+      : "Trois portefeuilles <b>fictifs et indépendants</b>"} : le total est une simple somme affichée, leurs comptabilités restent séparées.${t.depuis_ms ? ` Courbe cumulée depuis le ${esc(dateHeure(t.depuis_ms))} (premier instant où les trois valeurs réelles sont connues).` : ""}</p>
+  </div>`;
+}
+function lignePf(p) {
+  return `<button type="button" class="card pf-carte" data-goto="portefeuilles" data-cible="${esc(p.cle)}">
+    <div class="pf-carte-t"><span class="pf-ico" style="color:${couleurPf(p.cle)}">${ICON.wallet}</span><div class="grow"><b>${esc(p.nom)}</b><span class="mute">${esc(p.sous_titre)}</span></div>${ICON.chevron}</div>
+    <div class="pf-carte-b"><div><div class="pf-val">${eur(p.valeur_eur)}</div><div class="${cls(p.resultat_eur)}">${varTxt(p.resultat_eur, p.rendement)}</div></div>${sparkPf(p.points, p.cle)}</div></button>`;
+}
+function detailPf(p) {
+  const adapt = p.cle !== "principal";
+  const pos = p.positions || [], tx = p.transactions || [];
+  return `<section class="card pf-detail" id="pf-${esc(p.cle)}">
+    <div class="pf-carte-t"><span class="pf-ico" style="color:${couleurPf(p.cle)}">${ICON.wallet}</span><div class="grow"><b>${esc(p.nom)}</b><span class="mute">${esc(p.sous_titre)}</span></div><span class="pill ${adapt ? "sim" : "ok"}">${adapt ? "virtuel" : esc(ui.pfMode === "real" ? "RÉEL" : "fictif")}</span></div>
+    <div class="pf-val big">${eur(p.valeur_eur)}</div><div class="${cls(p.resultat_eur)}">${varTxt(p.resultat_eur, p.rendement)}</div>
+    ${graphePf(p.points, couleurPf(p.cle), { label: `évolution du portefeuille ${p.nom}` })}
+    <div class="row"><span>Capital de départ</span><b>${eur(p.capital_initial_eur)}</b></div>
+    <div class="row"><span>Capital disponible</span><b>${eur(p.disponible_eur)}</b></div>
+    <div class="row"><span>Montant investi</span><b>${eur(p.investi_eur)}</b></div>
+    <div class="row"><span>Gains et pertes</span><b class="${cls(p.resultat_eur)}">${varTxt(p.resultat_eur, p.rendement)}</b></div>
+    <div class="row"><span>Frais cumulés</span><span>${eur(p.frais_eur)}</span></div>
+    <div class="row"><span>Démarrage</span><span>${esc(jourFr(p.debut_ms))}</span></div>
+    ${p.debut_note ? `<p class="mute">Date de démarrage : ${esc(p.debut_note)}.${adapt && p.suivi_depuis_ms ? ` Valeurs relevées chaque minute depuis le ${esc(dateHeure(p.suivi_depuis_ms))} : aucun historique antérieur n'est reconstitué.` : ""}</p>` : ""}
+    ${p.valorisation_perimee ? `<p class="reason warn">⏳ Valorisation en cours de mise à jour.</p>` : ""}
+    <h3>Stratégie</h3><p class="reason">${esc(p.strategie)}</p>
+    <h3>Cryptomonnaies détenues (${pos.length})</h3>
+    ${pos.length ? pos.map((x) => `<div class="tx">${coin(x.marche, true)}<div class="id"><b>${esc(baseOf(x.marche))}</b><span>${adapt ? `entrée ${prixFmt(x.entree)}${x.prix ? ` · cours ${prixFmt(x.prix)}` : ""}` : `entrée ${prixFmt(x.cout_moyen_eur)} · qté ${x.quantite ? Number(x.quantite).toLocaleString("fr-FR", { maximumFractionDigits: 8 }) : "—"}`}</span></div>
+      <div class="amt">${adapt ? `<b>${eur(x.valeur_eur ?? x.montant)}</b><div class="mute">${x.valeur_eur != null ? `investi ${eur(x.montant)}` : "cours non disponible"}</div>` : ""}</div></div>`).join("") : `<p class="mute">Aucune cryptomonnaie détenue.</p>`}
+    <details${tx.length ? "" : " open"}><summary>Historique des transactions (${adapt ? esc(p.operations ?? tx.length) : tx.length})</summary>
+    ${tx.length ? (adapt ? tx.map((x) => `<div class="tx">${coin(x.marche, true)}<div class="id"><b>${esc(baseOf(x.marche))} · achat → vente</b><span>${paris(x.t_achat)} → ${paris(x.t_vente)} · ${esc(x.raison || "")}</span></div>
+      <div class="amt"><b class="${cls(x.resultat_eur)}">${eur(x.resultat_eur)}</b><div class="mute">${prixFmt(x.entree)} → ${prixFmt(x.sortie)}</div></div></div>`).join("")
+      + (Number(p.operations) > tx.length ? `<p class="mute">Les ${tx.length} dernières opérations sont affichées.</p>` : "")
+      : tx.map(txRow).join("")) : `<p class="mute">Aucune transaction pour l'instant.</p>`}</details>
+  </section>`;
+}
+
 // ---------------------------------------------------------------- vues
 const views = {
+  // PATCH 14 — Opportunity Radar : données RÉELLES du service radar (API publiques des plateformes, actualités) et journal
+  // de la stratégie événementielle ; aucune estimation inventée (« non disponible » / « indéterminé » sinon).
+  async radar() {
+    const r = await api("/api/radar");
+    const rd = r.radar || {}, ev = r.evenementiel || {}, hf = (r.haute_frequence || {}).mesures || {}, now = r.maintenant_ms || Date.now();
+    const rebours = (t) => { if (!t) return "date non annoncée"; const d = t - now; if (d <= 0) return "lancé"; const h = Math.floor(d / 36e5), mn = Math.floor((d % 36e5) / 6e4); return `dans ${h} h ${mn} min`; };
+    const FI = { officielle: ["ok", "officielle"], presse: ["sim", "presse"], rumeur: ["inc", "rumeur"] };
+    const cot = (rd.cotations || []).slice(0, 40);
+    const ops = r.opportunites || [];
+    const perf = ev.performance || {};
+    const modes = [["observation", "Observation"], ["simulation", "Simulation"], ["arret", "Arrêt"]];
+    const ad = r.adaptatif || {};
+    const DEC = { acheter: ["ok", "acheter"], attendre: ["inc", "attendre (en euros)"], racheter: ["ok", "racheter"], vendre: ["bad", "vendre"], conserver: ["sim", "conserver"] };
+    const REG = { haussier: "haussier", baissier: "baissier", lateral: "latéral", volatil: "fortement volatil", peu_liquide: "peu liquide", retournement: "retournement potentiel", inconnu: "indéterminé" };
+    const adCard = `<div class="card"><div class="card-t">${ICON.robot}<span class="grow">Trading adaptatif</span><span class="pill inc">expérimental</span></div>
+      <p class="reason">${esc(ad.statut || "Observation : aucune décision active, aucun ordre.")} Cycle : acheter → conserver → vendre → attendre en euros → racheter, seulement si l'espérance nette après frais, spread et glissement est positive.</p>
+      ${Object.entries(ad.portefeuilles || {}).map(([k, p]) => `<div class="row"><span>Portefeuille virtuel ${esc(k)} €</span><b class="${cls(p.resultat_realise_eur)}">${eur(p.resultat_realise_eur)} · ${esc(p.operations)} op. · ${esc(Object.keys(p.positions || {}).length)} en cours</b></div>`).join("")}
+      ${Object.entries(ad.marches || {}).slice(0, 12).map(([m, x]) => `<div class="radar-item"><div class="row"><span><b>${esc(m)}</b> · ${esc(REG[x.regime] || x.statut || "—")}</span><span class="pill ${(DEC[x.decision] || ["sim"])[0]}">${esc((DEC[x.decision] || [0, x.decision || x.statut])[1])}</span></div>
+        ${x.raisons ? `<ul class="why">${x.raisons.map((y) => `<li>${esc(y)}</li>`).join("")}</ul>` : `<p class="mute">${esc(x.raison || "")}</p>`}
+        ${x.esperance && x.esperance.moyenne != null ? `<p class="mute">Rentabilité nette estimée (passé, ${esc(x.esperance.n)} cas) : ${esc((x.esperance.moyenne * 100).toFixed(2))} % · coût aller-retour ${esc(((x.cout_aller_retour || 0) * 100).toFixed(2))} %</p>` : ""}</div>`).join("") || `<p class="mute">Analyse en cours de démarrage.</p>`}
+      ${(ad.donnees_insuffisantes || []).length ? `<p class="mute">Données insuffisantes : ${esc(ad.donnees_insuffisantes.join(", "))}</p>` : ""}</div>`;
+    return `<div class="pos-top"><button class="icon-btn" data-goto="ia" aria-label="Retour">${ICON.back}</button><h1>Trading adaptatif</h1><span></span></div>
+    ${adCard}
+    <div class="card"><div class="card-t">${ICON.robot}<span class="grow">Stratégie événementielle</span></div>
+      <div class="seg" id="radar-mode">${modes.map(([k, l]) => `<button class="btn ${r.mode === k ? "primary" : ""}" data-radar-mode="${k}">${l}</button>`).join("")}</div>
+      <p class="reason">Observation : décisions et exécutions VIRTUELLES au carnet réel (rien n'est acheté). Simulation : portefeuille fictif. Le mode réel n'est pas disponible pour cette stratégie (validation statistique et autorisation requises).</p>
+      <div class="row"><span>Budget réservé (isolé des autres stratégies)</span><b>${eur(ev.budget_eur)}</b></div>
+      <div class="row"><span>Engagé</span><b>${eur(ev.engage_eur)}</b></div>
+      <div class="row"><span>Opérations clôturées</span><b>${esc(perf.operations ?? 0)} (${esc(perf.gagnantes ?? 0)} gagnantes)</b></div>
+      <div class="row"><span>Résultat net (frais et glissement inclus)</span><b class="${cls(perf.resultat_net_eur)}">${eur(perf.resultat_net_eur)}</b></div>
+      <p class="mute">${esc(perf.note || "")}</p>
+      ${Object.keys(ev.surveillance || {}).length ? `<h3>Surveillance renforcée</h3>${Object.entries(ev.surveillance).map(([m, x]) => `<div class="row"><span><b>${esc(m)}</b><br><span class="mute">${esc(x.raison)} · ${esc(x.source)}</span></span><span class="mute">jusqu'au ${paris(x.jusqu_ms)}</span></div>`).join("")}` : `<p class="mute">Aucun marché sous surveillance renforcée pour l'instant.</p>`}</div>
+    <div class="card"><div class="card-t">${ICON.robot}<span class="grow">Entrées anticipées (observation)</span></div>
+      <p class="reason">Trois méthodes testées à la seconde, sans aucun ordre : avant l'accélération, au début d'une accélération confirmée, après un premier repli. Aucune n'est validée : leur taille réelle est nulle.</p>
+      ${[["anticipee", "Avant l'accélération"], ["acceleration", "Accélération confirmée"], ["repli_reprise", "Repli puis reprise"]].map(([k, l]) => { const a = (r.anticipation || {})[k] || {}; return `<div class="row"><span>${l}</span><b>${esc(a.operations ?? 0)} op. · ${a.rendement_net_moyen == null ? "—" : esc((a.rendement_net_moyen * 100).toFixed(2)) + " %"}</b></div>`; }).join("")}</div>
+    <div class="card"><div class="card-t">${ICON.robot}<span class="grow">Sorties dynamiques (observation)</span></div>
+      <p class="reason">Chaque position est réévaluée chaque seconde (pression, élan, carnet, tendances). Aucune vente n'est exécutée : les décisions sont comparées aux règles actuelles avant toute activation.</p>
+      ${Object.entries((r.sorties_dynamiques || {}).positions_suivies || {}).map(([k, x]) => `<div class="row"><span>${esc(k.split("|")[1])}</span><b>${esc({ conserver: "conserver", patienter: "patienter", remonter_stop: "stop remonté", reduire: "réduire", vendre: "vendre" }[x.decision] || "—")}</b></div>`).join("") || `<p class="mute">Aucune position suivie.</p>`}
+      <div class="row"><span>Comparaisons terminées</span><b>${esc((r.sorties_dynamiques || {}).comparaisons ?? 0)}</b></div>
+      <div class="row"><span>Exposition globale (recommandation)</span><b>${esc(((r.sorties_dynamiques || {}).exposition || {}).recommandation || "—")}</b></div>
+      <div class="row"><span>Surveillance après vente (rachat observé)</span><b>${esc(((r.sorties_dynamiques || {}).surveillance_apres_vente || []).join(", ") || "aucune")}</b></div></div>
+    <div class="card"><div class="card-t">${ICON.target}<span class="grow">Cotations détectées</span></div>
+      ${cot.length ? cot.map((c) => `<div class="radar-item"><div class="row"><span><b>${esc(c.symbole)}</b> · ${esc(c.plateforme)} · ${esc({ nouvelle: "nouvelle cotation", imminente: "pré-ouverture", annonce: "annonce" }[c.type] || c.type)}</span><span class="pill ${(FI[c.fiabilite] || ["sim"])[0]}">${esc((FI[c.fiabilite] || [0, c.fiabilite])[1])}</span></div>
+        <div class="row mute"><span>${esc(rebours(c.lancement_ms))} · détecté ${paris(c.detecte_ms)}</span><span>${c.disponible_bitvavo ? "disponible sur Bitvavo" : "non négociable sur Bitvavo"}</span></div>
+        <div class="row mute"><span>Risque ${esc(c.risque)}/100 · confiance ${esc(c.confiance)}/100 (expérimental)</span><span>potentiel ${esc(c.potentiel)} (incertitude ${esc(c.incertitude)})</span></div>
+        <ul class="why">${(c.raisons || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+        ${c.url && safeHttps(c.url) ? `<a class="link" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer nofollow"><span>Source : ${esc(c.source)}</span>${ICON.external}</a>` : `<p class="mute">Source : ${esc(c.source)}</p>`}</div>`).join("")
+        : `<p class="mute">${rd.genere_ms ? "Aucune nouvelle cotation détectée depuis la mise en service du radar (les marchés existants servent de référence)." : "Le radar n'a pas encore publié de données (service des actualités)."}</p>`}
+      ${rd.sources ? `<p class="reason">Sources : ${Object.entries(rd.sources).map(([k, v]) => `${esc(k)} ${v.ok ? "✔" : "✖"}`).join(" · ")}${rd.genere_ms ? ` · mis à jour ${esc(relTime(rd.genere_ms))}` : ""}</p>` : ""}
+      ${(rd.non_disponible || []).length ? `<p class="mute">Non disponible : ${esc(rd.non_disponible.join(" ; "))}.</p>` : ""}</div>
+    <div class="card"><div class="card-t">${ICON.swap}<span class="grow">Historique des opportunités</span></div>
+      ${ops.length ? ops.slice(0, 40).map((o) => `<div class="row"><span><b>${esc(o.marche)}</b> · ${esc({ ouverte: "exploitée", non_exploitee: "non exploitée", close: "clôturée", vente_partielle: "vente partielle" }[o.statut] || o.statut)} · ${esc(o.mode || "")}<br><span class="mute">${paris(o.ts)} · ${esc((o.raisons || []).slice(0, 2).join(" ; "))}</span></span><b class="${cls(o.resultat_eur)}">${o.resultat_eur !== null && o.resultat_eur !== undefined ? eur(o.resultat_eur) : ""}</b></div>`).join("") : `<p class="mute">Aucune opportunité enregistrée pour l'instant.</p>`}</div>
+    <div class="card"><div class="card-t">${ICON.server}<span class="grow">Analyse à la seconde</span></div>
+      <div class="row"><span>Marchés analysés chaque seconde</span><b>${esc(hf.analyses ?? "—")} / ${esc(hf.marches ?? "—")}</b></div>
+      <div class="row"><span>Durée d'une analyse (médiane / p99)</span><b>${esc(hf.duree_ms_mediane ?? "—")} / ${esc(hf.duree_ms_p99 ?? "—")} ms</b></div>
+      <div class="row"><span>Délai échange → réception (médian / p95)</span><b>${esc(hf.delai_echange_reception_ms_median ?? "—")} / ${esc(hf.delai_echange_reception_ms_p95 ?? "—")} ms</b></div>
+      <div class="row"><span>Transactions reçues (WebSocket)</span><b>${esc(hf.transactions_recues ?? "—")}</b></div>
+      <p class="mute">${r.haute_frequence && r.haute_frequence.ts ? `Mesures du ${paris(r.haute_frequence.ts)}.` : "Mesures pas encore publiées par le moteur."}</p></div>`;
+  },
   // PATCH 9 — fiche détaillée d'une position (maquette validée) : Graphique, Détails, Analyse, Historique
   async position() {
     const m = ui.pos;
@@ -483,9 +687,12 @@ const views = {
         ${scard("sc-rat", "Ratio Risque / Gain", `<b>${sc.ratio ? "1 : " + sc.ratio.toFixed(2).replace(".", ",") : "—"}</b>`, "", "frais de vente inclus")}</div>` : ""}`;
   },
   async accueil() {
-    const [st, pf, mk, inc, o, , cb] = await Promise.all([api("/api/status"), api("/api/portfolio"), api("/api/markets").catch(() => ({})),
-      api("/api/incidents").catch(() => ({})), api("/api/orders").catch(() => ({ fills: [] })), noms(),
-      api(`/api/portfolio/courbe?periode=${encodeURIComponent(periodeCur())}`).catch(() => null)]);
+    // PATCH 14 (accueil) : /api/portefeuilles fournit AUSSI le portefeuille principal complet (aucune requête en double)
+    // /api/portfolio (positions, protections, alertes, bénéfice) + /api/portefeuilles (vue des trois portefeuilles) :
+    // autant de requêtes qu'avant (la courbe du principal est incluse dans /api/portefeuilles), aucune en double
+    const [st, pf, rp, mk, inc, o] = await Promise.all([api("/api/status"), api("/api/portfolio"),
+      api(`/api/portefeuilles?periode=${encodeURIComponent(periodePf())}`),
+      api("/api/markets").catch(() => ({})), api("/api/incidents").catch(() => ({})), api("/api/orders").catch(() => ({ fills: [] })), noms()]);
     lastStatus = st; banner(st); ui.mkCache = mk;
     ui.held = positionRows(pf).map((r) => r.marche);
     const reel = modeInfo(st).kind === "real";
@@ -493,11 +700,14 @@ const views = {
     const fills = (o.fills || []).slice(0, 5);
     return `${pageHead(`<span class="logo">${LOGO}</span>`, "Nelyqor", "Tableau de bord", `${statePill(st.etat)}<a class="icon-btn" href="#alerts" aria-label="Alertes">${ICON.bell}${nAl ? `<span class="dot"></span>` : ""}</a>`)}
     ${alertsCard(st, pf, inc)}
-    <div class="card hero capital ${reel ? "real" : "sim"}" id="capital-card">
-      <div class="cap-label">${reel ? "Capital RÉEL (votre argent)" : "Capital FICTIF (simulation)"} ${q(reel ? "mode" : "capital")}</div>
-      <div class="big">${eur(pf.equity_eur)}</div>
+    ${vueEnsemble(rp, reel)}
+    <h2 class="pf-h">Mes portefeuilles</h2>
+    ${(rp.portefeuilles || []).map(lignePf).join("")}
+    <div class="card pf-moteur"><div class="row"><span>${ICON.robot} <b>Moteur de trading</b></span><b class="${st.moteur_vivant !== false && !st.moteur_perime ? "good" : "bad"}">${st.moteur_vivant !== false && !st.moteur_perime ? "En ligne" : "Hors ligne"}</b></div>
+      <p class="mute">${(rp.portefeuilles || []).length} portefeuilles · ${reel ? "argent réel" : "trading réel désactivé"} · analyse du marché en continu</p></div>
+    <div class="card ${reel ? "real" : "sim"}" id="capital-card">
+      <div class="card-t">${ICON.wallet}<span class="grow">Portefeuille principal — ${reel ? "capital RÉEL" : "capital FICTIF"}</span>${q(reel ? "mode" : "capital")}</div>
       ${reel ? `<p class="reason bad">Argent réel : il peut être perdu en totalité.</p>` : `<p class="reason">Ces euros n'existent pas : c'est un entraînement, aucun ordre réel n'est envoyé.</p>`}
-      ${courbe(cb && cb.points ? cb : null, pf.historique)}
       ${pnlRows(pf, "")}
       <div class="row"><span>Frais cumulés ${q("frais")}</span><span id="frais">${eur(pf.frais_eur)}</span></div>
       <div class="row"><span>Rendement ${q("twr")}</span><b class="${cls(pf.twr)}" id="twr">${pct(pf.twr)}</b></div>
@@ -512,6 +722,15 @@ const views = {
     ${robotCard(st)}
     <button class="btn danger" id="btn-stop">${ICON.stop} Arrêt d'urgence (bloque les entrées)</button>
     <p class="mute">Aucun rendement n'est garanti. Une simulation n'est pas une transaction réelle.</p>`;
+  },
+  async portefeuilles() {
+    const [r] = await Promise.all([api(`/api/portefeuilles?periode=${encodeURIComponent(periodePf())}`), noms()]);
+    ui.pfMode = r.mode;
+    return `<div class="pos-top"><button class="icon-btn" data-goto="accueil" aria-label="Retour">${ICON.back}</button><h1>Mes portefeuilles</h1><span></span></div>
+    <p class="reason">${esc(r.note || "")}</p>
+    ${periodesPf()}
+    ${(r.portefeuilles || []).map(detailPf).join("")}
+    <p class="mute">${esc(r.source || "")}</p>`;
   },
   async marches() {
     const [m] = await Promise.all([api("/api/markets"), noms()]);
@@ -628,6 +847,8 @@ const views = {
     const s = await api("/api/strategies");
     const rep = s.rapport_lab;
     return `${pageHead(icoBox(ICON.ia), "IA", "Stratégies, modèles et laboratoire", "")}
+    <button type="button" class="card radar-lien" data-goto="radar"><div class="card-t">${ICON.target}<span class="grow">Trading adaptatif et Radar</span>${ICON.chevron}</div>
+      <p class="mute">Pourquoi le robot achète, conserve, vend, attend ou rachète ; tendance détectée ; rentabilité nette estimée. En second plan : nouvelles cotations et analyse à la seconde.</p></button>
     ${labCard(s.suivi_prospectif)}
     <div class="card"><div class="card-t">${ICON.layers}<span class="grow">Registre des stratégies</span></div>
       ${s.registre.map((r) => `<div class="row"><span><b>${esc(r.name)}</b><br><span class="mute">${esc(r.version)}</span></span><span class="pill ${r.status === "actif" ? "real" : "sim"}">${esc(r.status)}</span></div>`).join("") || `<p class="mute">Registre vide.</p>`}</div>
@@ -641,13 +862,15 @@ const views = {
       <div class="row mute"><span>${esc(e.data_source)}</span><span class="${cls(e.metrics.net_return)}">${pct(e.metrics.net_return)} · ${e.metrics.n_trades} trades</span></div></div>`).join("") || `<p class="mute">Aucune expérience récente.</p>`}`;
   },
   async capital() {
-    const [o, f, pf] = await Promise.all([api("/api/orders"), api("/api/flows"), api("/api/portfolio"), noms()]);
+    const [o, f, pf, , cb] = await Promise.all([api("/api/orders"), api("/api/flows"), api("/api/portfolio"), noms(),
+      api(`/api/portfolio/courbe?periode=${encodeURIComponent(periodeCur())}`).catch(() => null)]);
     const prot = { ...(pf.protections || {}) };
     const protReal = Object.entries(pf.protections_reelles || {});
     const protRow = ([m, p]) => `<div class="row"><span>${esc(m)}</span><span class="${p.protege ? "good" : "bad"}">${p.protege ? "protégée" : "NON protégée"} · ${esc(p.etat)}${p.declencheur ? " · stop " + esc(p.declencheur) : ""}</span></div><p class="reason">${esc(p.raison)}</p>`;
     return `<button class="back" data-goto="accueil">${ICON.back}<span>Accueil</span></button>
     ${pageHead(icoBox(ICON.wallet), "Capital", "Détail financier, protections et historique", "")}
     <div class="card capital ${pf.mode === "real" ? "real" : "sim"}"><div class="cap-label">${pf.mode === "real" ? "Capital RÉEL" : "Capital FICTIF (simulation)"}</div>
+      ${courbe(cb && cb.points ? cb : null, pf.historique)}
       <div class="row"><span>Valeur</span><b>${eur(pf.equity_eur)}</b></div>
       ${pnlRows(pf, "cap-")}
       <div class="row"><span>Frais cumulés ${q("frais")}</span><span>${eur(pf.frais_eur)}</span></div>
@@ -834,7 +1057,11 @@ function showRecovery(codes, note) {
 }
 
 function bindSecurity() {
-  const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = () => run(fn); };
+  const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = async () => {
+    if (el.dataset.occupe) return;  // PATCH 12 : pas de double pression
+    el.dataset.occupe = "1"; el.setAttribute("aria-busy", "true");
+    try { await run(fn); } finally { delete el.dataset.occupe; el.removeAttribute("aria-busy"); }
+  }; };
   on("btn-2fa-on", async () => {
     sheet(`<h2>Activer la double authentification</h2><input id="tfa-pw" type="password" placeholder="Mot de passe" autocomplete="current-password">
       <button class="btn primary" id="tfa-next">Continuer</button>`, "Annuler");
@@ -867,7 +1094,16 @@ function bindSecurity() {
   }); });
 }
 
+// PATCH 12 : chaque ouverture de la feuille a un numéro ; une commande en attente ne met à jour QUE sa propre feuille
+// (une feuille ouverte entre-temps — confirmation de l'arrêt d'urgence notamment — n'est jamais écrasée)
+let feuilleNo = 0;
+function toast(html) {
+  let t = $("#toast");
+  if (!t) { t = document.createElement("div"); t.id = "toast"; t.setAttribute("role", "status"); document.body.appendChild(t); }
+  t.innerHTML = html; t.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => { t.hidden = true; }, 6000);
+}
 function sheet(html, close = "Fermer") {
+  feuilleNo++;
   const s = $("#sheet"); s.innerHTML = `<div role="dialog" aria-modal="true">${html}<button class="btn" id="sheet-close">${esc(close)}</button></div>`; s.hidden = false;
   $("#sheet-close").onclick = () => { s.hidden = true; };
 }
@@ -890,20 +1126,87 @@ function askStop(cmd) {
   $("#stop-confirm").onclick = () => { sheet(`<p>Envoi de l'arrêt d'urgence au robot…</p>`); run(() => cmd("/api/control/emergency_stop")); };
 }
 
+const cmdsEnCours = new Set();
 async function run(fn) { try { await fn(); } catch (e) { if (e.message !== "auth") sheet(`<p class="bad">${esc(e.message)}</p>`); } }
 
-function go(t) { tab = t; render(); window.scrollTo(0, 0); }
-
-async function render() {
-  const nav = tab === "capital" || tab === "position" ? "accueil" : tab;
+// PATCH 12 — navigation : l'onglet réagit à la pression (< 100 ms), la page s'affiche aussitôt depuis les dernières
+// données en mémoire (avec leur âge), puis se met à jour SANS être reconstruite si rien n'a changé ; la position de
+// défilement de chaque onglet est conservée ; un rendu plus récent annule toujours un rendu plus ancien.
+const scrollPar = {};
+let dernierHtml = "";
+let generation = 0;
+function go(t) {
+  if (tab !== t) scrollPar[tab] = window.scrollY;
+  tab = t;
+  render({ nav: true });
+}
+function utilisateurOccupe() {
+  const a = document.activeElement;
+  return !$("#sheet").hidden || (a && a.closest && a.closest("#view") && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))
+    || !!document.querySelector(".pos-chart-wrap.fs");
+}
+async function render(o = {}) {
+  const gen = ++generation, t = tab;
+  const nav = t === "capital" || t === "position" || t === "portefeuilles" ? "accueil" : t === "radar" ? "ia" : t;
   document.querySelectorAll(".tabs [data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === nav));
-  try { $("#view").innerHTML = await views[tab](); } catch (e) { if (e.message !== "auth") $("#view").innerHTML = `<div class="card bad">Erreur : ${esc(e.message)}</div>`; return; }
-  bind();
+  const attente = o.nav ? setTimeout(() => { if (gen === generation) { dernierHtml = ""; $("#view").innerHTML = `<div class="card squelette" aria-busy="true"><span></span><span></span><span></span></div>`; window.scrollTo(0, 0); } }, 90) : null;
+  rapide = !o.frais; aRelire = []; ageAffiche = 0;
+  let html;
+  try { html = await views[t](); } catch (e) {
+    clearTimeout(attente); rapide = false;
+    if (gen === generation && e.message !== "auth") { dernierHtml = ""; $("#view").innerHTML = `<div class="card bad">Erreur : ${esc(e.message)}</div>`; }
+    return;
+  }
+  clearTimeout(attente);
+  const relire = aRelire, age = ageAffiche; rapide = false;
+  if (gen !== generation) return;                          // une navigation plus récente a eu lieu : on l'ignore
+  if (relire.length) html = `<div class="fraicheur" id="fraicheur" role="status">Données d'il y a ${Math.round(age / 1000)} s — actualisation…</div>${html}`;
+  const v = $("#view"), y = o.nav ? (scrollPar[t] || 0) : window.scrollY;
+  if (dernierHtml !== html || !v.firstChild) { v.innerHTML = html; dernierHtml = html; bind(); }   // rien de changé : rien de reconstruit
+  window.scrollTo(0, y);
+  if (t === "portefeuilles" && ui.pfCible && o.nav) {   // carte touchée sur l'accueil : son portefeuille est affiché
+    const el = document.getElementById(`pf-${ui.pfCible}`); ui.pfCible = null;
+    if (el) el.scrollIntoView({ block: "start" });
+  }
+  if (relire.length) Promise.allSettled(relire).then(() => {
+    if (gen === generation && tab === t && !utilisateurOccupe()) render({ frais: true });
+    else if (gen === generation) { const f = $("#fraicheur"); if (f) f.textContent = "Nouvelles données disponibles — elles s'afficheront à la prochaine action."; }
+  });
+  if (o.nav && !prechargeFait) { prechargeFait = true; setTimeout(precharger, 1500); }
+}
+// PATCH 12 — préchargement raisonnable (une seule fois, en arrière-plan, une requête à la fois) des pages principales
+let prechargeFait = false;
+async function precharger() {
+  if (demo) return;
+  for (const p of ["/api/markets", "/api/actualites", "/api/robot", "/api/laboratoire", "/api/mises_a_jour", "/api/compte"]) {
+    if (!CACHE.has(p)) { try { await charger(p); } catch (_) { /* réseau : la page chargera à la demande */ } }
+  }
 }
 
 function bind() {
-  const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = () => run(fn); };
-  const cmd = async (path, body) => { const r = await post(path, body); const res = demo ? r : await waitCommand(r.command_id); sheet(`<p>${res.ok ? "✔ Fait" : "✖ Refusé"}</p>${(res.reasons || []).map((x) => `<p class="reason">${esc(x)}</p>`).join("")}${res.note ? `<p class="mute">${esc(res.note)}</p>` : ""}`); render(); };
+  bindGraphes();
+  const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = async () => {
+    if (el.dataset.occupe) return;  // PATCH 12 : pas de double pression
+    el.dataset.occupe = "1"; el.setAttribute("aria-busy", "true");
+    try { await run(fn); } finally { delete el.dataset.occupe; el.removeAttribute("aria-busy"); }
+  }; };
+  const cmd = async (path, body) => {
+    // PATCH 12 : une même commande n'est jamais envoyée deux fois en parallèle (double pression) ; l'arrêt d'urgence,
+    // prioritaire, n'est jamais bloqué par une autre commande en cours
+    if (path !== "/api/control/emergency_stop" && cmdsEnCours.has(path)) return;
+    cmdsEnCours.add(path);
+    try {
+      sheet(`<p class="attente" aria-busy="true">⏳ Envoi au robot…</p>`);
+      let mien = feuilleNo;
+      const aMoi = () => mien === feuilleNo && !$("#sheet").hidden;
+      const r = await post(path, body);
+      if (!demo && aMoi()) { sheet(`<p class="attente" aria-busy="true">⏳ Commande reçue par le serveur — en attente de la confirmation du moteur…</p><p class="mute">Rien n'est considéré comme fait tant que le moteur ne l'a pas confirmé.</p>`); mien = feuilleNo; }
+      const res = demo ? r : await waitCommand(r.command_id);
+      const txt = `<p>${res.ok ? "✔ Fait" : "✖ Refusé"}</p>${(res.reasons || []).map((x) => `<p class="reason">${esc(x)}</p>`).join("")}${res.note ? `<p class="mute">${esc(res.note)}</p>` : ""}`;
+      if (aMoi()) sheet(txt); else toast(txt);  // une autre feuille (ex. arrêt d'urgence) est ouverte : on ne l'écrase pas
+    } finally { cmdsEnCours.delete(path); }
+    render({ frais: true });
+  };
   document.querySelectorAll("#btn-stop").forEach((b) => { b.onclick = () => askStop(cmd); });
   $("#fab-stop").onclick = () => askStop(cmd);
   document.querySelectorAll("[data-goto]").forEach((b) => { b.onclick = () => go(b.dataset.goto); });
@@ -914,6 +1217,7 @@ function bind() {
   bindHelp($("#view"));
   bindCourbe();
   bindPosition();
+  document.querySelectorAll("[data-radar-mode]").forEach((b) => { b.onclick = () => run(() => cmd("/api/control/radar_mode", { mode: b.dataset.radarMode })); });
   bindMaj(cmd);
   bindSecurity();
   bindLists();
@@ -1017,9 +1321,11 @@ function bind() {
   });
 }
 
-function showLogin() {
+function showLogin(motif = "") {
+  CACHE.clear(); generation++; dernierHtml = "";  // PATCH 12 : aucune donnée en mémoire après une déconnexion
   $("#tabs").hidden = true; $("#mode").innerHTML = ""; $("#mode").className = "mode";
   $("#view").innerHTML = `<div class="login"><span class="logo">${LOGO}</span><h1>Nelyqor</h1><div class="tagline">Trading crypto assisté par IA</div>
+    ${motif ? `<p class="reason warn" id="login-motif">${esc(motif)}</p>` : ""}
     <div class="card">
     <input id="user" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Identifiant">
     <input id="pw" type="password" placeholder="Mot de passe" autocomplete="current-password">
@@ -1039,12 +1345,22 @@ function start() {
   $("#tabs").hidden = false;
   document.querySelectorAll(".tabs [data-tab]").forEach((b) => { b.onclick = () => go(b.dataset.tab); });
   render();
-  setInterval(() => { if (tab === "accueil" && $("#sheet").hidden) render(); }, 30000);
+  setInterval(() => { if (tab === "accueil" && !utilisateurOccupe()) render(); }, 30000);  // relit en arrière-plan, ne reconstruit que si changé
   setInterval(() => rafraichirPosition(false), 10000);  // PATCH 10 : cours en direct (léger)
   setInterval(() => rafraichirPosition(true), 60000);   // bougies : mise à jour sans réinitialiser zoom ni position
-  setInterval(() => { if (tab === "reglages" && ui.majEnCours && $("#sheet").hidden) render(); }, 5000);  // progression
+  setInterval(() => { if (tab === "reglages" && ui.majEnCours && !utilisateurOccupe()) render({ frais: true }); }, 5000);  // progression
 }
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 if (demo) start();
-else api("/api/session").then((s) => { csrf = s.csrf; sessionStorage.setItem("csrf", csrf); start(); }).catch(() => showLogin());
+else demarrer(0);
+// PATCH 14 — au lancement (notamment juste après une mise à jour), le serveur peut être en train de redémarrer : seule
+// une réponse 401 (session absente ou expirée) affiche la connexion ; une panne passagère est réessayée automatiquement.
+function demarrer(essai) {
+  api("/api/session", { frais: true }).then((s) => { csrf = s.csrf; sessionStorage.setItem("csrf", csrf); start(); }).catch((e) => {
+    if (e.message === "auth") return;  // showLogin() déjà affiché par api() (401)
+    const d = Math.min(30, 2 ** Math.min(essai, 5));
+    $("#view").innerHTML = `<div class="card" id="reconnexion"><h2>Serveur momentanément indisponible</h2><p>Le serveur redémarre peut-être (mise à jour en cours). Votre session est conservée : nouvelle tentative dans ${d} s…</p><p class="mute">${esc(e.message || "réseau")}</p></div>`;
+    setTimeout(() => demarrer(essai + 1), d * 1000);
+  });
+}

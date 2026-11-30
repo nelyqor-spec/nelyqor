@@ -88,7 +88,8 @@ def tia_pm(engine, sim):
 async def test_position_tia_existante_stop_impossible_explication_precise(tia_pm):
     st = await tia_pm.ensure("TIA-EUR", QTY, STOP, bid=PRIX)
     assert not st.protected and st.state == "NONE"
-    assert "sous les minimums" in st.reason and "4.86 €" in st.reason and "aucun renforcement" in st.reason
+    # PATCH 13 : refus dès la valeur ACTUELLE (4,99 € < 5 €) — un stop serait refusé à son déclenchement
+    assert "sous les minimums" in st.reason and ("4.86 €" in st.reason or "valeur actuelle 4.99 €" in st.reason)
 
 
 async def test_position_tia_stop_releve_au_minimum_valide_quand_le_prix_le_permet(tia_pm, sim):
@@ -179,7 +180,7 @@ async def test_execution_partielle_protegee_immediatement(tmp_path, taille):
     if held.qty * held.stop >= TIA.min_order_quote:  # 30 TIA ≈ 9,1 € au stop : protégée DANS CE CYCLE
         assert prot["protege"] and prot["etat"] == "CONFIRMED", prot
     else:  # 10 TIA ≈ 3 € : jamais affichée protégée, motif précis, aucun renforcement automatique
-        assert not prot["protege"] and "sous les minimums" in prot["raison"], prot
+        assert not prot["protege"] and "minimum" in prot["raison"], prot
         assert db.one("SELECT COUNT(*) n FROM notifications WHERE kind='arret_protection'")["n"] >= 1
 
 

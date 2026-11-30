@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import re
+import time
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -90,8 +91,9 @@ OFFICIAL_WS_PREFIX = "wss://ws.bitvavo.com/"
 AUTH_REFRESH_MS = 5_000  # soldes relus chez Bitvavo à chaque cycle de décision (au plus une fois par 5 s)
 KNOWN_COMMANDS = {"pause", "emergency_stop", "resume", "activate_real", "deactivate_real", "liquidation_estimate",
                   "liquidation_confirm", "ack_flow", "set_profile", "add_sim_capital", "set_filters",
-                  "update_request"}
+                  "update_request", "set_radar_mode"}
 MAJ_DEMANDE_TTL_MS = 15 * 60_000
+SORTIE_REFUSEE_GARDE_MS = 15 * 60_000  # PATCH 13 : délai avant une nouvelle sortie après un refus post-annulation
 # PATCH 10 : fréquence de lecture des bougies des positions détenues (fiche ; affichage seulement)
 GRAPH_REFRESH_MS = (("1m", 60_000), ("5m", 300_000), ("15m", 300_000), ("1h", 300_000), ("4h", 900_000),
                     ("1d", 900_000))  # PATCH 8 : une demande de mise à jour non prise par l'agent de l'hôte expire
@@ -100,6 +102,34 @@ SIM_DEPOSIT_MIN_EUR = D("1")
 SIM_DEPOSIT_MAX_EUR = D("100000")
 SIM_DEPOSITS_TOTAL_MAX_EUR = D("1000000")
 
+
+
+RESIDU_NEGLIGEABLE_EUR = D("0.01")
+
+
+def etat_petite_position(st: MarketState | None, qty: Decimal, ps: Any) -> dict[str, Any]:
+    """PATCH 13 — état précis d'une position NON protégée (affichage et notification ; ne décide rien) :
+    - DECLENCHEE : le stop s'est déclenché chez l'échange, vente en cours ;
+    - RESIDU_NEGLIGEABLE : valeur <= 0,01 € (invendable, aucune protection possible ni utile ; pas d'alerte) ;
+    - VENTE_IMPOSSIBLE_MINIMUM : valeur sous le minimum de vente du marché : aucune vente ni stop n'est accepté par
+      Bitvavo (erreurs 212/217) ; aucun rachat automatique pour atteindre le minimum ; position résiduelle NON protégée.
+    Sinon : aucun changement (l'état d'origine et sa raison restent affichés)."""
+    if getattr(ps, "state", "") == "TRIGGERED":
+        return {"etat": "DECLENCHEE", "raison": "protection déclenchée chez l'échange : vente en cours (prix non garanti)"}
+    if st is None or not st.best_bid:
+        return {}
+    val = qty * st.best_bid
+    m = st.info
+    if val <= RESIDU_NEGLIGEABLE_EUR:
+        return {"etat": "RESIDU_NEGLIGEABLE", "alerte": False,
+                "raison": f"reste négligeable ({val:.4f} € ≤ 0,01 €) : invendable chez Bitvavo, aucune protection possible ni "
+                          "nécessaire ; conservé dans la comptabilité"}
+    if val < m.min_order_quote or qty < m.min_order_base:
+        return {"etat": "VENTE_IMPOSSIBLE_MINIMUM",
+                "raison": f"position résiduelle NON protégée : {val:.2f} € < minimum de vente du marché "
+                          f"({m.min_order_quote} €) — Bitvavo refuse vente et stop sous ce minimum ; aucun rachat "
+                          "automatique ; vente ou nouvelle protection dès que la valeur repasse au-dessus du minimum"}
+    return {}
 
 
 def display_fields(st: MarketState, df: Any) -> dict[str, Any]:
@@ -170,6 +200,16 @@ class Engine:
         self._last_px: dict[str, Decimal] = {}  # dernier prix connu par actif (D5)
         self._open_orders_checked = False
         self.command_key = command_key  # vérifie les commandes sensibles signées par le propriétaire
+        self._sorties_refusees: dict[tuple[str, str], int] = {}  # PATCH 13 : (mode, marché) -> instant du refus
+        from .analyse.haute_frequence import AnalyseurHF
+        self.hf = AnalyseurHF()  # PATCH 14 : analyse haute fréquence (chaque seconde)
+        self.hf_recus = 0
+        self._hf_hist: set[str] = set()
+        self.evenementiel: Any = None  # PATCH 14 : stratégie événementielle (désactivable, jamais en réel)
+        self.anticipation: Any = None  # correction du PATCH 14 : 3 méthodes d'entrée anticipée, OBSERVATION seulement
+        self.sorties_dynamiques: Any = None  # correction du PATCH 14 : sorties dynamiques, OBSERVATION seulement
+        self.adaptatif: Any = None  # PATCH 14 final : trading adaptatif à court terme, OBSERVATION (portefeuilles virtuels)
+        self._init_evenementiel()
         # phase 7 : surveillance du disque (backend/core/disk.py) ; en « critique », écritures non critiques suspendues
         self.disk_th = DiskThresholds.from_env()
         self.disk_level = OK
@@ -448,7 +488,8 @@ class Engine:
                                     [(st.best_ask, b.get("askSize") or "0")])
                 if self.paper.on_book(b["market"]):  # PATCH 1 : ordres limités au repos traversés par le carnet
                     self._remplis_hors_cycle = True  # PATCH 6 : protection vérifiée dès ce cycle (achat ou partiel)
-                self.paper.check_triggers(b["market"])  # stops papier évalués sur le meilleur bid réel
+                if self.paper.check_triggers(b["market"]):  # stops papier évalués sur le meilleur bid réel
+                    self._remplis_hors_cycle = True  # PATCH 13 : stop déclenché -> protection et état revus AUSSITÔT
         for m, t in vols.items():
             st = self.states.get(m)
             if st:
@@ -742,6 +783,8 @@ class Engine:
                     res = self.add_sim_capital(payload.get("montant"), actor)
                 elif c == "set_filters":
                     res = self.set_filters(payload.get("filtres"), actor)
+                elif c == "set_radar_mode":
+                    res = self.set_radar_mode(payload.get("mode"), actor)
                 else:
                     res = {"ok": False, "reasons": ["commande inconnue"]}
             except Exception as e:  # noqa: BLE001
@@ -778,6 +821,244 @@ class Engine:
             else:
                 self.db.kv_set("used_command_nonces", used, self.clock.now_ms())
         return why
+
+    # ------------------------------------------------------------ PATCH 14 : analyse haute fréquence (chaque seconde)
+    def hf_transaction(self, mk: str, ts: int, px: float, q: float, cote: str) -> None:
+        """Transaction publique reçue par le WebSocket (O(1)) ; ne lève jamais."""
+        try:
+            self.hf.etat(mk).transaction(ts, px, q, cote)
+            self.hf_recus += 1
+            if self.anticipation is not None and self.evenementiel is not None and mk in self.evenementiel.surveillance:
+                self.anticipation.transaction(mk, ts, px, q, cote)
+        except Exception:  # noqa: BLE001
+            log.warning("transaction WebSocket ignorée", extra={"data": {"market": mk}})
+
+    async def hf_seconde(self) -> dict[str, Any]:
+        """Une seconde d'analyse : carnet WebSocket -> photographie par marché -> stratégie événementielle (observation
+        ou simulation) -> surveillance des positions détenues. AUCUN ordre n'est passé ici : une position détenue qui
+        franchit son stop est signalée à la boucle principale, qui la traite au cycle suivant (≤ 5 s)."""
+        now = self.clock.now_ms()
+        feed = self.ws_feed
+        if feed is not None:
+            for mk, mf in list(feed.markets.items()):
+                if mf.resync_pending or not mf.last_received_ms:
+                    continue
+                e = self.hf.etat(mk)
+                if e.maj_ms == mf.last_received_ms:
+                    continue
+                bids = [(float(p), float(q)) for p, q in mf.book.levels("bids", 50)]
+                asks = [(float(p), float(q)) for p, q in mf.book.levels("asks", 50)]
+                e.carnet(bids, asks, mf.last_received_ms, mf.last_exchange_ms or None)
+            for mk in list(self.hf.marches):
+                if mk not in feed.markets:
+                    self.hf.marches.pop(mk, None)
+        photos = self.hf.seconde(now)
+        if self.evenementiel is not None:
+            self.evenementiel.seconde(photos, now)
+            if self.anticipation is not None:
+                try:
+                    self.anticipation.seconde(now, {} if self.evenementiel.mode == "arret" else self.evenementiel.surveillance)
+                except Exception:  # noqa: BLE001 — observation : jamais bloquante
+                    log.warning("observation des entrées anticipées ignorée")
+        suivies: dict[str, tuple[float, float, float, str]] = {}
+        for mode in ("simulation",) + (("real",) if self.real_exec is not None else ()):
+            for mk, h in self.held_positions(mode).items():
+                ph = photos.get(mk)
+                suivies[f"{mode}|{mk}"] = (float(h.avg_cost), float(h.qty), float(h.stop), h.strategy)
+                if ph and h.stop > 0 and ph["bid"] <= float(h.stop):
+                    self._remplis_hors_cycle = True  # revue immédiate des positions par la boucle principale
+        if self.sorties_dynamiques is not None:
+            try:  # toutes les positions, toutes stratégies ; aucune vente, aucun stop modifié (observation)
+                self.sorties_dynamiques.seconde(now, suivies, photos)
+            except Exception:  # noqa: BLE001
+                log.warning("observation des sorties dynamiques ignorée")
+        if self.adaptatif is not None:
+            try:
+                vols = {m: float(st.quote_volume_24h or 0) for m, st in self.states.items()}
+                self.adaptatif.seconde(now, self.hf.marches, photos, vols)
+            except Exception:  # noqa: BLE001 — observation : jamais bloquante
+                log.warning("observation du trading adaptatif ignorée")
+        return photos
+
+    # ------------------------------------------------------------ PATCH 14 : stratégie événementielle et radar
+    def _init_evenementiel(self) -> None:
+        from .strategies.evenementiel import MODES, StrategieEvenementielle
+
+        def journal(o: dict[str, Any]) -> None:
+            from .strategies.evenementiel import ligne_journal
+            try:
+                self.db.exec("INSERT OR REPLACE INTO opportunites(id,ts,marche,origine,statut,mode,score,conditions,raisons,"
+                             "prix_entree,prix_sortie,quantite,frais_eur,resultat_eur,execution,maj_ms) "
+                             "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", ligne_journal(o))
+            except Exception:  # noqa: BLE001 — journal d'apprentissage : jamais bloquant
+                log.warning("opportunité non journalisée")
+
+        def notif(titre: str, msg: str, cle: str) -> None:
+            self.notifier.notify("opportunite", f"{titre} — {msg}", dedup_key=cle)
+        mode = str((self.db.kv_get("radar_mode") or {}).get("mode") or "observation")
+        self.evenementiel = StrategieEvenementielle(journal, notif, mode if mode in MODES else "observation")
+        from .strategies.anticipation import ObservateurAnticipation
+        self.anticipation = ObservateurAnticipation(journal)  # aucun ordre, aucun portefeuille : exécutions virtuelles
+        from .execution.sortie_dynamique import ObservateurSorties
+        self.sorties_dynamiques = ObservateurSorties(journal)  # sorties dynamiques : OBSERVATION avant toute activation
+        from .strategies.adaptatif_direct import ObservateurAdaptatif
+        self.adaptatif = ObservateurAdaptatif(journal)  # trading adaptatif : OBSERVATION, aucun ordre
+        try:  # apprentissage PERSISTANT : résultats (table apprentissage) et état (kv) restaurés après redémarrage
+            from .strategies import persistance
+            bilan = persistance.restaurer(self.db, self.adaptatif, self.sorties_dynamiques, self.anticipation)
+            self.adaptatif.apprentissage.enregistrer = lambda ident, cle, net, det: persistance.enregistrer(
+                self.db, "adaptatif", ident, cle, det.get("marche"), self.clock.now_ms(), net, det)
+            log.info("apprentissage restauré", extra={"data": bilan})
+        except Exception:  # noqa: BLE001 — jamais bloquant : l'observation repart alors de zéro
+            log.warning("apprentissage non restauré")
+        try:  # reprise après redémarrage : positions virtuelles / suivies et historique de la stratégie
+            from .strategies.evenementiel import PositionEv
+            e = self.db.kv_get("evenementiel_etat") or {}
+            self.evenementiel.positions = {m: PositionEv(**p) for m, p in (e.get("positions") or {}).items()}
+            self.evenementiel.clos = list(e.get("clos") or [])
+            self.evenementiel.surveillance = dict(e.get("surveillance") or {})
+        except Exception:  # noqa: BLE001
+            log.warning("état de la stratégie événementielle non restauré")
+
+    def sauver_apprentissage(self) -> None:
+        """Instantané des observateurs (portefeuilles virtuels, positions suivies) + résultats terminés, dédupliqués."""
+        try:
+            from .strategies import persistance
+            persistance.sauver(self.db, self.clock.now_ms(), self.adaptatif, self.sorties_dynamiques, self.anticipation)
+        except Exception:  # noqa: BLE001 — jamais bloquant
+            log.warning("apprentissage non sauvegardé")
+
+    def sauver_evenementiel(self) -> None:
+        from dataclasses import asdict
+        ev = self.evenementiel
+        if ev is None:
+            return
+        self.db.kv_set("evenementiel_etat", {"positions": {m: asdict(p) for m, p in ev.positions.items()},
+                                             "clos": ev.clos[-500:], "surveillance": ev.surveillance}, self.clock.now_ms())
+
+    def set_radar_mode(self, mode: Any, actor: str = "owner") -> dict[str, Any]:
+        """Mode de la stratégie événementielle : observation (défaut), simulation (portefeuille FICTIF) ou arrêt.
+        Le réel n'est pas une valeur acceptée."""
+        mode = str(mode or "")
+        if mode not in ("observation", "simulation", "arret"):
+            return {"ok": False, "reasons": ["mode inconnu (observation, simulation ou arret) ; le réel n'est pas possible ici"]}
+        now = self.clock.now_ms()
+        self.db.kv_set("radar_mode", {"mode": mode, "depuis_ms": now, "par": actor}, now)
+        if self.evenementiel is not None:
+            self.evenementiel.mode = mode
+            if mode == "simulation":
+                self.evenementiel.regles.partiel_gain = float("inf")  # comptabilité identique à celle du moteur
+        self.db.exec("INSERT INTO audit(ts,actor,action,details) VALUES(?,?,?,?)",
+                     (now, actor, "mode stratégie événementielle", json.dumps({"mode": mode})))
+        return {"ok": True, "note": f"stratégie événementielle : mode {mode}"}
+
+    def maj_surveillance(self) -> None:
+        """Surveillance renforcée : nouvelles cotations Bitvavo détectées par le moteur lui-même via l'API Bitvavo (marché
+        apparu après la mise en service, < 72 h). Ne lève jamais."""
+        ev = self.evenementiel
+        if ev is None:
+            return
+        now = self.clock.now_ms()
+        try:
+            ref = self.db.kv_get("marches_reference_ms")
+            if not ref:
+                self.db.kv_set("marches_reference_ms", now, now)  # marchés déjà cotés à la mise en service : pas « nouveaux »
+                ref = now
+            ev.capital = float(self._ledger("simulation").value_eur(self.prices_eur()))
+            for r in self.db.q("SELECT market, first_seen_ms FROM markets WHERE first_seen_ms > ? AND first_seen_ms > ? "
+                               "AND delisted_ms IS NULL", (int(ref) + 60_000, now - 72 * 3_600_000)):
+                st = self.states.get(r["market"])
+                if st is not None and st.info.is_trading and r["market"] not in ev.surveillance:
+                    ev.surveiller(r["market"], "nouvelle cotation sur Bitvavo", "API Bitvavo (liste des marchés)",
+                                  int(r["first_seen_ms"]) + 72 * 3_600_000)
+                    self.notifier.notify("opportunite", f"Nouvelle cotation sur Bitvavo : {r['market']} (surveillance renforcée)",
+                                         dedup_key=f"cotation-{r['market']}")
+            # Les annonces de l'Opportunity Radar (service des actualités) ne sont PAS lues par le moteur : règle du
+            # propriétaire « ne pas connecter les actualités aux décisions actives sans validation préalable ».
+        except Exception:  # noqa: BLE001
+            log.warning("surveillance renforcée non mise à jour")
+
+    async def executer_evenementiel(self) -> None:
+        """Mode « simulation » seulement : ordres de la stratégie événementielle exécutés dans le portefeuille FICTIF,
+        par l'exécuteur papier (Guardian, minimums, protections). Jamais vers le réel."""
+        ev = self.evenementiel
+        if ev is None or not ev.ordres or self.paper_exec is None:
+            return
+        ordres, ev.ordres = ev.ordres, []
+        if ev.mode != "simulation":
+            return
+        ex = self.paper_exec
+        led = self._ledger("simulation")
+        px = self.prices_eur()
+        equity, cash = led.value_eur(px), led.s.cash.get("EUR", ZERO)
+        for o in ordres:
+            mk = o["marche"]
+            st = self.states.get(mk)
+            if st is None:
+                continue
+            if o["cote"] == "buy":
+                montant = D(str(o["montant_eur"]))
+                chk = self._check(st, "buy", montant, True, equity, cash, self._exposure("simulation", px) + montant,
+                                  "simulation")
+                r = await ex.submit(OrderRequest(mk, "buy", "market", amount_quote=montant, strategy="evenementiel",
+                                                 check=chk, purpose="entree"), cash)
+                if r.accepted:
+                    meta = self._kv_get("position_meta_simulation", {}, "simulation")
+                    pos = ev.positions.get(mk)
+                    meta[mk] = {"entry_ts": self.clock.now_ms(), "strategy": "evenementiel",
+                                "stop": str(pos.stop if pos else 0)}
+                    self._kv_set("position_meta_simulation", meta, "simulation")
+                    cash -= montant
+                else:
+                    ev.positions.pop(mk, None)  # refusé (Guardian, minimum…) : pas de position fantôme
+            elif mk in self.held_positions("simulation"):
+                await self._protective_exit(ex, mk, st, "evenementiel", "sortie", equity, cash, ZERO)
+        self._remplis_hors_cycle = True
+
+    async def boucle_haute_frequence(self) -> None:  # pragma: no cover - boucle de production
+        """Chaque seconde : analyse ; historique 1 min chargé progressivement (une requête REST par seconde au plus) ;
+        publication pour l'application toutes les 5 s (bornée). Une erreur n'arrête jamais la boucle."""
+        dernier_pub = 0
+        while True:
+            t0 = time.monotonic()
+            try:
+                await self.hf_seconde()
+                feed = self.ws_feed
+                manque = [m for m in (feed.markets if feed else {}) if m not in self._hf_hist]
+                if manque:
+                    self._hf_hist.add(manque[0])
+                    rows = await self.rest.candles(manque[0], "1m", limit=300)
+                    self.hf.etat(manque[0]).charger_historique(rows)
+                if self.clock.now_ms() - dernier_pub >= 5000:
+                    dernier_pub = self.clock.now_ms()
+                    self.publier_haute_frequence()
+            except Exception as e:  # noqa: BLE001
+                log.warning("analyse haute fréquence : seconde ignorée", extra={"data": {"err": type(e).__name__}})
+            await asyncio.sleep(max(0.05, 1.0 - (time.monotonic() - t0)))
+
+    def publier_haute_frequence(self) -> None:
+        photos = self.hf.dernieres
+        lat = sorted(self.ws_feed.stats.latencies_ms) if self.ws_feed is not None else []
+        resume = {m: {k: p.get(k) for k in ("prix", "spread_bps", "var_10s", "var_60s", "var_5min", "acceleration",
+                                            "volatilite_1s", "pression_acheteuse_30s", "afflux_transactions",
+                                            "desequilibre_carnet", "liquidite_eur_1pct", "support_1h", "resistance_1h",
+                                            "tendances", "minutes_presentes_1h")} for m, p in list(photos.items())[:40]}
+        self.db.kv_set("haute_frequence", {
+            "ts": self.clock.now_ms(), "mesures": {**self.hf.mesures(), "transactions_recues": self.hf_recus,
+                                                   "delai_echange_reception_ms_median": lat[len(lat) // 2] if lat else None,
+                                                   "delai_echange_reception_ms_p95": lat[int(len(lat) * 0.95)] if lat else None},
+            "marches": resume,
+            "evenementiel": self.evenementiel.etat() if self.evenementiel is not None else None,
+            "anticipation": self.anticipation.etat() if self.anticipation is not None else None,
+            "sorties_dynamiques": self.sorties_dynamiques.etat() if self.sorties_dynamiques is not None else None,
+            "adaptatif": self.adaptatif.etat() if self.adaptatif is not None else None,
+        }, self.clock.now_ms())
+        try:  # PATCH 14 (accueil) : historique des valeurs des portefeuilles virtuels, écrit seulement s'il a changé
+            from .strategies import persistance
+            self._courbes_pub = persistance.publier_courbes(self.db, self.clock.now_ms(), self.adaptatif,
+                                                            getattr(self, "_courbes_pub", -1))
+        except Exception:  # noqa: BLE001 — affichage seulement, jamais bloquant
+            log.warning("historique des portefeuilles virtuels non publié (affichage seulement)", exc_info=True)
 
     # ------------------------------------------------------------ PATCH 9 : fiche détaillée des positions (affichage)
     def _archiver_ouverture(self, mode: str, mk: str, now: int, p: Any) -> None:
@@ -1290,7 +1571,7 @@ class Engine:
         """Publie l'état des protections ; toute position non protégée est NOTIFIÉE, en simulation comme en réel
         (P3 : la simulation n'était notifiée que pour une sortie refusée)."""
         self.db.kv_set(f"protections_{mode}", statuses, self.clock.now_ms())
-        unprotected = sorted(m for m, s in statuses.items() if not s["protege"])
+        unprotected = sorted(m for m, s in statuses.items() if not s["protege"] and s.get("alerte", True))
         if unprotected:
             label = "réelles" if mode == "real" else "simulées"
             self.notifier.notify("arret_protection", f"Positions {label} NON protégées : {unprotected}",
@@ -1340,6 +1621,30 @@ class Engine:
                         else None, "quantite_couverte": fmt(ps.covered_qty),
                         "raison": ps.reason if h.stop > 0 or ps.protected else
                         f"niveau de stop inconnu (méta ou bougies absentes) ; {ps.reason}"}
+        if not ps.protected:
+            statuses[mk].update(etat_petite_position(st, h.qty, ps))
+            # PATCH 13 — RÉCUPÉRATION d'une position non protégeable (ex. TIA-EUR) : aucune protection valide n'a pu être
+            # posée (état NONE après tentative) MAIS la vente intégrale est autorisée par Bitvavo (quantité et valeur au
+            # moins égales aux minimums du marché, avec 1 % de marge) -> vente intégrale au marché, contrôlée par le
+            # Guardian, une seule à la fois, délai de garde après un refus. Sinon : surveillance et nouvel essai au cycle
+            # suivant (aussi après un redémarrage : tout est relu du journal). Jamais de renforcement ; rien n'est masqué.
+            if (ps.state == "NONE" and "minimum" in ps.reason and h.stop > 0 and st is not None and st.best_bid
+                    and h.qty >= st.info.min_order_base
+                    and h.qty * st.best_bid >= st.info.min_order_quote * D("1.01")):
+                status, accepted, reasons = await self._protective_exit(ex, mk, st, h.strategy, "recuperation", equity,
+                                                                        cash, h.stop)
+                from .portfolio.decision import Proposal
+                self._record_decision(mode, Proposal(mk, "vendre", h.strategy, amount_base=st.info.round_amount(h.qty),
+                                                     reasons=["récupération : aucune protection valide possible, vente "
+                                                              "intégrale autorisée"]), accepted, reasons, False)
+                if accepted or status == "DEJA_VENDUE":
+                    self.notifier.notify("arret_protection", f"Position {mode} {mk} sans protection possible : vendue "
+                                         "intégralement (procédure de récupération)", dedup_key=f"recup-{mode}-{mk}")
+                    statuses.pop(mk, None)
+                    return True
+                statuses[mk]["raison"] = (statuses[mk].get("raison", "") + " ; vente intégrale tentée : "
+                                          + "; ".join(reasons))[:300]
+            statuses[mk]["verifie_ms"] = self.clock.now_ms()  # dernière vérification (surveillance continue)
         if st is None and not ps.protected:
             statuses[mk]["raison"] = f"aucune donnée de marché ; {statuses[mk]['raison']}"
         return False
@@ -1579,6 +1884,11 @@ class Engine:
         h = self.held_positions(mode).get(mk)
         if h is None:
             return "DEJA_VENDUE", False, ["position déjà soldée"]
+        # PATCH 13 : après une sortie refusée APRÈS l'annulation du stop, aucune nouvelle tentative avant le délai de garde
+        # (sinon : annulation / repose du stop à chaque cycle, fenêtres sans protection répétées)
+        bloque = self._sorties_refusees.get((mode, mk), 0)
+        if self.clock.now_ms() - bloque < SORTIE_REFUSEE_GARDE_MS:
+            return "EN_ATTENTE", False, ["vente refusée récemment : nouvelle tentative après le délai de garde (stop conservé)"]
         qty = st.info.round_amount(h.qty)
 
         def check() -> IntentCheck:
@@ -1610,6 +1920,7 @@ class Engine:
         h3 = self.held_positions(mode).get(mk)
         reasons = list(r.reasons)
         if h3 is not None:
+            self._sorties_refusees[(mode, mk)] = self.clock.now_ms()
             # notifiée AVANT la repose (qui peut elle-même échouer) : la position est nue à cet instant
             self.notifier.notify("arret_protection", f"Sortie {mode} {mk} refusée après annulation du stop : "
                                  f"{'; '.join(r.reasons)[:200]}", dedup_key=f"sortie-{mode}-{mk}")
@@ -1833,9 +2144,17 @@ class Engine:
                 held += list(self.held_positions(mode))
             except Exception:  # noqa: BLE001 — journal illisible : la sélection se rabat sur les marchés liquides
                 log.warning("positions illisibles pour la sélection du WebSocket", extra={"data": {"mode": mode}})
+        sel = (self.adaptatif.marches if self.adaptatif is not None else {})
+
+        def interet(m: str) -> tuple[float, float]:  # PATCH 14 final : marchés établis les plus intéressants d'abord
+            sc = (sel.get(m) or {}).get("score_selection")
+            return (sc if sc is not None else -1e9, float(self.states[m].quote_volume_24h or 0))
         liquid = sorted((m for m, st in self.states.items() if st.info.quote == self.s.quote_currency
-                         and st.info.is_trading), key=lambda m: self.states[m].quote_volume_24h, reverse=True)
-        if self.ws_feed.set_markets(held + [m for m in liquid if m not in held]):
+                         and st.info.is_trading), key=interet, reverse=True)
+        surv = [m for m in (self.evenementiel.surveillance if self.evenementiel is not None else {}) if m not in held]
+        if self.sorties_dynamiques is not None:  # surveillance renforcée après une vente (réinvestissement observé)
+            surv += [m for m in self.sorties_dynamiques.marches_surveillance() if m not in held and m not in surv]
+        if self.ws_feed.set_markets(held + surv + [m for m in liquid if m not in held and m not in surv]):
             log.info("marchés suivis par le WebSocket", extra={"data": {"n": len(self.ws_feed.markets)}})
 
     def check_ws_feed(self) -> None:
@@ -1918,6 +2237,7 @@ class Engine:
         self.check_ws_feed()
         await self._safe_commands()
         self.publish_live_prices()  # PATCH 10 : cours en direct des positions (affichage)
+        await self.executer_evenementiel()  # PATCH 14 : ordres de la stratégie événementielle (mode simulation seulement)
         if self.real_exec is not None and not self._open_orders_checked:
             try:  # premier cycle après démarrage : ordres ouverts chez l'échange vs journal (D7)
                 await self.check_open_orders(self.real_exec)
@@ -1962,6 +2282,9 @@ class Engine:
                 await self.manage_positions(ex)
             self._achats_du_cycle = 0
             await self.decide()
+            self.maj_surveillance()          # PATCH 14 : nouvelles cotations et annonces -> surveillance renforcée
+            self.sauver_evenementiel()
+            self.sauver_apprentissage()
             await self.publish_graphs()  # PATCH 9 : fiche des positions (affichage seulement, jamais bloquant)
             if self._achats_du_cycle and self.exec is not None:
                 # PATCH 6 : protection posée ET relue IMMÉDIATEMENT après un achat (ou une exécution partielle),
@@ -2037,6 +2360,8 @@ async def main() -> None:  # pragma: no cover - point d'entrée de production
         except Exception:  # noqa: BLE001 — Bitvavo injoignable au démarrage : la sélection se fera au 1er cycle
             log.warning("sélection initiale des marchés du WebSocket différée")
         eng.update_ws_markets(force=True)
+        eng.ws_feed.on_trade = eng.hf_transaction  # PATCH 14 : transactions publiques -> analyse haute fréquence
+        asyncio.create_task(eng.boucle_haute_frequence())  # noqa: RUF006 — analyse chaque seconde (calcul seulement)
         asyncio.create_task(eng.ws_feed.run_forever())  # noqa: RUF006
     eng.on_frozen = lambda: os._exit(70)  # Docker relance le conteneur (restart: unless-stopped)
     asyncio.create_task(eng.vigil())  # noqa: RUF006 — arrêt d'urgence SSH et battement de cœur, boucle bloquée ou non

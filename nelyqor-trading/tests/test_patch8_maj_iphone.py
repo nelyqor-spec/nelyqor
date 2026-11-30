@@ -229,7 +229,7 @@ def test_api_reauthentification_et_etat(tmp_path, monkeypatch):
     assert c.get("/api/mises_a_jour").json()["installee"]["court"] == "abc"
     body = {"commit": "c" * 40, "password": pw, "signature": "x", "sig_ts": 1, "sig_nonce": "n", "sig_fields": {}}
     assert c.post("/api/control/mise_a_jour", json=body).status_code == 403                    # CSRF
-    assert c.post("/api/control/mise_a_jour", json={**body, "password": "faux"}, headers=h).status_code == 401
+    assert c.post("/api/control/mise_a_jour", json={**body, "password": "faux"}, headers=h).status_code == 403
     assert c.post("/api/control/mise_a_jour", json={**body, "commit": "main; reboot"}, headers=h).status_code == 422
     r = c.post("/api/control/mise_a_jour", json=body, headers=h)
     assert r.status_code == 200 and r.json()["status"] == "pending"

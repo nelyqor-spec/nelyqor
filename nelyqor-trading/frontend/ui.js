@@ -104,3 +104,46 @@ export function courbeGeom(points, marqueurs, w, h, pad = 8) {
   return { pts, refPts, marks, data: p, perf, up: perf >= 0, min: Math.min(...p.map((x) => x.v)),
            max: Math.max(...p.map((x) => x.v)), lo, hi, near };
 }
+
+// PATCH 14 (accueil) — graphiques des portefeuilles. Données RÉELLES uniquement : la courbe passe exactement par chaque
+// point enregistré ; entre deux points, interpolation MONOTONE (Fritsch-Carlson) : jamais de dépassement, donc aucun
+// creux ni sommet inventé (contrairement à un lissage). Aucun point ajouté ni retiré.
+export const PERIODES_PF = [["1h", "1H"], ["24h", "24H"], ["7j", "7J"], ["1m", "1M"], ["max", "MAX"]];
+export const COULEURS_PF = { total: "#34d399", principal: "#34d399", 500: "#60a5fa", 100: "#a78bfa" };
+function pasNet(span, n) {
+  const brut = span / n, p = 10 ** Math.floor(Math.log10(brut || 1)), r = brut / p;
+  return (r <= 1 ? 1 : r <= 2 ? 2 : r <= 5 ? 5 : 10) * p;
+}
+export function pfGeom(points, w, h, pad = 10) {
+  const d = (points || []).map((x) => ({ t: Number(x[0]), v: Number(x[1]) })).filter((x) => Number.isFinite(x.t) && Number.isFinite(x.v));
+  if (d.length < 2) return null;
+  let mn = Math.min(...d.map((x) => x.v)), mx = Math.max(...d.map((x) => x.v));
+  if (mx - mn < 1e-9) { mn -= 1; mx += 1; }
+  const pas = pasNet(mx - mn, 3), lo = Math.floor(mn / pas) * pas, hi = Math.ceil(mx / pas) * pas;
+  const t0 = d[0].t, t1 = d[d.length - 1].t, dt = t1 - t0 || 1;
+  const X = (t) => Math.round(((t - t0) / dt) * w * 10) / 10, Y = (v) => Math.round((h - pad - ((v - lo) / (hi - lo)) * (h - 2 * pad)) * 10) / 10;
+  const ticks = []; for (let v = lo; v <= hi + pas / 2; v += pas) ticks.push({ v, y: Y(v) });
+  const xt = Array.from({ length: 5 }, (_, i) => t0 + (dt * i) / 4);
+  return { data: d, pts: d.map((x) => [X(x.t), Y(x.v)]), ticks, xt, t0, t1, min: Math.min(...d.map((x) => x.v)), max: Math.max(...d.map((x) => x.v)), up: d[d.length - 1].v >= d[0].v };
+}
+export function cheminMonotone(p) {
+  const n = p.length;
+  if (n < 2) return "";
+  if (n === 2) return `M${p[0][0]},${p[0][1]}L${p[1][0]},${p[1][1]}`;
+  const dx = [], s = [], m = new Array(n);
+  for (let i = 0; i < n - 1; i++) { dx[i] = p[i + 1][0] - p[i][0]; s[i] = dx[i] ? (p[i + 1][1] - p[i][1]) / dx[i] : 0; }
+  m[0] = s[0]; m[n - 1] = s[n - 2];
+  for (let i = 1; i < n - 1; i++) m[i] = s[i - 1] * s[i] <= 0 ? 0 : (s[i - 1] + s[i]) / 2;
+  for (let i = 0; i < n - 1; i++) {
+    if (s[i] === 0) { m[i] = 0; m[i + 1] = 0; continue; }
+    const a = m[i] / s[i], b = m[i + 1] / s[i], k = a * a + b * b;
+    if (k > 9) { const t = 3 / Math.sqrt(k); m[i] = t * a * s[i]; m[i + 1] = t * b * s[i]; }
+  }
+  const r = (x) => Math.round(x * 10) / 10;
+  let out = `M${p[0][0]},${p[0][1]}`;
+  for (let i = 0; i < n - 1; i++) {
+    const h = dx[i] / 3;
+    out += `C${r(p[i][0] + h)},${r(p[i][1] + m[i] * h)} ${r(p[i + 1][0] - h)},${r(p[i + 1][1] - m[i + 1] * h)} ${p[i + 1][0]},${p[i + 1][1]}`;
+  }
+  return out;
+}

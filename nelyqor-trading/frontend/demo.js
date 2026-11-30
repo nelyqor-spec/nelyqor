@@ -81,6 +81,22 @@ const POS = { marche: "BTC-EUR", mode: "simulation", frais_taux: "0.0025", meta:
       objectifs: { prix_favorable: 89100 }, stop: 81234.5 }, sortie: { max_bougies_1h: 48 } },
   stops: [{ ts: now - 5 * 3600e3, statut: "awaitingTrigger", type: "stopLoss", declencheur: "81234.5" }],
   executions: [{ ts: now - 5 * 3600e3, side: "buy", amount: "0.0005", price: "84000", fee_eur: "0.11" }], cloturees: [] };
+
+// PATCH 14 (accueil) — trois portefeuilles de DÉMONSTRATION (FICTIFS, étiquetés) pour l'aperçu de la nouvelle page
+const pfDemo = (cle, nom, sous, cap, amp, k) => {
+  const pts = Array.from({ length: 96 }, (_, i) => [now - (96 - i) * 15 * 60e3, +(cap * (1 + Math.sin(i / k) * amp + 0.03 * i / 96)).toFixed(2)]);
+  const v = pts.at(-1)[1];
+  return { cle, nom, sous_titre: sous, capital_initial_eur: String(cap), valeur_eur: String(v), resultat_eur: (v - cap).toFixed(2), rendement: (v / cap - 1).toFixed(6),
+    disponible_eur: (v * 0.6).toFixed(2), investi_eur: (v * 0.4).toFixed(2), frais_eur: "0.40", debut_ms: now - 6 * 86_400_000, debut_note: "démo : date fictive",
+    suivi_depuis_ms: pts[0][0], strategie: cle === "principal" ? "Stratégie actuelle (démo)" : "Trading adaptatif — observation (démo)", positions: [], transactions: [], operations: 0, points: pts };
+};
+const pfs = [pfDemo("principal", "Principal", "Stratégie actuelle", 500, 0.006, 7), pfDemo("500", "Adaptatif 500", "Trading court terme", 500, 0.008, 5), pfDemo("100", "Adaptatif 100", "Petit capital", 100, 0.009, 6)];
+const totPts = pfs[0].points.map((x, i) => [x[0], +(pfs.reduce((a, p) => a + p.points[i][1], 0)).toFixed(2)]);
+const totV = totPts.at(-1)[1];
+data["/api/portefeuilles"] = { periode: "24h", mode: "simulation", portefeuilles: pfs,
+  total: { capital_initial_eur: "1100", valeur_eur: String(totV), resultat_eur: (totV - 1100).toFixed(2), rendement: (totV / 1100 - 1).toFixed(6), points: totPts, depuis_ms: totPts[0][0] },
+  note: "DÉMO : trois portefeuilles fictifs et indépendants (chiffres inventés pour l'aperçu).", source: "démo : données fictives" };
+
 export function DEMO(path) {
   if (path === "/api/positions/cloturees") return Promise.resolve({ positions: [] });
   if (path.startsWith("/api/positions/")) return Promise.resolve(structuredClone(POS));

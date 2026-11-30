@@ -421,6 +421,7 @@ if [ "$run_e2e" = 1 ]; then
     record PASS "recette PWA e2e_pwa.cjs" "$(grep RÉSULTAT "$OUT/e2e_pwa.txt")"
   else
     record FAIL "recette PWA e2e_pwa.cjs" "$(grep -E 'RÉSULTAT|Error' "$OUT/e2e_pwa.txt" | head -1)"
+    tail -30 "$OUT/e2e_pwa.txt" | sed 's/^/    e2e> /'   # détail de l'échec dans le journal (artefact parfois inaccessible)
   fi
   sed 's/^/    /' "$OUT/e2e_pwa.txt" | grep -E 'OK|ÉCHEC' || true
 else

@@ -144,9 +144,22 @@ def verifier() -> dict[str, Any]:
     tip, cur = git("rev-parse", "FETCH_HEAD"), git("rev-parse", "HEAD")
     modifs = [ln.split(" ", 1) for ln in git("log", "--format=%h %s", "--no-merges", f"{cur}..{tip}").splitlines()[:40]]
     ok, why = approbation(tip) if tip != cur else (True, "déjà installée")
+    prec = precedente(cur)
     return ecrire_etat(installee=info(cur), disponible={**info(tip), "approuvee": ok, "approbation": why,
                        "modifications": [{"commit": c, "sujet": s} for c, s in modifs], "a_jour": tip == cur},
-                       verifie_ms=int(time.time() * 1000))
+                       precedente=info(prec) if prec else None, verifie_ms=int(time.time() * 1000))
+
+
+def precedente(cur: str) -> str | None:
+    """PATCH 14 — version d'où vient la DERNIÈRE mise à jour réussie arrivée sur la version en service (journal des
+    versions) : c'est la cible du retour arrière proposé sur l'iPhone. None si aucune."""
+    for h in historique():
+        if h["statut"] == "ok" and cur.startswith(h["vers"]):
+            try:
+                return git("rev-parse", f"{h['de']}^{{commit}}")
+            except subprocess.CalledProcessError:
+                return None
+    return None
 
 
 def lire_demande() -> dict[str, Any] | None:
@@ -205,15 +218,18 @@ def traiter() -> int:
                        capture_output=True, timeout=60)
     except subprocess.CalledProcessError:
         return refuser(d, f"la version {commit[:12]} ne fait pas partie de origin/{BRANCH} (non approuvée)")
-    ok, why = approbation(commit)
-    if not ok:
-        return refuser(d, why)
     cur = git("rev-parse", "HEAD")
+    retour = commit == precedente(cur)   # PATCH 14 : retour à la version précédente (déjà installée avec succès)
+    if not retour:
+        ok, why = approbation(commit)
+        if not ok:
+            return refuser(d, why)
     debut = int(time.time() * 1000)
     journal: list[str] = []
     ecrire_etat(en_cours=True, progression={"etape": "Démarrage", "n": 0, "sur": 4, "debut_ms": debut, "journal": []},
                 derniere={"id": did, "commit": commit, "resultat": "en_cours", "debut_ms": debut})
-    p = subprocess.Popen([*cmd("NELYQOR_MAJ_UPDATER", "bash scripts/mise_a_jour.sh"), "--appliquer", commit],
+    p = subprocess.Popen([*cmd("NELYQOR_MAJ_UPDATER", "bash scripts/mise_a_jour.sh"),
+                          *(["--revenir", commit] if retour else ["--appliquer", commit])],
                          cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     etape, n = "Démarrage", 0
     assert p.stdout is not None
@@ -226,7 +242,8 @@ def traiter() -> int:
     rc = p.wait()
     apres = git("rev-parse", "HEAD")
     if rc == 0 and apres == commit:
-        res, msg = "reussie", f"version {commit[:12]} installée et vérifiée"
+        res, msg = "reussie", (f"retour à la version {commit[:12]} réussi" if retour else
+                               f"version {commit[:12]} installée et vérifiée")
     elif apres == cur:
         res, msg = "echec_restauree", f"échec de la version {commit[:12]} : version précédente {cur[:12]} restaurée"
     else:
