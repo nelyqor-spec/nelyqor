@@ -1,0 +1,33 @@
+# Nelyqor Trading — correction complémentaire du PATCH 14 : étude des 3 méthodes d'entrée anticipée sur les
+# transactions PUBLIQUES réelles de Bitvavo (à la seconde ; aucune clé, aucun ordre, aucune base de production).
+name: nelyqor-etude-anticipation
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths: ["nelyqor-trading/scripts/etude_anticipation.py", "nelyqor-trading/backend/strategies/anticipation.py",
+            ".github/workflows/nelyqor-etude-anticipation.yml"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: nelyqor-trading
+
+jobs:
+  etude:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13", cache: pip, cache-dependency-path: nelyqor-trading/requirements.lock}
+      - run: pip install -r requirements.lock
+      - name: "Étude : 3 méthodes d'entrée, transactions à la seconde, étude 60 % / inédites 40 %"
+        run: python scripts/etude_anticipation.py --jours 540 --heures 72 --requetes 50 --out reports/etude_anticipation.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: nelyqor-etude-anticipation, path: nelyqor-trading/reports/etude_anticipation.json, retention-days: 30}

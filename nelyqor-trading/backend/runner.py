@@ -206,6 +206,7 @@ class Engine:
         self.hf_recus = 0
         self._hf_hist: set[str] = set()
         self.evenementiel: Any = None  # PATCH 14 : stratégie événementielle (désactivable, jamais en réel)
+        self.anticipation: Any = None  # correction du PATCH 14 : 3 méthodes d'entrée anticipée, OBSERVATION seulement
         self._init_evenementiel()
         # phase 7 : surveillance du disque (backend/core/disk.py) ; en « critique », écritures non critiques suspendues
         self.disk_th = DiskThresholds.from_env()
@@ -825,6 +826,8 @@ class Engine:
         try:
             self.hf.etat(mk).transaction(ts, px, q, cote)
             self.hf_recus += 1
+            if self.anticipation is not None and self.evenementiel is not None and mk in self.evenementiel.surveillance:
+                self.anticipation.transaction(mk, ts, px, q, cote)
         except Exception:  # noqa: BLE001
             log.warning("transaction WebSocket ignorée", extra={"data": {"market": mk}})
 
@@ -850,6 +853,11 @@ class Engine:
         photos = self.hf.seconde(now)
         if self.evenementiel is not None:
             self.evenementiel.seconde(photos, now)
+            if self.anticipation is not None:
+                try:
+                    self.anticipation.seconde(now, {} if self.evenementiel.mode == "arret" else self.evenementiel.surveillance)
+                except Exception:  # noqa: BLE001 — observation : jamais bloquante
+                    log.warning("observation des entrées anticipées ignorée")
         for mode in ("simulation",) + (("real",) if self.real_exec is not None else ()):
             for mk, h in self.held_positions(mode).items():
                 ph = photos.get(mk)
@@ -874,6 +882,8 @@ class Engine:
             self.notifier.notify("opportunite", f"{titre} — {msg}", dedup_key=cle)
         mode = str((self.db.kv_get("radar_mode") or {}).get("mode") or "observation")
         self.evenementiel = StrategieEvenementielle(journal, notif, mode if mode in MODES else "observation")
+        from .strategies.anticipation import ObservateurAnticipation
+        self.anticipation = ObservateurAnticipation(journal)  # aucun ordre, aucun portefeuille : exécutions virtuelles
         try:  # reprise après redémarrage : positions virtuelles / suivies et historique de la stratégie
             from .strategies.evenementiel import PositionEv
             e = self.db.kv_get("evenementiel_etat") or {}
@@ -1004,6 +1014,7 @@ class Engine:
                                                    "delai_echange_reception_ms_p95": lat[int(len(lat) * 0.95)] if lat else None},
             "marches": resume,
             "evenementiel": self.evenementiel.etat() if self.evenementiel is not None else None,
+            "anticipation": self.anticipation.etat() if self.anticipation is not None else None,
         }, self.clock.now_ms())
 
     # ------------------------------------------------------------ PATCH 9 : fiche détaillée des positions (affichage)
