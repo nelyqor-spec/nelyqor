@@ -119,7 +119,11 @@ class ObservateurAdaptatif:
             elif x["n"] >= DUREE_MAX_MIN or s.evaluer(mesures_minute(f, i, c)).action == "vendre":
                 px = c
             if px is not None:
-                self.apprentissage.ajouter(x["cle"], px * (1 - x["co"]) / (x["entree"] * (1 + x["co"])) - 1)
+                net = px * (1 - x["co"]) / (x["entree"] * (1 + x["co"])) - 1
+                self.apprentissage.ajouter(x["cle"], net, f"{mk}|{x['configuration']}|{x['t']}",
+                                           {"marche": mk, "configuration": x["configuration"], "signal_ms": x["t"],
+                                            "entree": x["entree"], "sortie": px, "duree_min": x["n"],
+                                            "issue": "réussite" if net > 0 else "échec"})
                 self.virtuels.remove(x)
 
     def _acheter(self, mk: str, cfg: str, reg: str, p: dict[str, Any], sigma: float, gliss: float, now: int,

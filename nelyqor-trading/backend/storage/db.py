@@ -98,6 +98,15 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX idx_opportunites_ts ON opportunites(ts);
     """,
+    # v4 — PATCH 14 (dernière correction) : apprentissage PERSISTANT (résultats des signaux étudiés, réussites et échecs,
+    # configurations testées). Identifiant unique : une observation n'est jamais comptée deux fois.
+    """
+    CREATE TABLE apprentissage (
+        id TEXT PRIMARY KEY, source TEXT NOT NULL, cle TEXT NOT NULL, marche TEXT, ts INTEGER NOT NULL,
+        resultat REAL NOT NULL, details TEXT NOT NULL
+    );
+    CREATE INDEX idx_apprentissage_source_cle ON apprentissage(source, cle, ts);
+    """,
 ]
 
 

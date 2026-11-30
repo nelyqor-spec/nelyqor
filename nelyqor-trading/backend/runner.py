@@ -903,6 +903,14 @@ class Engine:
         self.sorties_dynamiques = ObservateurSorties(journal)  # sorties dynamiques : OBSERVATION avant toute activation
         from .strategies.adaptatif_direct import ObservateurAdaptatif
         self.adaptatif = ObservateurAdaptatif(journal)  # trading adaptatif : OBSERVATION, aucun ordre
+        try:  # apprentissage PERSISTANT : résultats (table apprentissage) et état (kv) restaurés après redémarrage
+            from .strategies import persistance
+            bilan = persistance.restaurer(self.db, self.adaptatif, self.sorties_dynamiques, self.anticipation)
+            self.adaptatif.apprentissage.enregistrer = lambda ident, cle, net, det: persistance.enregistrer(
+                self.db, "adaptatif", ident, cle, det.get("marche"), self.clock.now_ms(), net, det)
+            log.info("apprentissage restauré", extra={"data": bilan})
+        except Exception:  # noqa: BLE001 — jamais bloquant : l'observation repart alors de zéro
+            log.warning("apprentissage non restauré")
         try:  # reprise après redémarrage : positions virtuelles / suivies et historique de la stratégie
             from .strategies.evenementiel import PositionEv
             e = self.db.kv_get("evenementiel_etat") or {}
@@ -911,6 +919,14 @@ class Engine:
             self.evenementiel.surveillance = dict(e.get("surveillance") or {})
         except Exception:  # noqa: BLE001
             log.warning("état de la stratégie événementielle non restauré")
+
+    def sauver_apprentissage(self) -> None:
+        """Instantané des observateurs (portefeuilles virtuels, positions suivies) + résultats terminés, dédupliqués."""
+        try:
+            from .strategies import persistance
+            persistance.sauver(self.db, self.clock.now_ms(), self.adaptatif, self.sorties_dynamiques, self.anticipation)
+        except Exception:  # noqa: BLE001 — jamais bloquant
+            log.warning("apprentissage non sauvegardé")
 
     def sauver_evenementiel(self) -> None:
         from dataclasses import asdict
@@ -2262,6 +2278,7 @@ class Engine:
             await self.decide()
             self.maj_surveillance()          # PATCH 14 : nouvelles cotations et annonces -> surveillance renforcée
             self.sauver_evenementiel()
+            self.sauver_apprentissage()
             await self.publish_graphs()  # PATCH 9 : fiche des positions (affichage seulement, jamais bloquant)
             if self._achats_du_cycle and self.exec is not None:
                 # PATCH 6 : protection posée ET relue IMMÉDIATEMENT après un achat (ou une exécution partielle),

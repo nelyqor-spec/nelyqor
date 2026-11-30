@@ -174,9 +174,18 @@ def trajectoire(o: np.ndarray, h: np.ndarray, lo: np.ndarray, c: np.ndarray, f: 
 class Apprentissage:
     """Résultats NETS des signaux passés par (configuration, régime), utilisables seulement après leur sortie."""
     resultats: dict[str, list[float]] = field(default_factory=lambda: defaultdict(list))
+    vus: set[str] = field(default_factory=set)          # identifiants déjà comptés : jamais deux fois le même résultat
+    enregistrer: Any = None                             # persistance (moteur) : appelée une fois par NOUVEAU résultat
 
-    def ajouter(self, cle: str, net: float) -> None:
+    def ajouter(self, cle: str, net: float, ident: str | None = None, details: dict[str, Any] | None = None) -> bool:
+        if ident is not None:
+            if ident in self.vus:
+                return False
+            self.vus.add(ident)
         self.resultats[cle].append(net)
+        if self.enregistrer is not None and ident is not None:
+            self.enregistrer(ident, cle, net, details or {})
+        return True
 
     def esperance(self, cle: str) -> dict[str, Any]:
         r = self.resultats.get(cle) or []

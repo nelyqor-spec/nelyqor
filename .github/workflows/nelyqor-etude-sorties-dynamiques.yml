@@ -3,11 +3,7 @@
 name: nelyqor-etude-sorties-dynamiques
 
 on:
-  workflow_dispatch:
-  push:
-    branches: ["claude/**"]
-    paths: ["nelyqor-trading/scripts/etude_sorties_dynamiques.py", "nelyqor-trading/backend/execution/sortie_dynamique.py",
-            ".github/workflows/nelyqor-etude-sorties-dynamiques.yml"]
+  workflow_dispatch:   # lancement MANUEL uniquement (aucune étude automatique à chaque modification)
 
 permissions:
   contents: read

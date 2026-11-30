@@ -3,11 +3,7 @@
 name: nelyqor-etude-court-terme
 
 on:
-  workflow_dispatch:
-  push:
-    branches: ["claude/**"]
-    paths: ["nelyqor-trading/scripts/etude_court_terme.py", "nelyqor-trading/backend/strategies/court_terme.py",
-            ".github/workflows/nelyqor-etude-court-terme.yml"]
+  workflow_dispatch:   # lancement MANUEL uniquement (aucune étude automatique à chaque modification)
 
 permissions:
   contents: read

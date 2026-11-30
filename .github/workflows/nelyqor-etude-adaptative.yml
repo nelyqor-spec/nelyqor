@@ -2,11 +2,7 @@
 name: nelyqor-etude-adaptative
 
 on:
-  workflow_dispatch:
-  push:
-    branches: ["claude/**"]
-    paths: ["nelyqor-trading/scripts/etude_adaptative.py", "nelyqor-trading/backend/strategies/adaptative.py",
-            ".github/workflows/nelyqor-etude-adaptative.yml"]
+  workflow_dispatch:   # lancement MANUEL uniquement (aucune étude automatique à chaque modification)
 
 permissions:
   contents: read

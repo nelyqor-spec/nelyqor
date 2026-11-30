@@ -3,10 +3,7 @@
 name: nelyqor-etude-evenementielle
 
 on:
-  workflow_dispatch:
-  push:
-    branches: ["claude/**"]
-    paths: ["nelyqor-trading/scripts/etude_evenementielle.py", ".github/workflows/nelyqor-etude-evenementielle.yml"]
+  workflow_dispatch:   # lancement MANUEL uniquement (aucune étude automatique à chaque modification)
 
 permissions:
   contents: read

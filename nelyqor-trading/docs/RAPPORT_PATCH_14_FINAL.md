@@ -187,3 +187,42 @@ une espérance nette positive sur au moins 30 résultats passés. Aucune activat
 - **Vue globale** : l'exposition et les corrélations ne sont utilisées que comme recommandations.
 - **Apprentissage en direct** : il repart de zéro à chaque redémarrage du moteur, car il n'est pas encore persistant.
   Le robot reste donc en euros au moins le temps d'accumuler 30 résultats par configuration.
+
+## 8. Dernière correction avant déploiement : apprentissage persistant
+
+**Modifications**
+- **Migration v4** de `engine.db` : nouvelle table `apprentissage`, une ligne par résultat, avec un identifiant unique.
+  - Sources enregistrées : signaux de l'approche adaptative, comparaisons des sorties dynamiques, fiches de vente, et
+    méthodes d'anticipation.
+  - Chaque ligne conserve la configuration testée, le marché, le résultat net, la réussite ou l'échec, et les détails.
+  - `INSERT OR IGNORE` et un contrôle en mémoire garantissent qu'**aucune observation n'est comptée deux fois**, même après
+    plusieurs reprises.
+- **État courant** (portefeuilles expérimentaux de 100 € et 500 €, positions virtuelles, suivis, surveillance après vente,
+  exposition) : instantané écrit dans `kv` (`observateurs_etat`) à chaque cycle du moteur, puis relu au démarrage.
+- **Restauration automatique** au démarrage du moteur, après un redémarrage, une panne ou une mise à jour. Elle n'est
+  jamais bloquante : une donnée illisible est ignorée et signalée dans le journal.
+- **Signaux virtuels en cours** au moment de l'arrêt : **non restaurés**. Leur trajectoire est interrompue, et les
+  compléter inventerait des résultats (règle : ne jamais reconstituer ce qui a été manqué).
+- **Sauvegardes** : ces données sont dans `engine.db`, déjà sauvegardée et chiffrée par `scripts/sauvegarde_auto.sh`.
+  Elles sont donc incluses automatiquement.
+- **Seuils de validation inchangés** : au moins 30 résultats et une borne basse positive. Un test le vérifie.
+- **Statistiques conservées** par source et par configuration : `persistance.statistiques()` (nombre, moyenne,
+  réussites, échecs, période).
+- **Études financières** : les workflows passent en lancement **manuel uniquement**. Aucune nouvelle étude n'est lancée
+  automatiquement.
+
+**Tests ajoutés** (`tests/test_patch14_persistance.py`) :
+- restauration complète après redémarrage : apprentissage, portefeuilles, positions suivies, surveillance après vente,
+  fiches d'anticipation ;
+- aucun doublon après trois reprises successives ;
+- seuils inchangés ;
+- migration d'une base au schéma actuellement déployé (v3, avec des données) vers v4, sans perte ;
+- copie de sauvegarde contenant l'apprentissage ;
+- signaux en cours non reconstitués ;
+- moteur réel : sauvegarde pendant un cycle, restauration dans un nouveau moteur, doublon refusé, trading réel désactivé.
+
+**Vérification globale** : 1 001 tests, couvrant les patchs 1 à 14 et la non-régression, plus ruff et mypy (113 fichiers).
+
+**Compatibilité avec le serveur** : la migration v4 ne fait qu'ajouter une table. Les tables existantes (positions,
+transactions, capital fictif, historiques, opportunités) ne sont pas touchées. Le retour à la version précédente reste
+possible : l'ancienne version ignore simplement la nouvelle table.
