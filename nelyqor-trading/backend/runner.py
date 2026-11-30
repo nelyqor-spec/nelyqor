@@ -1053,6 +1053,12 @@ class Engine:
             "sorties_dynamiques": self.sorties_dynamiques.etat() if self.sorties_dynamiques is not None else None,
             "adaptatif": self.adaptatif.etat() if self.adaptatif is not None else None,
         }, self.clock.now_ms())
+        try:  # PATCH 14 (accueil) : historique des valeurs des portefeuilles virtuels, écrit seulement s'il a changé
+            from .strategies import persistance
+            self._courbes_pub = persistance.publier_courbes(self.db, self.clock.now_ms(), self.adaptatif,
+                                                            getattr(self, "_courbes_pub", -1))
+        except Exception:  # noqa: BLE001 — affichage seulement, jamais bloquant
+            log.warning("historique des portefeuilles virtuels non publié")
 
     # ------------------------------------------------------------ PATCH 9 : fiche détaillée des positions (affichage)
     def _archiver_ouverture(self, mode: str, mk: str, now: int, p: Any) -> None:
