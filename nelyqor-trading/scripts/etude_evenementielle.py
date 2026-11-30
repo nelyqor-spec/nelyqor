@@ -89,8 +89,12 @@ async def telecharger(jours_max: int) -> dict[str, list[list[float]]]:
         marches = [m["market"] for m in await rest.markets() if str(m["market"]).endswith("-EUR")]
         import time
         now = int(time.time() * 1000)
+        from backend.market_data.bitvavo_rest import BitvavoError
         for m in marches:
-            jours = await rest.candles(m, "1d", limit=1000)
+            try:
+                jours = await rest.candles(m, "1d", limit=1000)
+            except BitvavoError:
+                continue                              # marché retiré de la cote ou invalide : ignoré
             if not jours:
                 continue
             debut = min(int(r[0]) for r in jours)
@@ -102,7 +106,10 @@ async def telecharger(jours_max: int) -> dict[str, list[list[float]]]:
                 e = min(debut + 72 * 3_600_000, s + 1000 * 60_000)
                 if s >= e:
                     break
-                rows = await rest.candles(m, "1m", limit=1000, start=s, end=e)
+                try:
+                    rows = await rest.candles(m, "1m", limit=1000, start=s, end=e)
+                except BitvavoError:
+                    rows = []
                 bougies += [[float(x) for x in r[:6]] for r in rows]
                 await asyncio.sleep(0.1)
             uniq = {int(r[0]): r for r in bougies}

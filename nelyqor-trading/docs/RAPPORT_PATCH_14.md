@@ -58,7 +58,8 @@ sortie, budget plafonné.
 
 ### 3.2 Opportunity Radar — `backend/radar/radar.py` (TERMINÉ pour les sources ci-dessous, testé sur formats documentés)
 - Service **isolé** : il tourne dans le conteneur « news », sans accès au moteur ni aux clés. Il lit les données toutes les
-  5 min et publie un fichier lu en LECTURE SEULE par le moteur (schéma strict) et par l'API.
+  5 min et publie un fichier lu en LECTURE SEULE par l'API (affichage). **Le moteur ne le lit pas** : règle du propriétaire
+  « ne pas connecter les actualités aux décisions actives sans validation préalable » (tests d'isolation existants).
 - **Sources autorisées** : API publiques officielles, sans clé, de **Bitvavo, Binance, Coinbase, Kraken et Crypto.com**
   (listes de marchés et leur état : ouvert, pré-ouverture ou enchère) ; annonces dans les actualités déjà collectées ;
   CoinGecko gratuit (capitalisation et offre, quand disponibles).
@@ -66,10 +67,12 @@ sortie, budget plafonné.
   pour trader. La première exécution sert de **référence** : rien n'est déclaré « nouveau » à tort.
 - Risque et confiance : **échelles expérimentales non calibrées**, avec leurs raisons. Potentiel « indéterminé » et
   incertitude « très élevée » : rien n'est inventé.
-- Le **moteur** détecte lui-même les nouvelles cotations Bitvavo (marché apparu après la mise en service) et les place sous
-  **surveillance renforcée** pendant 72 h. Une cotation **officielle** annoncée sur une grande plateforme pour une crypto
-  déjà négociable sur Bitvavo la met aussi sous surveillance (48 h). Les marchés surveillés passent en priorité dans le
-  WebSocket, donc dans l'analyse à la seconde.
+- Le **moteur** détecte lui-même, via l'API Bitvavo, les nouvelles cotations Bitvavo (marché apparu après la mise en
+  service) et les place sous **surveillance renforcée** pendant 72 h. Ces marchés passent en priorité dans le WebSocket,
+  donc dans l'analyse à la seconde.
+- Les annonces de cotation des **autres plateformes** (Binance, Coinbase…) pour une crypto négociable sur Bitvavo sont
+  **affichées** dans le Radar, mais **ne déclenchent pas** la surveillance de la stratégie : ce branchement attend votre
+  validation explicite (§8).
 
 ### 3.3 Stratégie événementielle — `backend/strategies/evenementiel.py` (TERMINÉE en mode observation ; simulation activable)
 - Isolée : **budget propre** (10 % du capital au plus, 5 % par opération), comptabilité et journal propres. Aucune autre
@@ -130,7 +133,7 @@ sortie, budget plafonné.
   - mode simulation et budget isolé ;
   - formats des cinq plateformes, fiabilité, référence initiale, nouvelle cotation officielle, source en panne ;
   - annonces sans invention ;
-  - moteur : mode réel refusé, nouvelle cotation détectée, fichier radar strict, redémarrage ;
+  - moteur : mode réel refusé, nouvelle cotation détectée, annonce du radar NON lue par le moteur, redémarrage ;
   - analyse à partir du carnet WebSocket, publication des mesures ;
   - API (authentification, mode « reel » refusé) ;
   - iPhone (reconnexion, retour arrière, libellés) ;
@@ -175,12 +178,15 @@ sortie, budget plafonné.
 2. **Mode de la stratégie événementielle** : observation par défaut. Passage en simulation depuis l'iPhone (Radar) quand
    vous le souhaitez.
 3. **Double authentification** : déjà disponible ; à activer dans Réglages si ce n'est pas fait.
+4. **Validation à décider** : autoriser (ou non) le moteur à placer sous surveillance une crypto négociable sur Bitvavo
+   lorsqu'une cotation **officielle** est annoncée sur une autre plateforme (lecture du fichier du radar par le moteur).
+   Non activé, conformément à votre règle sur les actualités.
 
 ## 9. Déploiement et retour arrière
 - Après **autorisation** de fusion dans main et réussite des tests GitHub sur main : iPhone → Réglages → Mises à jour →
   « Installer la mise à jour ». Ou au terminal : `sudo scripts/mise_a_jour.sh --appliquer`.
 - Après le déploiement, la base reçoit automatiquement la nouvelle table `opportunites` (migration v3, rien n'est
-  effacé), le moteur lit le radar en lecture seule (volume `news_data`), et le service news lance le radar.
+  effacé), et le service news lance le radar.
 - **Retour arrière** : iPhone → Réglages → Mises à jour → « Revenir à la version précédente », ou au terminal
   `sudo scripts/mise_a_jour.sh --revenir`. Les anciennes versions ignorent la table ajoutée.
 - **Désactivation sans retour arrière** :

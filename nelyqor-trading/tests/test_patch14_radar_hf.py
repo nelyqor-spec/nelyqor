@@ -209,16 +209,13 @@ async def test_moteur_mode_jamais_reel_nouvelle_cotation_et_radar_strict(tmp_pat
     eng.maj_surveillance()                                   # référence posée à la mise en service
     clock.advance(120_000)
     db.exec("UPDATE markets SET first_seen_ms=? WHERE market='ETH-EUR'", (clock.now_ms(),))
-    radar = tmp_path / "radar.json"
-    radar.write_text(json.dumps({"cotations": [
-        {"symbole": "BTC", "plateforme": "binance", "fiabilite": "officielle", "source": "API publique binance"},
-        {"symbole": "BTC'; DROP", "plateforme": "binance", "fiabilite": "officielle"},
-        {"symbole": "DEAD", "plateforme": "coinbase", "fiabilite": "rumeur"}]}))
+    radar = tmp_path / "radar.json"                          # annonce « officielle » d'une autre plateforme…
+    radar.write_text(json.dumps({"cotations": [{"symbole": "BTC", "plateforme": "binance", "fiabilite": "officielle"}]}))
     monkeypatch.setenv("NELYQOR_RADAR_FILE", str(radar))
     eng.maj_surveillance()
     surv = eng.evenementiel.surveillance
     assert "ETH-EUR" in surv and surv["ETH-EUR"]["raison"] == "nouvelle cotation sur Bitvavo"
-    assert "BTC-EUR" in surv and "binance" in surv["BTC-EUR"]["raison"] and "DEAD-EUR" not in surv
+    assert "BTC-EUR" not in surv   # …jamais lue par le moteur : actualités non connectées aux décisions sans validation
     eng.sauver_evenementiel()
     eng2, _ = make_engine(tmp_path, clock)                   # redémarrage : surveillance et mode restaurés
     assert "ETH-EUR" in eng2.evenementiel.surveillance and eng2.evenementiel.mode == "simulation"

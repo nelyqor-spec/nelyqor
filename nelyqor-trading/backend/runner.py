@@ -107,25 +107,6 @@ SIM_DEPOSITS_TOTAL_MAX_EUR = D("1000000")
 RESIDU_NEGLIGEABLE_EUR = D("0.01")
 
 
-def lire_radar(chemin: str) -> list[dict[str, Any]]:
-    """Annonces de cotation publiées par l'Opportunity Radar (service isolé, fichier en LECTURE SEULE). Contenu non fiable :
-    schéma strict, symboles validés, taille bornée ; seules les annonces de source « officielle » sont retenues."""
-    try:
-        p = Path(chemin)
-        if not p.exists() or p.stat().st_size > 2_000_000:
-            return []
-        d = json.loads(p.read_text())
-        out = []
-        for a in (d.get("cotations") or [])[:500]:
-            if (isinstance(a, dict) and re.fullmatch(r"[A-Z0-9]{2,12}", str(a.get("symbole") or ""))
-                    and a.get("fiabilite") == "officielle"
-                    and str(a.get("plateforme")) in ("bitvavo", "binance", "coinbase", "kraken", "cryptocom")):
-                out.append(a)
-        return out
-    except Exception:  # noqa: BLE001
-        return []
-
-
 def etat_petite_position(st: MarketState | None, qty: Decimal, ps: Any) -> dict[str, Any]:
     """PATCH 13 — état précis d'une position NON protégée (affichage et notification ; ne décide rien) :
     - DECLENCHEE : le stop s'est déclenché chez l'échange, vente en cours ;
@@ -927,8 +908,8 @@ class Engine:
         return {"ok": True, "note": f"stratégie événementielle : mode {mode}"}
 
     def maj_surveillance(self) -> None:
-        """Surveillance renforcée : (1) nouvelles cotations Bitvavo détectées par le moteur (marché apparu après la mise
-        en service, < 72 h) ; (2) annonces du radar pour une crypto NÉGOCIABLE sur Bitvavo. Ne lève jamais."""
+        """Surveillance renforcée : nouvelles cotations Bitvavo détectées par le moteur lui-même via l'API Bitvavo (marché
+        apparu après la mise en service, < 72 h). Ne lève jamais."""
         ev = self.evenementiel
         if ev is None:
             return
@@ -947,12 +928,8 @@ class Engine:
                                   int(r["first_seen_ms"]) + 72 * 3_600_000)
                     self.notifier.notify("opportunite", f"Nouvelle cotation sur Bitvavo : {r['market']} (surveillance renforcée)",
                                          dedup_key=f"cotation-{r['market']}")
-            for a in lire_radar(os.environ.get("NELYQOR_RADAR_FILE", "/news/radar.json")):
-                mk = f"{a['symbole']}-EUR"
-                st = self.states.get(mk)
-                if a.get("plateforme") != "bitvavo" and st is not None and st.info.is_trading and mk not in ev.surveillance:
-                    ev.surveiller(mk, f"cotation annoncée sur {a['plateforme']}", a.get("source", "radar"),
-                                  now + 48 * 3_600_000)
+            # Les annonces de l'Opportunity Radar (service des actualités) ne sont PAS lues par le moteur : règle du
+            # propriétaire « ne pas connecter les actualités aux décisions actives sans validation préalable ».
         except Exception:  # noqa: BLE001
             log.warning("surveillance renforcée non mise à jour")
 
