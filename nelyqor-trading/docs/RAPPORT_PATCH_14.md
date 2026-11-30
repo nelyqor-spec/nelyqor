@@ -208,3 +208,62 @@ sortie, budget plafonné.
   - stratégie : mode « Arrêt » (Radar) ;
   - radar : `NELYQOR_RADAR=0` dans l'environnement du service news ;
   - analyse à la seconde : `NELYQOR_WS_FEED=0` (coupe aussi le carnet WebSocket, repli REST).
+
+## 10. Correction du PATCH 14 : temporalités 3 / 5 / 10 min et recherche d'une meilleure configuration
+
+**Changement.** Les temporalités décisionnelles de l'analyse haute fréquence sont maintenant **3, 5, 10, 30 min et 1 h**. Les
+bougies 1 min réelles restent la matière première, et l'analyse chaque seconde, les WebSockets et l'Opportunity Radar sont
+conservés. Aucune stratégie historique n'est modifiée. La stratégie événementielle reste **en observation**.
+
+**Méthode (contre le surapprentissage).**
+- 4 unités de temps × 3 variantes **fixées à l'avance**, sans recherche de paramètres :
+  - **base** : règles actuelles, seuils proportionnels à √n ;
+  - **atr** : stops adaptés à la volatilité réelle ;
+  - **atr+mtf** : idem, avec confirmation par les tendances 30 min et 1 h et refus des entrées tardives.
+- Mêmes données pour toutes les configurations : 114 nouvelles cotations Bitvavo, 72 h de bougies 1 min réelles chacune.
+- Sélection sur les **60 % les plus anciennes** ; vérification sur les **40 % les plus récentes, inédites**.
+- Sans anticipation : signal sur bougie clôturée, entrée à l'ouverture suivante. Frais 0,25 % par ordre, glissement 0,5 % par
+  ordre.
+
+**Résultats (GitHub Actions, 30/11/2026)** — variante la moins mauvaise de chaque unité, « étude → inédites » :
+
+| Unité | Variante | Opérations | Rendement net moyen / opération | Gagnantes | Facteur de profit | Durée moyenne | Retard d'entrée | Faux signaux | Retournements brutaux | Sorties prématurées | Perte max. cumulée |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 min (référence) | atr+mtf | 303 → 353 | −1,89 % → −1,80 % | 20 % → 20 % | 0,17 → 0,18 | 12 min | +1,9 % | 20 % | 34 % → 33 % | 36 % → 44 % | −5,7 → −6,4 |
+| 3 min | atr+mtf | 104 → 129 | −1,78 % → **−2,81 %** | 27 % → 19 % | 0,37 → 0,19 | 29 min | +3,4 % | 22 % | 26 % → 14 % | 52 % → 44 % | −1,8 → −3,6 |
+| 5 min | atr | 106 → 141 | −2,27 % → −2,76 % | 31 % → 23 % | 0,35 → 0,28 | 49 min | +5,5 % | 14 % → 27 % | 18 % → 11 % | 54 % → 55 % | −2,4 → −3,9 |
+| 10 min | base | 63 → 69 | −1,82 % → −1,96 % | 24 % → 26 % | 0,09 | 15 min | +7,5 % | 68 % | 67 % → 58 % | 59 % → 49 % | −1,1 → −1,4 |
+
+Les 12 configurations détaillées (variantes base, atr et atr+mtf pour chaque unité) sont dans le journal du workflow
+`nelyqor-etude-evenementielle` et dans `reports/etude_evenementielle.json`. Les intervalles de confiance à 95 % sont tous
+**entièrement négatifs**. Le glissement modélisé, environ 1 % par aller-retour, s'ajoute aux 0,5 % de frais : coût moyen de
+1,48 % par opération, identique pour toutes les unités.
+
+**Causes du déficit (mesurées).**
+1. **Le signal lui-même est perdant avant frais** : le rendement brut moyen est négatif dans les 12 configurations (−0,3 % à
+   −3,5 %). Après une hausse soudaine, une nouvelle cotation tend à **reculer** plutôt qu'à continuer. Le problème vient de
+   l'idée « acheter la poursuite d'un pic », pas de l'unité de temps.
+2. **Entrées tardives** : à l'ouverture qui suit la bougie du signal, le prix est déjà +1,9 % (1 min) à +7,5 % (10 min) au-dessus
+   de son ouverture. Plus l'unité est longue, plus l'entrée est tardive.
+3. **Retournements brutaux** : 11 % à 67 % des sorties se font sous le stop, à cause de gaps. Les stops fondés sur la
+   volatilité (atr) les réduisent nettement sans rendre la stratégie positive.
+4. **Frais et glissement** : environ 1,5 % par opération, ce qui exige un mouvement net bien supérieur à ce que le signal
+   délivre.
+5. **Sorties prématurées** : 36 % à 62 % des opérations voient le prix monter encore d'au moins 5 % dans l'heure suivant la
+   sortie. Mais élargir les stops augmente les pertes (variante atr : pertes moyennes plus élevées).
+6. **Confirmation multi-temporelle** : elle réduit le nombre d'opérations et la perte maximale cumulée, mais pas l'espérance
+   (3 min : −1,78 % sur l'étude puis −2,81 % sur les données inédites, donc **instable**).
+
+**Conclusion.**
+- Aucune configuration n'est rentable. La règle fixée à l'avance a retenu « 1 min / base » (meilleure borne basse sur
+  l'étude), **non validée** sur les données inédites.
+- Le meilleur compromis rapidité / risque reste **1 min atr+mtf** (le moins perdant et le plus stable entre étude et
+  inédites), mais il est **perdant** (environ −1,8 % par opération).
+- Les bougies de 3, 5 et 10 min **n'améliorent pas** la rentabilité : elles retardent l'entrée et rendent les résultats moins
+  stables.
+- La stratégie **reste en observation**. Aucun passage en simulation active, aucun réel.
+- Prochaine piste à étudier, uniquement au laboratoire et à valider : l'historique suggère un retour en arrière après les
+  pics. Une hypothèse inverse (ne pas acheter les pics, ou n'entrer qu'après un repli confirmé) serait une **nouvelle**
+  stratégie, à évaluer selon le même protocole.
+- Limite : seule la version « bougies » des règles est testable sur l'historique public (pas de carnet ni de côté des
+  transactions). Les filtres à la seconde ne peuvent être jugés qu'en observation prospective.
