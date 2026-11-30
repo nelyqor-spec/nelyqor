@@ -29,6 +29,11 @@ from ..market_data.models import MarketInfo, OrderBook
 
 CONDITIONAL = {"stopLoss", "stopLossLimit", "takeProfit", "takeProfitLimit"}
 LIVE = {"new", "partiallyFilled", "awaitingTrigger"}
+# PATCH 13 — stop DÉCLENCHÉ dont la valeur d'exécution est sous le minimum du marché : la documentation officielle de
+# Bitvavo (create-order, errors, order-lifecycle) ne dit PAS si le minimum est revérifié au déclenchement. Hypothèse
+# PRUDENTE du simulateur : la vente n'a pas lieu (ordre annulé), la position reste détenue et NON protégée. Ainsi la
+# simulation ne promet jamais une sortie que l'échange pourrait refuser.
+STOP_SOUS_MINIMUM_EXECUTE = False
 
 
 @dataclass
@@ -54,6 +59,7 @@ class SimOrder:
     trigger_amount: Decimal | None = None
     trigger_reference: str = "lastTrade"
     triggered: bool = False
+    restatement: str | None = None  # motif d'annulation (comme `restatementReason` de Bitvavo)
 
     def to_api(self) -> dict[str, Any]:
         d: dict[str, Any] = {
@@ -65,6 +71,8 @@ class SimOrder:
             "onHoldCurrency": "EUR" if self.side == "buy" else self.market.split("-")[0],
             "selfTradePrevention": "decrementAndCancel", "visible": True, "timeInForce": "GTC",
         }
+        if self.restatement:
+            d["restatementReason"] = self.restatement
         if self.client_order_id:
             d["clientOrderId"] = self.client_order_id
         if self.amount is not None:
@@ -380,6 +388,15 @@ class SimulatedExchange:
                 continue
             o.triggered = True
             fired.append(o.order_id)
+            m = self.markets.get(market)
+            reste = (o.amount - o.filled_amount) if o.amount is not None else None
+            px = self._ref_price(market, "bestBid" if o.side == "sell" else "bestAsk") or ref
+            if (not STOP_SOUS_MINIMUM_EXECUTE and m is not None and reste is not None
+                    and (reste < m.min_order_base or reste * px < m.min_order_quote)):
+                o.status, o.restatement = "canceled", "belowMinimumAtTrigger (hypothèse prudente du simulateur)"
+                o.updated = self._now()
+                self._release_all(o)
+                continue
             if o.order_type in ("stopLoss", "takeProfit"):
                 self._sweep(o, None)
                 self._finish_or_cancel_remaining(o, final=True)

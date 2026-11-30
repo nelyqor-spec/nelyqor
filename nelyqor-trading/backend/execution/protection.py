@@ -96,6 +96,17 @@ class ProtectionManager:
                 return ProtectionStatus(market, False, "NONE", reason=(
                     f"position sous les minimums : quantité {qty} < minimum Bitvavo {m.min_order_base}, stop impossible ; position surveillée "
                     "par le moteur, aucun renforcement automatique"))
+            # PATCH 13 : un stop n'est posé que s'il peut réellement s'exécuter. Sous le minimum À LA VALEUR ACTUELLE, sa vente
+            # serait refusée au déclenchement (erreurs Bitvavo 212/217 ; revérification non documentée) ; un déclencheur
+            # au-dessus du cours se déclencherait aussitôt. Jamais d'état « protégé » trompeur, jamais de boucle pose/annulation.
+            if bid is not None and qty * bid < m.min_order_quote:
+                return ProtectionStatus(market, False, "NONE", reason=(
+                    f"position sous les minimums : valeur actuelle {(qty * bid):.2f} € < minimum de vente du marché "
+                    f"({m.min_order_quote} €) ; un stop serait refusé à son déclenchement"))
+            if bid is not None and desired_trigger >= bid:
+                return ProtectionStatus(market, False, "NONE", reason=(
+                    f"cours ({bid}) déjà au niveau du stop ({desired_trigger}) ou en dessous : sortie au marché par le moteur "
+                    "si la vente est possible"))
             if qty * desired_trigger < m.min_order_quote:
                 # PATCH 6 : stop RELEVÉ (jamais abaissé) au plus petit déclencheur valide, s'il reste sous le prix
                 # courant avec une marge ; sinon stop impossible, explication précise (la position reste surveillée)

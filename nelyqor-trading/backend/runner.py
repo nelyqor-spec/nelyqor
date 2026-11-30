@@ -92,6 +92,7 @@ KNOWN_COMMANDS = {"pause", "emergency_stop", "resume", "activate_real", "deactiv
                   "liquidation_confirm", "ack_flow", "set_profile", "add_sim_capital", "set_filters",
                   "update_request"}
 MAJ_DEMANDE_TTL_MS = 15 * 60_000
+SORTIE_REFUSEE_GARDE_MS = 15 * 60_000  # PATCH 13 : délai avant une nouvelle sortie après un refus post-annulation
 # PATCH 10 : fréquence de lecture des bougies des positions détenues (fiche ; affichage seulement)
 GRAPH_REFRESH_MS = (("1m", 60_000), ("5m", 300_000), ("15m", 300_000), ("1h", 300_000), ("4h", 900_000),
                     ("1d", 900_000))  # PATCH 8 : une demande de mise à jour non prise par l'agent de l'hôte expire
@@ -100,6 +101,34 @@ SIM_DEPOSIT_MIN_EUR = D("1")
 SIM_DEPOSIT_MAX_EUR = D("100000")
 SIM_DEPOSITS_TOTAL_MAX_EUR = D("1000000")
 
+
+
+RESIDU_NEGLIGEABLE_EUR = D("0.01")
+
+
+def etat_petite_position(st: MarketState | None, qty: Decimal, ps: Any) -> dict[str, Any]:
+    """PATCH 13 — état précis d'une position NON protégée (affichage et notification ; ne décide rien) :
+    - DECLENCHEE : le stop s'est déclenché chez l'échange, vente en cours ;
+    - RESIDU_NEGLIGEABLE : valeur <= 0,01 € (invendable, aucune protection possible ni utile ; pas d'alerte) ;
+    - VENTE_IMPOSSIBLE_MINIMUM : valeur sous le minimum de vente du marché : aucune vente ni stop n'est accepté par
+      Bitvavo (erreurs 212/217) ; aucun rachat automatique pour atteindre le minimum ; position résiduelle NON protégée.
+    Sinon : aucun changement (l'état d'origine et sa raison restent affichés)."""
+    if getattr(ps, "state", "") == "TRIGGERED":
+        return {"etat": "DECLENCHEE", "raison": "protection déclenchée chez l'échange : vente en cours (prix non garanti)"}
+    if st is None or not st.best_bid:
+        return {}
+    val = qty * st.best_bid
+    m = st.info
+    if val <= RESIDU_NEGLIGEABLE_EUR:
+        return {"etat": "RESIDU_NEGLIGEABLE", "alerte": False,
+                "raison": f"reste négligeable ({val:.4f} € ≤ 0,01 €) : invendable chez Bitvavo, aucune protection possible ni "
+                          "nécessaire ; conservé dans la comptabilité"}
+    if val < m.min_order_quote or qty < m.min_order_base:
+        return {"etat": "VENTE_IMPOSSIBLE_MINIMUM",
+                "raison": f"position résiduelle NON protégée : {val:.2f} € < minimum de vente du marché "
+                          f"({m.min_order_quote} €) — Bitvavo refuse vente et stop sous ce minimum ; aucun rachat "
+                          "automatique ; vente ou nouvelle protection dès que la valeur repasse au-dessus du minimum"}
+    return {}
 
 
 def display_fields(st: MarketState, df: Any) -> dict[str, Any]:
@@ -170,6 +199,7 @@ class Engine:
         self._last_px: dict[str, Decimal] = {}  # dernier prix connu par actif (D5)
         self._open_orders_checked = False
         self.command_key = command_key  # vérifie les commandes sensibles signées par le propriétaire
+        self._sorties_refusees: dict[tuple[str, str], int] = {}  # PATCH 13 : (mode, marché) -> instant du refus
         # phase 7 : surveillance du disque (backend/core/disk.py) ; en « critique », écritures non critiques suspendues
         self.disk_th = DiskThresholds.from_env()
         self.disk_level = OK
@@ -448,7 +478,8 @@ class Engine:
                                     [(st.best_ask, b.get("askSize") or "0")])
                 if self.paper.on_book(b["market"]):  # PATCH 1 : ordres limités au repos traversés par le carnet
                     self._remplis_hors_cycle = True  # PATCH 6 : protection vérifiée dès ce cycle (achat ou partiel)
-                self.paper.check_triggers(b["market"])  # stops papier évalués sur le meilleur bid réel
+                if self.paper.check_triggers(b["market"]):  # stops papier évalués sur le meilleur bid réel
+                    self._remplis_hors_cycle = True  # PATCH 13 : stop déclenché -> protection et état revus AUSSITÔT
         for m, t in vols.items():
             st = self.states.get(m)
             if st:
@@ -1290,7 +1321,7 @@ class Engine:
         """Publie l'état des protections ; toute position non protégée est NOTIFIÉE, en simulation comme en réel
         (P3 : la simulation n'était notifiée que pour une sortie refusée)."""
         self.db.kv_set(f"protections_{mode}", statuses, self.clock.now_ms())
-        unprotected = sorted(m for m, s in statuses.items() if not s["protege"])
+        unprotected = sorted(m for m, s in statuses.items() if not s["protege"] and s.get("alerte", True))
         if unprotected:
             label = "réelles" if mode == "real" else "simulées"
             self.notifier.notify("arret_protection", f"Positions {label} NON protégées : {unprotected}",
@@ -1340,6 +1371,30 @@ class Engine:
                         else None, "quantite_couverte": fmt(ps.covered_qty),
                         "raison": ps.reason if h.stop > 0 or ps.protected else
                         f"niveau de stop inconnu (méta ou bougies absentes) ; {ps.reason}"}
+        if not ps.protected:
+            statuses[mk].update(etat_petite_position(st, h.qty, ps))
+            # PATCH 13 — RÉCUPÉRATION d'une position non protégeable (ex. TIA-EUR) : aucune protection valide n'a pu être
+            # posée (état NONE après tentative) MAIS la vente intégrale est autorisée par Bitvavo (quantité et valeur au
+            # moins égales aux minimums du marché, avec 1 % de marge) -> vente intégrale au marché, contrôlée par le
+            # Guardian, une seule à la fois, délai de garde après un refus. Sinon : surveillance et nouvel essai au cycle
+            # suivant (aussi après un redémarrage : tout est relu du journal). Jamais de renforcement ; rien n'est masqué.
+            if (ps.state == "NONE" and "minimum" in ps.reason and h.stop > 0 and st is not None and st.best_bid
+                    and h.qty >= st.info.min_order_base
+                    and h.qty * st.best_bid >= st.info.min_order_quote * D("1.01")):
+                status, accepted, reasons = await self._protective_exit(ex, mk, st, h.strategy, "recuperation", equity,
+                                                                        cash, h.stop)
+                from .portfolio.decision import Proposal
+                self._record_decision(mode, Proposal(mk, "vendre", h.strategy, amount_base=st.info.round_amount(h.qty),
+                                                     reasons=["récupération : aucune protection valide possible, vente "
+                                                              "intégrale autorisée"]), accepted, reasons, False)
+                if accepted or status == "DEJA_VENDUE":
+                    self.notifier.notify("arret_protection", f"Position {mode} {mk} sans protection possible : vendue "
+                                         "intégralement (procédure de récupération)", dedup_key=f"recup-{mode}-{mk}")
+                    statuses.pop(mk, None)
+                    return True
+                statuses[mk]["raison"] = (statuses[mk].get("raison", "") + " ; vente intégrale tentée : "
+                                          + "; ".join(reasons))[:300]
+            statuses[mk]["verifie_ms"] = self.clock.now_ms()  # dernière vérification (surveillance continue)
         if st is None and not ps.protected:
             statuses[mk]["raison"] = f"aucune donnée de marché ; {statuses[mk]['raison']}"
         return False
@@ -1579,6 +1634,11 @@ class Engine:
         h = self.held_positions(mode).get(mk)
         if h is None:
             return "DEJA_VENDUE", False, ["position déjà soldée"]
+        # PATCH 13 : après une sortie refusée APRÈS l'annulation du stop, aucune nouvelle tentative avant le délai de garde
+        # (sinon : annulation / repose du stop à chaque cycle, fenêtres sans protection répétées)
+        bloque = self._sorties_refusees.get((mode, mk), 0)
+        if self.clock.now_ms() - bloque < SORTIE_REFUSEE_GARDE_MS:
+            return "EN_ATTENTE", False, ["vente refusée récemment : nouvelle tentative après le délai de garde (stop conservé)"]
         qty = st.info.round_amount(h.qty)
 
         def check() -> IntentCheck:
@@ -1610,6 +1670,7 @@ class Engine:
         h3 = self.held_positions(mode).get(mk)
         reasons = list(r.reasons)
         if h3 is not None:
+            self._sorties_refusees[(mode, mk)] = self.clock.now_ms()
             # notifiée AVANT la repose (qui peut elle-même échouer) : la position est nue à cet instant
             self.notifier.notify("arret_protection", f"Sortie {mode} {mk} refusée après annulation du stop : "
                                  f"{'; '.join(r.reasons)[:200]}", dedup_key=f"sortie-{mode}-{mk}")

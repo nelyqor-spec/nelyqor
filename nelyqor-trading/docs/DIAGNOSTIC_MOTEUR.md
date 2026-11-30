@@ -472,3 +472,70 @@ Réaction de l'onglet à la pression : moins de 11 ms avant comme après.
 - l'arrêt d'urgence envoyé pendant une autre commande.
 
 Tests : `tests/test_patch12_fluidite.py`. Suite complète : 945 réussis, 1 ignoré.
+
+## PATCH 13 — Sécurisation des petites positions (aucune stratégie ni montant d'investissement modifié)
+
+### Vérification de la documentation officielle de Bitvavo (lue le 30/11/2026, aucune transaction réelle)
+Pages lues : create-order, errors, order-lifecycle (docs.bitvavo.com).
+
+| Point | Constat |
+|---|---|
+| Minimum de vente | Erreur **212** : `amount is below the minimum for this market` (`minOrderInBaseAsset`). Erreur **217** : `amountQuote is below the minimum for this market` (`minOrderInQuoteAsset`). **Aucune exception documentée** pour vendre tout le solde sous ce minimum, ni de conversion des petits restes. |
+| Types d'ordres | market, limit, stopLoss, stopLossLimit, takeProfit, takeProfitLimit. **RFQ / conversion : absents de ces pages** (non confirmé). `disableMarketProtection` est déprécié et doit valoir `false`. |
+| Stop déjà accepté | Il démarre en `awaitingTrigger`, passe en `new` au déclenchement, puis finit `filled`, `partiallyFilled`, `canceled` (avec `restatementReason`) ou `expired`. **Que le minimum soit revérifié au déclenchement n'est pas documenté : point INCERTAIN.** |
+| Exécution d'un ordre au marché | Il peut **expirer** (pas de contrepartie, liquidité ou solde insuffisants). La protection contre le glissement peut **arrêter l'exécution** hors de la fourchette admise, ce qui laisse un reste. |
+
+**Conclusion.** Aucune méthode fiable, confirmée par l'API, ne permet de vendre une position sous le minimum. La limitation est
+assumée, et le risque est géré de façon **prudente**.
+
+### Corrections
+- **Simulateur.** Un stop déclenché dont la valeur d'exécution est sous le minimum n'est **pas** exécuté : il est annulé avec le
+  motif `belowMinimumAtTrigger` (hypothèse prudente). La simulation ne promet donc jamais une sortie que l'échange pourrait
+  refuser. Ce comportement est réglable (`STOP_SOUS_MINIMUM_EXECUTE`).
+- **Pose des stops.** Un stop n'est posé que s'il peut réellement s'exécuter : jamais quand la valeur ACTUELLE est sous le
+  minimum, ni quand le cours est déjà sous le niveau du stop. **Défaut corrigé, révélé par les tests** : un stop était reposé
+  au-dessus du cours, se redéclenchait, s'annulait… en boucle, et la position était affichée à tort comme « protégée ».
+- **Sortie de protection.**
+  - Le Guardian refuse une vente sous le minimum **avant** d'annuler le stop : la protection existante est conservée.
+  - Après un refus ou une panne **après** l'annulation, le stop est reposé aussitôt, puis un **délai de garde de 15 min**
+    empêche les tentatives répétées.
+  - Aucun rachat automatique pour atteindre le minimum.
+- **Stop déclenché entre deux cycles.** L'état de la protection est réévalué dans le cycle même.
+- **États publiés.**
+  - Protection active.
+  - Protection déclenchée, vente en cours.
+  - Vente exécutée (historique, « Vente complète »).
+  - Vente impossible sous le minimum : position résiduelle NON protégée.
+  - Reste négligeable (≤ 0,01 €), sans alerte.
+- **Notification.** La perte de protection est notifiée immédiatement ; un reste négligeable ne l'est pas.
+- **Procédure de récupération** des positions non protégées (ex. TIA-EUR), à chaque cycle et après un redémarrage (tout est
+  relu du journal) :
+  1. poser une protection valide, ou relever le stop au minimum valide (PATCH 6) ;
+  2. sinon, si la vente intégrale est autorisée (quantité et valeur au moins égales aux minimums, marge de 1 %), **vendre
+     intégralement**. La vente passe par le Guardian, une seule à la fois, avec le délai de garde ;
+  3. sinon, **surveiller** : l'heure de la dernière vérification est publiée, et un nouvel essai a lieu au cycle suivant.
+
+  Jamais de renforcement ; la position n'est jamais masquée ; comptabilité et historique conservés. La vente n'est tentée que
+  pour une impossibilité **structurelle** (minimum), jamais pour un refus passager.
+
+### Tests (`tests/test_patch13_petites_positions.py`, 11 scénarios, simulateur papier)
+- Position de 6 € qui chute à 4,50 €.
+- Position de 10 € qui chute à 2 €.
+- Stop déclenché avec 13 % de glissement : vente unique, frais et trésorerie exacts.
+- Vente partielle (carnet mince) laissant moins de 5 €.
+- Reste ≤ 0,01 € : état et absence de notification.
+- Panne réseau après annulation : stop reposé, délai de garde, puis une seule vente.
+- Vente sous le minimum refusée AVANT toute annulation.
+- Redémarrage pendant une position résiduelle.
+- Récupération : surveillance, redémarrage, vente intégrale dès qu'elle est permise.
+- Récupération : protection valide préférée à la vente.
+
+**Conservation des protections après une mise à jour** : couverte par les tests existants (redémarrage avec position ouverte,
+reconstruction depuis le journal ; mise à jour avec retour automatique, phase 8).
+
+### Limites restantes
+- Comportement réel de Bitvavo pour un stop déclenché sous le minimum : **incertain** (non documenté). Le simulateur suppose
+  le pire.
+- Une position sous le minimum reste **invendable et non protégeable** tant que son cours ne remonte pas. Aucun moyen
+  documenté ne permet de la vendre ; elle reste affichée, surveillée et notifiée.
+- RFQ / conversion : non documentés dans les pages officielles lues, donc non utilisés.

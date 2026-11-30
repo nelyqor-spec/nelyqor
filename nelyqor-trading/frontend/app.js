@@ -1,11 +1,11 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261204-1";
-import { ICON, LOGO } from "./icons.js?v=20261204-1";
-import { signCommand } from "./sig.js?v=20261204-1";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, nbBougies, nomStrategie, periodePossible, prixFmt, scenarios } from "./position.js?v=20261204-1";
-import { IMPACT, IMPORTANCE, MAJORS_N, PERIODES, badgeColor, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261204-1";
-import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261204-1";
+import { DEMO } from "./demo.js?v=20261205-1";
+import { ICON, LOGO } from "./icons.js?v=20261205-1";
+import { signCommand } from "./sig.js?v=20261205-1";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, nbBougies, nomStrategie, periodePossible, prixFmt, scenarios } from "./position.js?v=20261205-1";
+import { IMPACT, IMPORTANCE, MAJORS_N, PERIODES, badgeColor, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261205-1";
+import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261205-1";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -344,8 +344,13 @@ function alertsCard(st, pf, inc) {
   </div>`;
 }
 
+// PATCH 13 — états précis : protection active / déclenchée (vente en cours) / vente impossible sous le minimum
+// (position résiduelle non protégée) / reste négligeable ; une vente exécutée apparaît dans l'historique (« Vente complète »)
+const ETATS_PROT = { DECLENCHEE: "⏳ Protection déclenchée — vente en cours", VENTE_IMPOSSIBLE_MINIMUM: "⚠ Vente impossible sous le minimum — position résiduelle NON protégée",
+  RESIDU_NEGLIGEABLE: "Reste négligeable (≤ 0,01 €) — invendable, sans risque significatif" };
 function protLine(r) {
-  if (r.statut === "actif") return `<span class="prot-ok">✔ Stop actif chez l'échange${r.declencheur ? " · déclenchement " + prixFmt(r.declencheur) : ""}</span>`;
+  if (r.statut === "actif") return `<span class="prot-ok">✔ Protection active · Stop actif chez l'échange${r.declencheur ? " · déclenchement " + prixFmt(r.declencheur) : ""}</span>`;
+  if (ETATS_PROT[r.etat]) return `<span class="${r.statut === "residu" ? "mute" : "prot-ko"}">${ETATS_PROT[r.etat]}</span>`;
   return `<span class="prot-ko">⚠ NON PROTÉGÉE${r.statut === "inconnue" ? " (protection non confirmée)" : ""}</span>`;
 }
 
@@ -357,11 +362,11 @@ function positionsCard(pf, mk) {
   return `<div class="card" id="positions"><div class="card-t">${ICON.wallet}<span class="grow">Positions ouvertes (${rows.length})</span>${q("positions")}</div>
     ${rows.length ? rows.map((r) => {
       const cur = pxOf(mk, r.marche), avg = Number(r.cout_moyen_eur), lat = cur && avg > 0 ? cur / avg - 1 : null;
-      const ok = r.statut === "actif";
+      const ok = r.statut === "actif" || r.statut === "residu";
       return `<button type="button" class="pos ${ok ? "ok" : "ko"}" data-market="${esc(r.marche)}" data-statut="${r.statut}" data-pos="${esc(r.marche)}">
       <div class="pos-head">${coin(r.marche)}<div class="pos-id"><b>${esc(r.marche)}</b>${r.mode === "real" ? ` <span class="pill real">RÉEL</span>` : ""}
         <span class="mute">${ICON.markets} ${esc(r.strategie ? nomStrategie(r.strategie) : "stratégie inconnue")}</span></div>
-        <span class="pill ${ok ? "ok" : "inc"}">${ok ? `${ICON.shield} Protégée` : `${ICON.alert} Non protégée`}</span>${ICON.chevron}</div>
+        <span class="pill ${ok ? "ok" : "inc"}">${r.statut === "residu" ? "Reste négligeable" : ok ? `${ICON.shield} Protégée` : r.etat === "DECLENCHEE" ? `${ICON.alert} Vente en cours` : `${ICON.alert} Non protégée`}</span>${ICON.chevron}</div>
       <div class="pos-px"><b>${cur ? prixFmt(cur) : "cours indisponible"}</b>${lat !== null ? `<b class="${cls(lat)}">${spct(lat)}</b>` : ""}</div>
       <div class="row mute"><span>Qté : ${r.quantite ? Number(r.quantite).toLocaleString("fr-FR", { maximumFractionDigits: 8 }) : "—"}</span><span>Entrée : ${prixFmt(r.cout_moyen_eur)}</span></div>
       <div class="prot">${protLine(r)}</div>

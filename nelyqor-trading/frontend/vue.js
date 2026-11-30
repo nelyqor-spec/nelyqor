@@ -31,6 +31,7 @@ export function positionRows(pf) {
       const d = detail[m] || {};
       let statut = "inconnue";
       if (p && p.protege === true) statut = "actif";
+      else if (p && p.etat === "RESIDU_NEGLIGEABLE") statut = "residu";  // PATCH 13 : ≤ 0,01 €, ni alerte ni protection possible
       else if (p) statut = "non_protegee";
       rows.push({
         marche: m, mode, statut, etat: p ? p.etat : null, raison: p ? p.raison || "" : "aucun état de protection publié par le robot",
@@ -51,7 +52,7 @@ export function positionRows(pf) {
 // Alertes importantes, les plus graves d'abord. niveau : "rouge" | "orange".
 export function alertsFrom(st, pf) {
   const out = [];
-  for (const r of positionRows(pf)) {
+  for (const r of positionRows(pf).filter((x) => x.statut !== "residu")) {
     if (r.statut === "actif") continue;
     const reel = r.mode === "real" ? " (ARGENT RÉEL)" : "";
     out.push({
