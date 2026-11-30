@@ -606,7 +606,7 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         cs = database.kv_get("adaptatif_courbes") or {}
         debut_c = (cs.get("courbes") or {})
         dur = COURBE_PERIODES[per]
-        adapt = []
+        adapt: list[dict[str, Any]] = []
         for cle, nom, sous in (("500", "Adaptatif 500", "Trading court terme"), ("100", "Adaptatif 100", "Petit capital")):
             a = (hf.get("portefeuilles") or {}).get(cle)
             c = debut_c.get(cle) or {}
@@ -639,13 +639,13 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         for t, v in principal["points"]:
             tot, ok = D(str(v)), True
             for k, a in enumerate(adapt):
-                pts = a["points"]
-                while idx[k] + 1 < len(pts) and pts[idx[k] + 1][0] <= t:
+                serie: list[Any] = a["points"] or []
+                while idx[k] + 1 < len(serie) and serie[idx[k] + 1][0] <= t:
                     idx[k] += 1
-                if not pts or pts[idx[k]][0] > t or t - pts[idx[k]][0] > max(600_000, cb["intervalle_ms"] * 2):
+                if not serie or serie[idx[k]][0] > t or t - serie[idx[k]][0] > max(600_000, cb["intervalle_ms"] * 2):
                     ok = False
                     break
-                tot += D(str(pts[idx[k]][1]))
+                tot += D(str(serie[idx[k]][1]))
             if ok:
                 cumul.append([t, str(tot.quantize(D("0.01")))])
         vals = [x["valeur_eur"] for x in tous]
