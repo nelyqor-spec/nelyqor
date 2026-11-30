@@ -113,6 +113,7 @@ class PublicBookFeed:
         self._stop = asyncio.Event()
         self._resubscribe = asyncio.Event()
         self._ws: Any = None
+        self.on_trade: Callable[[str, int, float, float, str], None] | None = None  # PATCH 14 (transactions publiques)
 
     # ------------------------------------------------------------------ marchés suivis
     def set_markets(self, markets: list[str]) -> bool:
@@ -132,6 +133,15 @@ class PublicBookFeed:
         now = self.now()
         self.last_msg_ms = now
         self.stats.messages += 1
+        if msg.get("event") == "trade":
+            # PATCH 14 : transactions publiques (prix, quantité, côté de l'agresseur) -> analyse haute fréquence
+            if self.on_trade is not None and str(msg.get("market")) in self.markets:
+                try:
+                    self.on_trade(str(msg["market"]), to_ms(msg.get("timestamp")) or now, float(msg["price"]),
+                                  float(msg["amount"]), str(msg.get("side") or ""))
+                except (KeyError, TypeError, ValueError):
+                    self.stats.invalid_messages += 1
+            return
         if msg.get("event") != "book":
             return
         mf = self.markets.get(str(msg.get("market")))
@@ -281,7 +291,8 @@ class PublicBookFeed:
         self._resubscribe.clear()
         if self.markets:
             await ws.send(json.dumps({"action": "subscribe",
-                                      "channels": [{"name": "book", "markets": sorted(self.markets)}]}))
+                                      "channels": [{"name": "book", "markets": sorted(self.markets)},
+                                                   {"name": "trades", "markets": sorted(self.markets)}]}))
         async for raw in ws:
             if self._resubscribe.is_set():
                 return  # ensemble modifié : nouvelle session (nouvel abonnement, carnets resynchronisés)

@@ -89,6 +89,15 @@ MIGRATIONS: list[str] = [
     CREATE INDEX idx_intents_market_side ON intents(mode, market, side, status);
     CREATE INDEX idx_equity_mode_ts ON equity_snapshots(mode, ts);
     """,
+    # v3 — PATCH 14 : journal des opportunités (Opportunity Radar et stratégie événementielle), exploitées ou non
+    """
+    CREATE TABLE opportunites (
+        id TEXT PRIMARY KEY, ts INTEGER, marche TEXT, origine TEXT, statut TEXT, mode TEXT, score REAL,
+        conditions TEXT NOT NULL, raisons TEXT NOT NULL, prix_entree TEXT, prix_sortie TEXT, quantite TEXT,
+        frais_eur TEXT, resultat_eur TEXT, execution TEXT, maj_ms INTEGER
+    );
+    CREATE INDEX idx_opportunites_ts ON opportunites(ts);
+    """,
 ]
 
 

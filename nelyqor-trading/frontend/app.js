@@ -1,11 +1,11 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261205-1";
-import { ICON, LOGO } from "./icons.js?v=20261205-1";
-import { signCommand } from "./sig.js?v=20261205-1";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, nbBougies, nomStrategie, periodePossible, prixFmt, scenarios } from "./position.js?v=20261205-1";
-import { IMPACT, IMPORTANCE, MAJORS_N, PERIODES, badgeColor, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261205-1";
-import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261205-1";
+import { DEMO } from "./demo.js?v=20261206-1";
+import { ICON, LOGO } from "./icons.js?v=20261206-1";
+import { signCommand } from "./sig.js?v=20261206-1";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, nbBougies, nomStrategie, periodePossible, prixFmt, scenarios } from "./position.js?v=20261206-1";
+import { IMPACT, IMPORTANCE, MAJORS_N, PERIODES, badgeColor, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261206-1";
+import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261206-1";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -39,7 +39,7 @@ async function reseau(path, opts = {}) {
     credentials: "same-origin", ...opts,
     headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf, ...(opts.headers || {}) },
   });
-  if (r.status === 401) { showLogin(); throw new Error("auth"); }
+  if (r.status === 401) { showLogin(csrf ? "Votre session a expiré (2 h sans activité ou 12 h depuis la connexion) : reconnectez-vous." : ""); throw new Error("auth"); }
   const ct = r.headers.get("content-type") || "";
   const body = ct.includes("json") ? await r.json() : await r.text();
   if (!r.ok) throw new Error(body.error || r.statusText);
@@ -186,6 +186,7 @@ function majCard(m) {
     : `${(d.modifications || []).length ? `<details><summary>${d.modifications.length} modification(s)</summary><ul class="why">${d.modifications.map((x) => `<li><span class="mute">${esc(x.commit)}</span> ${esc(x.sujet)}</li>`).join("")}</ul></details>` : ""}
        <p class="reason ${d.approuvee ? "" : "bad"}">${esc(d.approbation || "")}</p>
        ${d.approuvee && d.commit ? `<button class="btn primary" id="btn-maj" data-commit="${esc(d.commit)}">Installer la mise à jour</button>` : ""}`}
+    ${!m.en_cours && m.precedente && m.precedente.commit ? `<button class="btn" id="btn-maj-retour" data-commit="${esc(m.precedente.commit)}">Revenir à la version précédente (${esc(m.precedente.court)})</button>` : ""}
     ${res ? `<div class="row"><span>Dernière demande</span><span class="pill ${res[0]}">${esc(res[1])}</span></div>${der.raison ? `<p class="reason">${esc(der.raison)}</p>` : ""}` : ""}
     ${(m.historique || []).length ? `<details><summary>Historique des mises à jour</summary>${m.historique.slice(0, 10).map((h) => `<div class="row"><span class="mute">${esc(h.date.slice(0, 16).replace("T", " "))}</span><span>${esc(h.de)} → ${esc(h.vers)} · ${esc(MAJ_HIST[h.statut] || h.statut)}</span></div>`).join("")}</details>` : ""}
     <p class="reason">Version vérifiée (branche principale de GitHub et tests réussis), sauvegarde avant installation, trading réel jamais activé par une mise à jour.</p></div>`;
@@ -245,11 +246,10 @@ async function rafraichirPosition(complet) {
   } else if (complet) render();
 }
 function bindMaj(cmd) {
-  const b = $("#btn-maj");
-  if (!b) return;
-  b.onclick = () => {
-    const commit = b.dataset.commit, court = commit.slice(0, 12);
-    sheet(`<h2>Installer la version ${esc(court)} ?</h2><p>Le serveur fait une sauvegarde vérifiée, installe la version, redémarre les services puis contrôle leur fonctionnement. En cas d'échec, l'ancienne version est restaurée automatiquement.</p>
+  // PATCH 14 : même procédure (ré-authentification + signature) pour installer OU revenir à la version précédente
+  for (const b of [$("#btn-maj"), $("#btn-maj-retour")].filter(Boolean)) b.onclick = () => {
+    const commit = b.dataset.commit, court = commit.slice(0, 12), retour = b.id === "btn-maj-retour";
+    sheet(`<h2>${retour ? "Revenir à la version" : "Installer la version"} ${esc(court)} ?</h2><p>${retour ? "Le serveur revient à la version précédente déjà installée avec succès (image conservée), redémarre les services puis contrôle leur fonctionnement. Les données ne sont pas rembobinées." : "Le serveur fait une sauvegarde vérifiée, installe la version, redémarre les services puis contrôle leur fonctionnement. En cas d'échec, l'ancienne version est restaurée automatiquement."}</p>
       <p class="reason">Interruption de quelques minutes. Capital, positions, historique et protections sont conservés. Le trading réel reste désactivé.</p>
       <input id="maj-pw" type="password" placeholder="Mot de passe" autocomplete="current-password"><input id="maj-code" inputmode="numeric" autocomplete="one-time-code" placeholder="Code à 6 chiffres (si double authentification)"><input id="maj-sp" type="password" placeholder="Phrase de signature (jamais envoyée)" autocomplete="off"><input id="maj-cf" placeholder="Tapez INSTALLER">
       <button class="btn primary" id="maj-go">Confirmer l'installation</button>`, "Annuler");
@@ -441,6 +441,45 @@ function labCard(suivi) {
 
 // ---------------------------------------------------------------- vues
 const views = {
+  // PATCH 14 — Opportunity Radar : données RÉELLES du service radar (API publiques des plateformes, actualités) et journal
+  // de la stratégie événementielle ; aucune estimation inventée (« non disponible » / « indéterminé » sinon).
+  async radar() {
+    const r = await api("/api/radar");
+    const rd = r.radar || {}, ev = r.evenementiel || {}, hf = (r.haute_frequence || {}).mesures || {}, now = r.maintenant_ms || Date.now();
+    const rebours = (t) => { if (!t) return "date non annoncée"; const d = t - now; if (d <= 0) return "lancé"; const h = Math.floor(d / 36e5), mn = Math.floor((d % 36e5) / 6e4); return `dans ${h} h ${mn} min`; };
+    const FI = { officielle: ["ok", "officielle"], presse: ["sim", "presse"], rumeur: ["inc", "rumeur"] };
+    const cot = (rd.cotations || []).slice(0, 40);
+    const ops = r.opportunites || [];
+    const perf = ev.performance || {};
+    const modes = [["observation", "Observation"], ["simulation", "Simulation"], ["arret", "Arrêt"]];
+    return `<div class="pos-top"><button class="icon-btn" data-goto="ia" aria-label="Retour">${ICON.back}</button><h1>Opportunity Radar</h1><span></span></div>
+    <div class="card"><div class="card-t">${ICON.robot}<span class="grow">Stratégie événementielle</span></div>
+      <div class="seg" id="radar-mode">${modes.map(([k, l]) => `<button class="btn ${r.mode === k ? "primary" : ""}" data-radar-mode="${k}">${l}</button>`).join("")}</div>
+      <p class="reason">Observation : décisions et exécutions VIRTUELLES au carnet réel (rien n'est acheté). Simulation : portefeuille fictif. Le mode réel n'est pas disponible pour cette stratégie (validation statistique et autorisation requises).</p>
+      <div class="row"><span>Budget réservé (isolé des autres stratégies)</span><b>${eur(ev.budget_eur)}</b></div>
+      <div class="row"><span>Engagé</span><b>${eur(ev.engage_eur)}</b></div>
+      <div class="row"><span>Opérations clôturées</span><b>${esc(perf.operations ?? 0)} (${esc(perf.gagnantes ?? 0)} gagnantes)</b></div>
+      <div class="row"><span>Résultat net (frais et glissement inclus)</span><b class="${cls(perf.resultat_net_eur)}">${eur(perf.resultat_net_eur)}</b></div>
+      <p class="mute">${esc(perf.note || "")}</p>
+      ${Object.keys(ev.surveillance || {}).length ? `<h3>Surveillance renforcée</h3>${Object.entries(ev.surveillance).map(([m, x]) => `<div class="row"><span><b>${esc(m)}</b><br><span class="mute">${esc(x.raison)} · ${esc(x.source)}</span></span><span class="mute">jusqu'au ${paris(x.jusqu_ms)}</span></div>`).join("")}` : `<p class="mute">Aucun marché sous surveillance renforcée pour l'instant.</p>`}</div>
+    <div class="card"><div class="card-t">${ICON.target}<span class="grow">Cotations détectées</span></div>
+      ${cot.length ? cot.map((c) => `<div class="radar-item"><div class="row"><span><b>${esc(c.symbole)}</b> · ${esc(c.plateforme)} · ${esc({ nouvelle: "nouvelle cotation", imminente: "pré-ouverture", annonce: "annonce" }[c.type] || c.type)}</span><span class="pill ${(FI[c.fiabilite] || ["sim"])[0]}">${esc((FI[c.fiabilite] || [0, c.fiabilite])[1])}</span></div>
+        <div class="row mute"><span>${esc(rebours(c.lancement_ms))} · détecté ${paris(c.detecte_ms)}</span><span>${c.disponible_bitvavo ? "disponible sur Bitvavo" : "non négociable sur Bitvavo"}</span></div>
+        <div class="row mute"><span>Risque ${esc(c.risque)}/100 · confiance ${esc(c.confiance)}/100 (expérimental)</span><span>potentiel ${esc(c.potentiel)} (incertitude ${esc(c.incertitude)})</span></div>
+        <ul class="why">${(c.raisons || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+        ${c.url && safeHttps(c.url) ? `<a class="link" href="${esc(c.url)}" target="_blank" rel="noopener noreferrer nofollow"><span>Source : ${esc(c.source)}</span>${ICON.external}</a>` : `<p class="mute">Source : ${esc(c.source)}</p>`}</div>`).join("")
+        : `<p class="mute">${rd.genere_ms ? "Aucune nouvelle cotation détectée depuis la mise en service du radar (les marchés existants servent de référence)." : "Le radar n'a pas encore publié de données (service des actualités)."}</p>`}
+      ${rd.sources ? `<p class="reason">Sources : ${Object.entries(rd.sources).map(([k, v]) => `${esc(k)} ${v.ok ? "✔" : "✖"}`).join(" · ")}${rd.genere_ms ? ` · mis à jour ${esc(relTime(rd.genere_ms))}` : ""}</p>` : ""}
+      ${(rd.non_disponible || []).length ? `<p class="mute">Non disponible : ${esc(rd.non_disponible.join(" ; "))}.</p>` : ""}</div>
+    <div class="card"><div class="card-t">${ICON.swap}<span class="grow">Historique des opportunités</span></div>
+      ${ops.length ? ops.slice(0, 40).map((o) => `<div class="row"><span><b>${esc(o.marche)}</b> · ${esc({ ouverte: "exploitée", non_exploitee: "non exploitée", close: "clôturée", vente_partielle: "vente partielle" }[o.statut] || o.statut)} · ${esc(o.mode || "")}<br><span class="mute">${paris(o.ts)} · ${esc((o.raisons || []).slice(0, 2).join(" ; "))}</span></span><b class="${cls(o.resultat_eur)}">${o.resultat_eur !== null && o.resultat_eur !== undefined ? eur(o.resultat_eur) : ""}</b></div>`).join("") : `<p class="mute">Aucune opportunité enregistrée pour l'instant.</p>`}</div>
+    <div class="card"><div class="card-t">${ICON.server}<span class="grow">Analyse à la seconde</span></div>
+      <div class="row"><span>Marchés analysés chaque seconde</span><b>${esc(hf.analyses ?? "—")} / ${esc(hf.marches ?? "—")}</b></div>
+      <div class="row"><span>Durée d'une analyse (médiane / p99)</span><b>${esc(hf.duree_ms_mediane ?? "—")} / ${esc(hf.duree_ms_p99 ?? "—")} ms</b></div>
+      <div class="row"><span>Délai échange → réception (médian / p95)</span><b>${esc(hf.delai_echange_reception_ms_median ?? "—")} / ${esc(hf.delai_echange_reception_ms_p95 ?? "—")} ms</b></div>
+      <div class="row"><span>Transactions reçues (WebSocket)</span><b>${esc(hf.transactions_recues ?? "—")}</b></div>
+      <p class="mute">${r.haute_frequence && r.haute_frequence.ts ? `Mesures du ${paris(r.haute_frequence.ts)}.` : "Mesures pas encore publiées par le moteur."}</p></div>`;
+  },
   // PATCH 9 — fiche détaillée d'une position (maquette validée) : Graphique, Détails, Analyse, Historique
   async position() {
     const m = ui.pos;
@@ -662,6 +701,8 @@ const views = {
     const s = await api("/api/strategies");
     const rep = s.rapport_lab;
     return `${pageHead(icoBox(ICON.ia), "IA", "Stratégies, modèles et laboratoire", "")}
+    <button type="button" class="card radar-lien" data-goto="radar"><div class="card-t">${ICON.target}<span class="grow">Opportunity Radar</span>${ICON.chevron}</div>
+      <p class="mute">Nouvelles cotations, annonces, projets sous surveillance, stratégie événementielle et analyse à la seconde.</p></button>
     ${labCard(s.suivi_prospectif)}
     <div class="card"><div class="card-t">${ICON.layers}<span class="grow">Registre des stratégies</span></div>
       ${s.registre.map((r) => `<div class="row"><span><b>${esc(r.name)}</b><br><span class="mute">${esc(r.version)}</span></span><span class="pill ${r.status === "actif" ? "real" : "sim"}">${esc(r.status)}</span></div>`).join("") || `<p class="mute">Registre vide.</p>`}</div>
@@ -958,7 +999,7 @@ function utilisateurOccupe() {
 }
 async function render(o = {}) {
   const gen = ++generation, t = tab;
-  const nav = t === "capital" || t === "position" ? "accueil" : t;
+  const nav = t === "capital" || t === "position" ? "accueil" : t === "radar" ? "ia" : t;
   document.querySelectorAll(".tabs [data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === nav));
   const attente = o.nav ? setTimeout(() => { if (gen === generation) { dernierHtml = ""; $("#view").innerHTML = `<div class="card squelette" aria-busy="true"><span></span><span></span><span></span></div>`; window.scrollTo(0, 0); } }, 90) : null;
   rapide = !o.frais; aRelire = []; ageAffiche = 0;
@@ -1023,6 +1064,7 @@ function bind() {
   bindHelp($("#view"));
   bindCourbe();
   bindPosition();
+  document.querySelectorAll("[data-radar-mode]").forEach((b) => { b.onclick = () => run(() => cmd("/api/control/radar_mode", { mode: b.dataset.radarMode })); });
   bindMaj(cmd);
   bindSecurity();
   bindLists();
@@ -1126,10 +1168,11 @@ function bind() {
   });
 }
 
-function showLogin() {
+function showLogin(motif = "") {
   CACHE.clear(); generation++; dernierHtml = "";  // PATCH 12 : aucune donnée en mémoire après une déconnexion
   $("#tabs").hidden = true; $("#mode").innerHTML = ""; $("#mode").className = "mode";
   $("#view").innerHTML = `<div class="login"><span class="logo">${LOGO}</span><h1>Nelyqor</h1><div class="tagline">Trading crypto assisté par IA</div>
+    ${motif ? `<p class="reason warn" id="login-motif">${esc(motif)}</p>` : ""}
     <div class="card">
     <input id="user" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="Identifiant">
     <input id="pw" type="password" placeholder="Mot de passe" autocomplete="current-password">
@@ -1157,4 +1200,14 @@ function start() {
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
 if (demo) start();
-else api("/api/session").then((s) => { csrf = s.csrf; sessionStorage.setItem("csrf", csrf); start(); }).catch(() => showLogin());
+else demarrer(0);
+// PATCH 14 — au lancement (notamment juste après une mise à jour), le serveur peut être en train de redémarrer : seule
+// une réponse 401 (session absente ou expirée) affiche la connexion ; une panne passagère est réessayée automatiquement.
+function demarrer(essai) {
+  api("/api/session", { frais: true }).then((s) => { csrf = s.csrf; sessionStorage.setItem("csrf", csrf); start(); }).catch((e) => {
+    if (e.message === "auth") return;  // showLogin() déjà affiché par api() (401)
+    const d = Math.min(30, 2 ** Math.min(essai, 5));
+    $("#view").innerHTML = `<div class="card" id="reconnexion"><h2>Serveur momentanément indisponible</h2><p>Le serveur redémarre peut-être (mise à jour en cours). Votre session est conservée : nouvelle tentative dans ${d} s…</p><p class="mute">${esc(e.message || "réseau")}</p></div>`;
+    setTimeout(() => demarrer(essai + 1), d * 1000);
+  });
+}

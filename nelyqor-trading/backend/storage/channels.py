@@ -257,6 +257,7 @@ DISPLAY_TABLES: dict[str, str] = {
     "intents": f"SELECT * FROM intents WHERE status IN {_ACTIVE} OR id IN "  # noqa: S608
                "(SELECT id FROM intents ORDER BY ts DESC LIMIT 500)",
     "decisions": "SELECT * FROM decisions ORDER BY ts DESC LIMIT 500",
+    "opportunites": "SELECT * FROM opportunites ORDER BY ts DESC LIMIT 1000",  # PATCH 14 (journal du radar)
     "notifications": "SELECT * FROM notifications WHERE kind<>'transaction' ORDER BY ts DESC LIMIT 200",
     "audit": "SELECT * FROM audit ORDER BY id DESC LIMIT 300",
     "control_commands": "SELECT * FROM control_commands ORDER BY ts DESC LIMIT 300",

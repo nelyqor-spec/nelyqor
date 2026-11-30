@@ -76,6 +76,10 @@ class LiquidationBody(ReauthBody, SignedFields):
     estimate_id: str = Field(max_length=64)
 
 
+class RadarModeBody(BaseModel):
+    mode: str = Field(pattern=r"^(observation|simulation|arret)$")  # jamais « reel »
+
+
 class MajBody(ReauthBody, SignedFields):
     commit: str = Field(pattern=r"^[0-9a-f]{40}$")
 
@@ -567,6 +571,40 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                                                "estimate_id": body.estimate_id,
                                                **body.model_dump(include={"signature", "sig_ts", "sig_nonce", "sig_fields"})},
                        request)
+
+    # ------------------------------------------------------------ PATCH 14 : Opportunity Radar et haute fréquence
+    @app.get("/api/radar")
+    def radar(_: Any = Depends(require_session)) -> dict[str, Any]:
+        p = Path(os.environ.get("NELYQOR_RADAR_FILE", "/news/radar.json"))
+        try:
+            r = json.loads(p.read_text()) if p.exists() and p.stat().st_size < 5_000_000 else None
+        except Exception:  # noqa: BLE001
+            r = None
+        try:
+            ops = [dict(x) for x in database.q("SELECT * FROM opportunites ORDER BY ts DESC LIMIT 200")]
+        except Exception:  # noqa: BLE001 — copie d'affichage antérieure au patch 14
+            ops = []
+        for o in ops:
+            for k in ("conditions", "raisons", "execution"):
+                try:
+                    o[k] = json.loads(o[k] or "null")
+                except ValueError:
+                    o[k] = None
+        hf = database.kv_get("haute_frequence") or {}
+        return {"radar": r, "opportunites": ops, "haute_frequence": {"ts": hf.get("ts"), "mesures": hf.get("mesures")},
+                "evenementiel": hf.get("evenementiel"), "mode": (database.kv_get("radar_mode") or {}).get("mode", "observation"),
+                "maintenant_ms": int(time.time() * 1000)}
+
+    @app.get("/api/haute_frequence/{market}")
+    def haute_frequence(market: str, _: Any = Depends(require_session)) -> dict[str, Any]:
+        if not re.fullmatch(r"[A-Z0-9]{1,15}-EUR", market):
+            raise HTTPException(400, "marché invalide")
+        hf = database.kv_get("haute_frequence") or {}
+        return {"ts": hf.get("ts"), "analyse": (hf.get("marches") or {}).get(market)}
+
+    @app.post("/api/control/radar_mode")
+    def radar_mode(body: RadarModeBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
+        return command("set_radar_mode", {"mode": body.mode}, request)
 
     # ------------------------------------------------------------ PATCH 9 : fiche détaillée d'une position
     @app.get("/api/positions/cloturees")

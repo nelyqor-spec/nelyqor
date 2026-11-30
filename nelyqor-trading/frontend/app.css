@@ -392,3 +392,12 @@ button[aria-busy="true"] { opacity: .6; pointer-events: none; }
 #toast { position: fixed; left: 12px; right: 12px; bottom: calc(env(safe-area-inset-bottom) + 92px); z-index: 70; padding: 10px 14px;
   border-radius: 12px; background: rgba(15,23,42,.95); color: #f8fafc; box-shadow: 0 6px 24px rgba(0,0,0,.35); font-size: 14px; }
 #toast p { margin: 2px 0; }
+
+/* PATCH 14 : libellés du laboratoire (« Génération … ») et textes longs jamais coupés ni débordants */
+.gen .grow { min-width: 0; }
+.gen-t b, .gen .mute { overflow-wrap: anywhere; }
+.gen .mute { display: block; }
+.gen-t .pill { flex: none; }
+.row > span, .row > b { min-width: 0; overflow-wrap: anywhere; }
+.radar-lien { display: block; width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+.radar-item { padding: 8px 0; border-top: 1px solid var(--line); } .radar-item:first-of-type { border-top: 0; }

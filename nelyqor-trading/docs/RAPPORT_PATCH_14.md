@@ -1,0 +1,189 @@
+# PATCH 14 — Analyse haute fréquence, Opportunity Radar et corrections complémentaires
+
+Ce rapport distingue ce qui est **terminé et vérifié**, **partiel**, **non réalisable** et ce qui **demande une validation du
+propriétaire**. Aucune rentabilité n'est annoncée sans preuve statistique. Le trading réel reste désactivé, et aucune
+stratégie existante n'a été modifiée.
+
+## 1. Audit initial (vérifié dans le code, avant modification)
+
+| Élément | Fonctionnement réel constaté |
+|---|---|
+| Récupération des cours | REST `/ticker/book` (meilleur prix seulement), une fois par itération de la boucle principale : environ toutes les 5 s, plus la durée du cycle. Volumes 24 h toutes les 60 s. |
+| WebSocket | Canal `book` (carnet complet, horodaté par l'échange) pour 30 marchés au plus : positions détenues, puis marchés les plus liquides. Servait **uniquement** à l'horodatage et au contrôle de fraîcheur. **Aucun canal de transactions.** |
+| Analyses et décisions | Toutes les **60 s**, sur des bougies **1 h clôturées** (historique de 3 000 bougies, rafraîchi quand la dernière a 2 h). |
+| Surveillance des positions | Gestion et protections toutes les 60 s. Stops du simulateur vérifiés toutes les ~5 s. Stops réels hébergés chez Bitvavo. Revue immédiate après une exécution hors cycle (PATCH 6 et 13). |
+| Temporalités | 1 h (décisions). Graphiques de la fiche : 1 min à 1 j (PATCH 10). **Pas de 10 min ni de 30 min, pas d'analyse à la seconde.** |
+| Ressources du serveur | Non mesurables depuis cet environnement (pas d'accès au VPS). Limites Docker : news 0,5 CPU / 700 Mo ; laboratoire 0,5 CPU / 900 Mo. |
+| Patchs 1 à 13 | Suite de non-régression complète réussie avant le début du patch (956 réussis, 1 ignoré). |
+| Double authentification | **Déjà présente** (PATCH 8.9) : TOTP compatible iPhone (app Mots de passe, Google Authenticator…), codes de récupération, limitation des tentatives, activation volontaire. Couverte par `tests/test_phase8_compte.py`. Inchangée. |
+| Sauvegardes | **Déjà présentes** : chiffrées, authentifiées, vérifiées (`backup.sh`, `sauvegarde_auto.sh`) ; restauration (`restore.sh`) testée en environnement isolé ; externalisation (`externaliser_sauvegardes.sh`) vers un disque, un serveur SSH ou un stockage rclone. **La destination n'est pas configurée : c'est au propriétaire de la choisir** (voir §8). |
+| Déconnexions iPhone | Cause trouvée : au relancement de l'application pendant le redémarrage d'une mise à jour, l'échec de `/api/session` (serveur injoignable) affichait **l'écran de connexion** alors que la session restait valide. Corrigé (§4). |
+
+## 2. Fréquences avant et après
+
+| | Avant | Après |
+|---|---|---|
+| Cours (REST) | ~5 s | ~5 s (inchangé, sert de secours) |
+| Carnet d'ordres (WebSocket) | temps réel, horodatage seulement | temps réel, **analysé chaque seconde** |
+| Transactions publiques | aucune | **temps réel** (canal `trades`) : volumes acheteurs et vendeurs, cadence |
+| Analyse financière et graphique | 60 s (1 h) | **chaque seconde** (30 marchés au plus) **+** les 60 s / 1 h existantes, conservées |
+| Temporalités | 1 h | **1, 5, 10, 30 min et 1 h** construites sur données réelles, plus le 1 h existant |
+| Surveillance des positions | 60 s (+ hors cycle) | **chaque seconde** : un franchissement du stop déclenche la revue dans la boucle principale (≤ 5 s) |
+| Décision événementielle | — | chaque seconde (marchés sous surveillance renforcée) |
+
+La fréquence d'analyse n'est pas une fréquence de transaction : une seule position par marché, pause de 15 min après une
+sortie, budget plafonné.
+
+## 3. Nouveautés réalisées
+
+### 3.1 Analyse haute fréquence — `backend/analyse/haute_frequence.py` (TERMINÉ, testé)
+- Par seconde et par marché :
+  - variations 1 s, 10 s, 60 s et 5 min, accélération, volatilité ;
+  - pression acheteuse sur 30 s (volumes réels selon le côté de l'agresseur) et cadence des transactions ;
+  - déséquilibre des 5 meilleurs niveaux du carnet, liquidité à ±1 %, spread ;
+  - supports et résistances sur 1 h ;
+  - tendances 1, 5, 10, 30 min et 1 h.
+- Bougies 5, 10, 30 et 60 min **agrégées à partir des minutes réelles**, alignées sur l'heure UTC. Une minute sans
+  transaction n'est jamais comblée (le nombre de minutes présentes est publié). Les périodes clôturées sont distinguées de
+  la période en formation.
+- Pas d'analyse sur des données périmées : carnet de plus de 10 s, analyse refusée.
+- **Mesures** : délai échange → réception (médian, p95), durée d'analyse (médiane, p99), nombre de transactions reçues.
+  Publiées toutes les 5 s, visibles sur l'iPhone.
+- **Consommation mesurée** (30 marchés, 24 h de minutes et 5 000 transactions par marché) : **4 ms par seconde en
+  médiane, 53 ms au p99** (recalcul au changement de minute). La première version mesurait 633 ms : elle a été optimisée
+  (agrégats recalculés une fois par minute, compteurs par seconde). Mémoire du processus de mesure : environ 56 Mo au
+  maximum.
+- **Requêtes API** : une requête REST d'historique 1 min par marché suivi, une seule fois, au plus une par seconde.
+  Le reste passe par le WebSocket.
+
+### 3.2 Opportunity Radar — `backend/radar/radar.py` (TERMINÉ pour les sources ci-dessous, testé sur formats documentés)
+- Service **isolé** : il tourne dans le conteneur « news », sans accès au moteur ni aux clés. Il lit les données toutes les
+  5 min et publie un fichier lu en LECTURE SEULE par le moteur (schéma strict) et par l'API.
+- **Sources autorisées** : API publiques officielles, sans clé, de **Bitvavo, Binance, Coinbase, Kraken et Crypto.com**
+  (listes de marchés et leur état : ouvert, pré-ouverture ou enchère) ; annonces dans les actualités déjà collectées ;
+  CoinGecko gratuit (capitalisation et offre, quand disponibles).
+- **Fiabilité** : « officielle » (API ou domaine de la plateforme), « presse », « rumeur ». Une rumeur n'est jamais utilisée
+  pour trader. La première exécution sert de **référence** : rien n'est déclaré « nouveau » à tort.
+- Risque et confiance : **échelles expérimentales non calibrées**, avec leurs raisons. Potentiel « indéterminé » et
+  incertitude « très élevée » : rien n'est inventé.
+- Le **moteur** détecte lui-même les nouvelles cotations Bitvavo (marché apparu après la mise en service) et les place sous
+  **surveillance renforcée** pendant 72 h. Une cotation **officielle** annoncée sur une grande plateforme pour une crypto
+  déjà négociable sur Bitvavo la met aussi sous surveillance (48 h). Les marchés surveillés passent en priorité dans le
+  WebSocket, donc dans l'analyse à la seconde.
+
+### 3.3 Stratégie événementielle — `backend/strategies/evenementiel.py` (TERMINÉE en mode observation ; simulation activable)
+- Isolée : **budget propre** (10 % du capital au plus, 5 % par opération), comptabilité et journal propres. Aucune autre
+  stratégie n'est modifiée ni ne partage ses positions. Une seule position par marché.
+- **Entrée**, toutes les conditions requises :
+  - élan 60 s d'au moins +1,5 %, accélération, pression acheteuse d'au moins 62 % ;
+  - cadence des transactions au moins 2 fois la normale ;
+  - carnet déséquilibré à l'achat, spread d'au plus 80 pb, profondeur d'au moins 20 fois le montant ;
+  - tendance 5 min non baissière, hausse sur 5 min d'au plus 25 % ;
+  - **coûts estimés d'au plus 1/3 de l'élan** (sinon refus motivé : espérance nette insuffisante).
+- **Sortie** :
+  - stop initial à −3 % et stop suiveur ;
+  - vente de la moitié à +4 %, puis stop remonté au prix d'entrée plus les frais ;
+  - sortie sur essoufflement, au bout de 2 h, ou sans données depuis 30 s (prudence) ;
+  - pause de 15 min avant toute nouvelle entrée sur le marché.
+- Glissement modélisé selon la profondeur ; aucune vente n'est supposée exécutée au prix voulu.
+- **Modes** :
+  - observation (**défaut**) : exécutions virtuelles au carnet réel ;
+  - simulation : portefeuille fictif, via le Guardian et les protections. Les ventes partielles y sont désactivées pour que
+    la comptabilité reste identique à celle du moteur ;
+  - arrêt.
+  - **Le réel n'est pas câblé** : la valeur « reel » est refusée par le moteur et par l'API.
+- **Journal d'apprentissage** (table `opportunites`) : chaque opportunité, exploitée ou non, avec ses conditions, ses
+  raisons, les prix d'entrée et de sortie, le résultat et les frais. Conservé, et restauré après un redémarrage.
+
+### 3.4 Interface iPhone (TERMINÉ, design conservé)
+- Onglet IA → **Opportunity Radar** :
+  - mode de la stratégie ;
+  - budget, engagé, opérations, résultat net ;
+  - surveillance renforcée ;
+  - cotations détectées : compte à rebours, risque, confiance, potentiel et incertitude, disponibilité sur Bitvavo, raisons,
+    sources ;
+  - historique des opportunités ;
+  - mesures de l'analyse à la seconde.
+- Notifications (système existant, avec suppression des doublons) : nouvelle cotation, opportunité, achat, vente.
+
+## 4. Corrections
+
+| Problème | État |
+|---|---|
+| Déconnexion au relancement pendant une mise à jour | **Corrigé** : seul un refus 401 affiche la connexion ; une panne passagère est réessayée (2 à 30 s) avec un message clair. |
+| Message d'expiration de session | **Ajouté** : « Votre session a expiré (2 h sans activité ou 12 h depuis la connexion) ». Les durées de session sont **inchangées** (aucun affaiblissement). |
+| Retour à la version précédente depuis l'iPhone | **Ajouté** : bouton dans Réglages → Mises à jour, même procédure (mot de passe, code, signature). L'agent n'accepte que la version d'où vient la dernière mise à jour réussie et utilise l'image conservée (`--revenir`). |
+| Libellés « Génération … » coupés, textes qui débordent | **Corrigé** (CSS : retour à la ligne, largeurs minimales). |
+| Rachat immédiat après une sortie (stratégie événementielle) | **Défaut trouvé par les tests, corrigé** : pause de 15 min. |
+| Statuts « Non sécurisé » (PUMP, TIA) | **Résolus par les patchs 11 et 13** : PUMP vendue est retirée des positions ; TIA est affichée « Vente impossible sous le minimum : position résiduelle NON protégée », avec sa raison exacte, sous surveillance et en procédure de récupération. Aucun statut « protégé » sans stop effectif. Rien de plus à modifier. |
+| Rafraîchissement du cache après mise à jour | Vérifié : numéro de version de l'application 20261206-1, coquille sans cache (Caddy). |
+
+## 5. Tests
+
+- `tests/test_patch14_radar_hf.py` (15 tests) :
+  - temporalités et bougie en formation ;
+  - minutes absentes non comblées, ordre des transactions ;
+  - métriques à la seconde et refus des données périmées ;
+  - entrée motivée, vente partielle, stop suiveur, journal ;
+  - refus sans bruit, hausse épuisée, essoufflement ;
+  - chute brutale et illiquidité (glissement), données absentes ;
+  - mode simulation et budget isolé ;
+  - formats des cinq plateformes, fiabilité, référence initiale, nouvelle cotation officielle, source en panne ;
+  - annonces sans invention ;
+  - moteur : mode réel refusé, nouvelle cotation détectée, fichier radar strict, redémarrage ;
+  - analyse à partir du carnet WebSocket, publication des mesures ;
+  - API (authentification, mode « reel » refusé) ;
+  - iPhone (reconnexion, retour arrière, libellés) ;
+  - étude historique sans anticipation.
+- **Non-régression** : tous les tests précédents (patchs 1 à 13, authentification, double authentification, mises à jour,
+  sauvegardes et restauration, protections, réel verrouillé, affichage).
+- **Étude historique** (`scripts/etude_evenementielle.py`, workflow GitHub `nelyqor-etude-evenementielle`) : nouvelles
+  cotations Bitvavo des 540 derniers jours, 72 h de bougies 1 min réelles, deux moitiés chronologiques, critère fixé à
+  l'avance. Résultat : voir la PR / le résumé du workflow. **La stratégie n'est pas déclarée rentable.** L'historique
+  public ne permet de tester que la version « minute » des règles : le carnet et le côté des transactions ne sont pas
+  publiés historiquement.
+
+## 6. Limites techniques et fonctionnalités non réalisables
+
+- **X (Twitter)** : l'API n'est pas gratuite. Non intégré (aucun contournement).
+- **Google News** : non intégré dans ce patch. Les annonces passent par les sources d'actualité existantes.
+- **Tokenomics détaillées, répartition des jetons, déblocages futurs** : aucune source gratuite fiable. Affichés « non
+  disponibles », jamais inventés. La capitalisation et l'offre viennent de CoinGecko quand c'est possible (correspondance
+  par symbole, qui peut être ambiguë et est signalée comme telle).
+- **Date et heure de lancement** : retenues seulement si elles figurent explicitement dans l'annonce, sinon « date non
+  annoncée ».
+- **Analyse « chaque seconde »** : pour les 30 marchés suivis par le WebSocket (limite existante). Les autres marchés
+  gardent l'analyse REST et 1 h.
+- **Exécution à la seconde en mode simulation** : les ordres de la stratégie sont exécutés par la boucle principale
+  (≤ 5 s), jamais par la tâche d'analyse (pas de concurrence d'accès au portefeuille).
+- **Réel pour la stratégie événementielle** : non câblé. Il faudra une validation statistique (étude historique, puis
+  observation prospective suffisante) et une décision du propriétaire, avec les verrous existants du réel.
+- **Laboratoire** : le journal des opportunités est conservé et exploitable, mais l'évaluation automatique par le
+  laboratoire isolé n'est pas encore branchée (partiel).
+- **Ressources du VPS** : non mesurées sur le serveur réel (pas d'accès). Mesures faites en local (§3.1).
+
+## 7. Risques résiduels
+- Nouvelles cotations : volatilité extrême, liquidité faible, gaps. Les règles sont des **heuristiques non validées**.
+- Sources tierces : format ou disponibilité qui changent. Une source en panne n'arrête pas les autres et est signalée.
+- Ambiguïté des symboles (CoinGecko, annonces) : signalée et jamais utilisée pour trader. Seules les annonces
+  « officielles » mettent un marché sous surveillance.
+
+## 8. Interventions du propriétaire
+1. **Destination des sauvegardes externalisées** (non configurée) : disque externe, serveur SSH ou stockage en ligne via
+   rclone (offres gratuites suffisantes). Une ligne dans `secrets/backup_remote` (voir `docs/SAUVEGARDES.md`). C'est
+   peut-être un nouveau compte (ex. Google Drive ou Backblaze B2 gratuits) ; rien n'est créé ni payé automatiquement.
+2. **Mode de la stratégie événementielle** : observation par défaut. Passage en simulation depuis l'iPhone (Radar) quand
+   vous le souhaitez.
+3. **Double authentification** : déjà disponible ; à activer dans Réglages si ce n'est pas fait.
+
+## 9. Déploiement et retour arrière
+- Après **autorisation** de fusion dans main et réussite des tests GitHub sur main : iPhone → Réglages → Mises à jour →
+  « Installer la mise à jour ». Ou au terminal : `sudo scripts/mise_a_jour.sh --appliquer`.
+- Après le déploiement, la base reçoit automatiquement la nouvelle table `opportunites` (migration v3, rien n'est
+  effacé), le moteur lit le radar en lecture seule (volume `news_data`), et le service news lance le radar.
+- **Retour arrière** : iPhone → Réglages → Mises à jour → « Revenir à la version précédente », ou au terminal
+  `sudo scripts/mise_a_jour.sh --revenir`. Les anciennes versions ignorent la table ajoutée.
+- **Désactivation sans retour arrière** :
+  - stratégie : mode « Arrêt » (Radar) ;
+  - radar : `NELYQOR_RADAR=0` dans l'environnement du service news ;
+  - analyse à la seconde : `NELYQOR_WS_FEED=0` (coupe aussi le carnet WebSocket, repli REST).
