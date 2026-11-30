@@ -334,3 +334,90 @@ trois.
   observation et le trading réel reste désactivé.
 - Une validation exigera, en observation prospective, au moins 30 opérations par méthode avec une borne basse de l'IC à
   95 % > 0 après frais et glissement réels.
+
+## 12. Sorties dynamiques, vente préventive et réinvestissement (corrections complémentaires)
+
+**Modifications.**
+- `backend/execution/sortie_dynamique.py` réévalue **chaque seconde toutes les positions ouvertes**, quelle que soit leur
+  stratégie.
+- **Indicateurs de retournement** (score de 0 à 7) :
+  - vendeurs dominants ;
+  - baisse marquée sur 60 s ;
+  - accélération baissière sur 10 s et 60 s ;
+  - tendance 5 min négative ;
+  - carnet déséquilibré à la vente ;
+  - prix sous le support ;
+  - bougies 3 et 5 min baissières.
+- **Décisions possibles** : conserver, patienter (repli isolé : **jamais de vente sur une simple baisse**), remonter le stop,
+  réduire de moitié, vendre.
+  - Vente seulement si le retournement est **confirmé** : 4 signaux ou plus pendant au moins 3 s, et prix au moins 1 σ
+    sous le plus haut.
+  - Réduction de moitié seulement si les deux moitiés respectent le **minimum de Bitvavo**, sans jamais racheter pour
+    l'atteindre.
+  - Stop **jamais abaissé**, et resserré seulement pour protéger un gain déjà acquis.
+  - Une seule recommandation de vente par position : **verrou anti-doublon**.
+- **Réinvestissement** (`Rachat`) : après une vente, le marché passe sous surveillance renforcée (WebSocket conservé). Le
+  rachat exige toutes ces conditions :
+  - stabilisation : aucun nouveau plus bas depuis 2 min ;
+  - reprise d'au moins +1 % depuis le creux ;
+  - retour des acheteurs (pression acheteuse d'au moins 55 %) ;
+  - élan positif sur 10 s et 60 s ;
+  - carnet non vendeur ;
+  - prix de rachat **inférieur au prix de vente d'au moins l'aller-retour de frais et de glissement (1,5 %)**.
+
+  Au plus 2 cycles vente-rachat par position.
+- **Exposition globale** : positions en retournement, et part des marchés analysés en baisse avec vendeurs dominants
+  (corrélation, tendance générale). Le module produit une **recommandation** (réduire, maintenir ou exposition possible) ;
+  les limites financières existantes sont inchangées.
+- **Apprentissage** : une fiche par vente, enregistrée dans la table `opportunites` (origine `apprentissage_vente`), avec :
+  - prix et raisons de la vente ;
+  - évolution du cours après 5 min, 30 min, 1 h, 4 h et 24 h ;
+  - pertes évitées et bénéfices manqués ;
+  - faux signal ;
+  - rachat éventuel et gain en quantité du cycle, ou avantage face à la conservation.
+- **Mode : OBSERVATION seulement.** Aucune vente ni aucun rachat n'est exécuté et aucune protection réelle n'est modifiée.
+  Les décisions sont journalisées : chaque vente ou réduction, les autres changements au plus une fois par minute. Elles
+  sont comparées au résultat réel des règles actuelles et affichées dans le Radar.
+
+**Étude** (`scripts/etude_sorties_dynamiques.py`, 30/11/2026) :
+- transactions publiques réelles de Bitvavo à la seconde, nouvelles cotations ;
+- **mêmes entrées** pour les trois configurations : trois méthodes d'anticipation, plus des entrées **aléatoires** pour
+  juger les sorties indépendamment de la qualité des entrées ;
+- étude sur 60 % des cotations, vérification sur les 40 % inédites ;
+- exécution à la première transaction au moins 2 s après la décision, frais et glissement inclus ;
+- critère « carnet » non testable sur l'historique.
+
+Toutes entrées confondues, « étude → inédites » :
+
+| Configuration | Opérations | Net moyen / opération | Écart avec l'actuel (IC 95 %) | Facteur de profit | Perte max. cumulée | Bénéfices préservés (gain max ≥ 2 %) | Frais supplémentaires | Rachats (perdants) |
+|---|---|---|---|---|---|---|---|---|
+| Sorties actuelles | 2 021 → 1 694 | −1,74 % → −1,63 % | — | 0,18 → 0,25 | −35,2 → −27,5 | +0,61 % → +0,82 % | — | — |
+| **Sorties dynamiques** | idem | **−1,65 % → −1,47 %** | **+0,09 pt [+0,03 ; +0,15] → +0,15 pt [+0,03 ; +0,28]** | 0,15 → 0,25 | **−33,4 → −25,0** | +0,17 % → +0,56 % | −0,01 pt (moins d'ordres) | — |
+| Dynamiques + rachat | idem | −2,03 % → −1,81 % | −0,29 pt [−0,39 ; −0,19] → −0,18 pt [−0,32 ; −0,04] | 0,14 → 0,22 | −41,1 → −30,7 | +0,03 % → +0,32 % | +0,12 à +0,13 pt | 519 → 457 (88 % → 85 % perdants) |
+
+Après une vente dynamique (31 à 33 % des positions) :
+- le cours continue en moyenne de baisser : −0,3 % après 1 h, −0,8 % après 4 h, −2 % à −5 % après 24 h ;
+- pertes évitées dans l'heure : 1,7 % à 2,1 % en moyenne ;
+- bénéfices manqués dans l'heure : 1,4 % à 1,8 % en moyenne ;
+- faux signaux de retournement : 20 % à 24 % des ventes.
+
+**Conclusions.**
+1. Les **sorties dynamiques améliorent légèrement mais significativement** le résultat : environ +0,1 à +0,15 point par
+   opération, avec un IC à 95 % positif sur l'étude **et** sur les données inédites. Elles réduisent aussi la perte
+   maximale cumulée (−5 à −9 %) et ne coûtent pas de frais supplémentaires. En contrepartie, elles **coupent une partie
+   des gagnants** (bénéfices préservés plus faibles, moins d'opérations gagnantes).
+2. Elles **ne rendent pas les stratégies rentables** : le résultat net reste négatif, car le défaut vient des entrées et des
+   coûts, pas des sorties.
+3. Le **réinvestissement est défavorable** : 85 à 88 % des rachats perdent, il ajoute des frais et aggrave la perte
+   maximale. Il reste **désactivé**, en observation seulement.
+4. Prochaine étape, sous réserve de l'autorisation du propriétaire : confirmer en observation prospective sur les positions
+   réelles du portefeuille fictif, avec le carnet en direct (critère non testé historiquement). Aucune activation
+   automatique.
+
+**Limites restantes.**
+- Le carnet d'ordres historique est indisponible.
+- L'étude porte sur de nouvelles cotations, très volatiles, et pas sur les stratégies historiques du moteur, qui opèrent
+  sur des bougies de 4 h.
+- La sortie réelle utilisée dans la comparaison en direct est approchée par le dernier bid connu.
+- Un seul cycle de rachat est suivi en direct (deux dans l'étude).
+- Les fiches à 24 h exigent que le marché reste suivi par le WebSocket : sinon l'horizon est noté « non disponible ».
