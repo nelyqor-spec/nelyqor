@@ -24,7 +24,7 @@ T0 = 1_770_000_000_000 // 3_600_000 * 3_600_000  # début d'heure UTC
 def test_agregation_1_5_10_30_60_min_sans_invention_et_bougie_en_cours():
     mins = [Bougie(T0 + i * MIN_MS, 100 + i, 101 + i, 99 + i, 100.5 + i, 1) for i in range(60) if i not in (7, 8)]
     now = T0 + 59 * MIN_MS + 30_000                       # la 60e minute est EN COURS
-    for n, attendu in ((5, 12), (10, 6), (30, 2), (60, 1)):
+    for n, attendu in ((3, 20), (5, 12), (10, 6), (30, 2), (60, 1)):
         b = agreger(mins, n, now)
         assert len(b) == attendu, n
         assert all(x["t"] % (n * MIN_MS) == 0 for x in b)  # alignées sur l'heure UTC
@@ -67,7 +67,7 @@ def test_analyse_a_la_seconde_metriques_et_donnees_perimees():
     assert a is not None
     assert a["var_60s"] > 0.02 and a["acceleration"] > 0 and a["pression_acheteuse_30s"] > 0.6
     assert a["afflux_transactions"] > 2 and a["desequilibre_carnet"] > 0.1 and a["spread_bps"] == pytest.approx(10, rel=0.01)
-    assert set(a["tendances"]) == {"1m", "5m", "10m", "30m", "1h"} and a["liquidite_eur_1pct"] > 0
+    assert set(a["tendances"]) == {"3m", "5m", "10m", "30m", "1h"} and a["liquidite_eur_1pct"] > 0
     assert analyser(e, t + 11_000) is None                 # carnet de plus de 10 s : aucune analyse sur données périmées
     hf = AnalyseurHF()
     hf.marches["X-EUR"] = e

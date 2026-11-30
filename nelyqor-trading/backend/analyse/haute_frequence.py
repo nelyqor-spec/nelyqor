@@ -19,7 +19,9 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any
 
-UNITES_MIN = (1, 5, 10, 30, 60)
+# Correction du PATCH 14 : temporalités DÉCISIONNELLES 3, 5, 10, 30 min et 1 h (le 1 min n'est plus une temporalité de
+# décision ; les bougies 1 min réelles restent la matière première de toutes les autres)
+UNITES_MIN = (3, 5, 10, 30, 60)
 MIN_MS = 60_000
 
 
