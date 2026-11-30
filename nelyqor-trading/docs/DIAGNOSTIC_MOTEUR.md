@@ -415,3 +415,60 @@ bilan restent corrigés des apports. Capital, positions, historique et profil Ag
 Tests : `tests/test_patch11_synchro.py` (7 tests, dont l'incident PUMP reproduit et l'apport de 500 €). Deux attentes de
 la phase 7 sont mises à jour : avant, un total périmé était affiché avec un écart ; désormais il n'est plus affiché comme
 actuel. Suite complète : 942 réussis, 1 ignoré.
+
+## PATCH 12 — Fluidité de l'application iPhone (aucun changement du moteur, des stratégies ni de l'authentification)
+
+**Cause du délai (≈ 2 s).** `go()` appelait `render()`, qui **attendait toutes les réponses du serveur** (4 à 7 requêtes
+selon l'onglet, certaines enchaînées) avant d'afficher quoi que ce soit. Les mêmes données étaient rechargées à chaque
+visite, et deux rendus pouvaient se croiser.
+
+**Corrections (frontend/app.js).**
+- **Couche réseau :**
+  - une requête identique en cours est partagée (aucun doublon) ;
+  - les dernières réponses sont gardées **en mémoire seulement**. La page s'affiche aussitôt, puis est relue en
+    arrière-plan si elle a plus de 8 s ; un bandeau indique l'âge (« Données d'il y a … s — actualisation… ») ;
+  - aucune donnée ancienne n'est présentée comme actuelle ;
+  - toute commande vide le cache, la déconnexion aussi ;
+  - jamais de cache pour la session, le sel de signature, l'état des commandes et les exports.
+- **Navigation :**
+  - l'onglet réagit immédiatement, avec un retour visuel à la pression ;
+  - un squelette s'affiche après 90 ms si aucune donnée n'est encore en mémoire ;
+  - un rendu plus récent annule toujours un rendu plus ancien ;
+  - la page n'est reconstruite que si son contenu a changé ;
+  - la position de défilement est conservée par onglet, et le zoom des graphiques aussi (PATCH 10) ;
+  - aucune mise à jour automatique pendant une saisie, une feuille ouverte ou le plein écran.
+- **Préchargement** des pages principales, une seule fois, une requête à la fois, 1,5 s après le premier affichage.
+- **Commandes :**
+  - affichage immédiat (« Envoi au robot… », puis « en attente de la confirmation du moteur ») ; **jamais** « Fait »
+    avant la confirmation ;
+  - double pression ignorée ;
+  - une même commande n'est jamais envoyée deux fois en parallèle ;
+  - l'**arrêt d'urgence** n'est jamais bloqué et sa fenêtre de confirmation n'est jamais écrasée par une autre commande,
+    dont le résultat s'affiche alors dans une notification discrète. C'était un défaut révélé par le test.
+
+**Mesures** (`scripts/perf_pwa.cjs` : iPhone 13 simulé, processeur ralenti ×4, 4G simulée : 170 ms aller-retour,
+300 ms de traitement serveur, 9 Mbit/s ; API simulée avec les données de démo) — délai entre la pression sur l'onglet et
+l'affichage du contenu :
+
+| Onglet | Avant (1re / 2e visite) | Après (1re / 2e visite) |
+|---|---|---|
+| Marchés | 520 / 501 ms | 22 / 15 ms |
+| Actus | 507 / 494 ms | 507* / 18 ms |
+| Stratégies | 519 / 510 ms | 20 / 16 ms |
+| IA | 488 / 486 ms | 99** / 8 ms |
+| Réglages | 976 / 964 ms | 10 / 15 ms |
+| Accueil | 512 / 502 ms | 35 / 19 ms |
+
+Réaction de l'onglet à la pression : moins de 11 ms avant comme après.
+
+\* Préchargement d'Actus pas encore arrivé lors de la toute première visite : un squelette s'affiche à 90 ms.
+\*\* Squelette affiché, puis contenu dès l'arrivée des données.
+
+**Parcours iPhone** (`scripts/fonctionnel_pwa.cjs`) : vérifié sans aucune erreur JavaScript.
+- les 6 onglets, la fiche de position et ses 4 onglets ;
+- le défilement retrouvé (600 px) ;
+- la commande « en attente du moteur », puis « Fait » après confirmation seulement ;
+- la double pression : un seul envoi ;
+- l'arrêt d'urgence envoyé pendant une autre commande.
+
+Tests : `tests/test_patch12_fluidite.py`. Suite complète : 945 réussis, 1 ignoré.

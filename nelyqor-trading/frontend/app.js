@@ -1,11 +1,11 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261203-1";
-import { ICON, LOGO } from "./icons.js?v=20261203-1";
-import { signCommand } from "./sig.js?v=20261203-1";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, nbBougies, nomStrategie, periodePossible, prixFmt, scenarios } from "./position.js?v=20261203-1";
-import { IMPACT, IMPORTANCE, MAJORS_N, PERIODES, badgeColor, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261203-1";
-import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261203-1";
+import { DEMO } from "./demo.js?v=20261204-1";
+import { ICON, LOGO } from "./icons.js?v=20261204-1";
+import { signCommand } from "./sig.js?v=20261204-1";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, nbBougies, nomStrategie, periodePossible, prixFmt, scenarios } from "./position.js?v=20261204-1";
+import { IMPACT, IMPORTANCE, MAJORS_N, PERIODES, badgeColor, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261204-1";
+import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261204-1";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -24,8 +24,17 @@ let NOMS = null;
 const store = { get(k, d) { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch (_) { return d; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) { /* privé */ } } };
 const ui = { mFiltre: "tous", mQ: "", mOpen: new Set(), mData: null, nFiltre: "toutes", nData: null, nOpen: new Set(), held: [] };
 
-async function api(path, opts = {}) {
-  if (demo) return DEMO(path);
+// PATCH 12 — couche réseau : (1) une requête identique en cours est PARTAGÉE (aucun doublon) ; (2) les dernières
+// réponses sont gardées EN MÉMOIRE (jamais sur le disque) pour afficher une page immédiatement, puis la relire en
+// arrière-plan ; leur âge est affiché (« données d'il y a … — actualisation ») : rien de périmé n'est présenté comme
+// actuel. Toute commande (POST) vide ce cache. Session, sel de signature, état des commandes et exports : jamais en cache.
+const CACHE = new Map(), EN_VOL = new Map();
+const FRAIS_MS = 8000;          // au-delà, une donnée affichée depuis le cache est relue en arrière-plan et signalée
+const SANS_CACHE = [/^\/api\/commands\//, /^\/api\/command_salt/, /^\/api\/export\//, /^\/api\/session/];
+let rapide = false;             // pendant la construction d'une page : réponses en mémoire acceptées
+let aRelire = [];               // relectures déclenchées par la page en cours de construction
+let ageAffiche = 0;             // âge de la donnée la plus ancienne affichée depuis le cache (ms)
+async function reseau(path, opts = {}) {
   const r = await fetch(path, {
     credentials: "same-origin", ...opts,
     headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf, ...(opts.headers || {}) },
@@ -35,6 +44,26 @@ async function api(path, opts = {}) {
   const body = ct.includes("json") ? await r.json() : await r.text();
   if (!r.ok) throw new Error(body.error || r.statusText);
   return body;
+}
+function charger(path) {
+  if (EN_VOL.has(path)) return EN_VOL.get(path);
+  const pr = reseau(path).then((d) => { CACHE.set(path, { t: Date.now(), d }); return d; }).finally(() => EN_VOL.delete(path));
+  EN_VOL.set(path, pr);
+  return pr;
+}
+async function api(path, opts = {}) {
+  if (demo) return DEMO(path);
+  if (opts.method && opts.method !== "GET") {
+    try { return await reseau(path, opts); } finally { CACHE.clear(); }  // l'état a pu changer : tout est à relire
+  }
+  if (opts.frais || SANS_CACHE.some((rx) => rx.test(path))) return reseau(path, opts);
+  const c = CACHE.get(path);
+  if (rapide && c) {
+    const age = Date.now() - c.t;
+    if (age > FRAIS_MS) { aRelire.push(charger(path)); ageAffiche = Math.max(ageAffiche, age); }
+    return structuredClone(c.d);
+  }
+  return structuredClone(await charger(path));
 }
 const post = (p, b = {}) => api(p, { method: "POST", body: JSON.stringify(b) });
 
@@ -76,7 +105,7 @@ async function signed(command, fields, phrase, password) {
 
 async function waitCommand(id) {
   for (let i = 0; i < 30; i++) {
-    const c = await api(`/api/commands/${id}`);
+    const c = await api(`/api/commands/${id}`, { frais: true });
     if (c.status === "done") return c.result;
     await new Promise((r) => setTimeout(r, 1500));
   }
@@ -204,9 +233,9 @@ function bindPosition() {
 async function rafraichirPosition(complet) {
   if (tab !== "position" || !ui.pos || !$("#sheet").hidden) return;
   try {
-    const p = await api(`/api/positions/${encodeURIComponent(ui.pos)}/prix`);
+    const p = await api(`/api/positions/${encodeURIComponent(ui.pos)}/prix`, { frais: true });
     if (p && p.direct) ui.posDirect = p.direct;
-    if (complet) ui.posData = await api(`/api/positions/${encodeURIComponent(ui.pos)}`);
+    if (complet) ui.posData = await api(`/api/positions/${encodeURIComponent(ui.pos)}`, { frais: true });
   } catch (_) { return; }
   const u = ui.posUnite || "15m";
   if (ui.posChart && $("#pos-chart")) {
@@ -834,7 +863,11 @@ function showRecovery(codes, note) {
 }
 
 function bindSecurity() {
-  const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = () => run(fn); };
+  const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = async () => {
+    if (el.dataset.occupe) return;  // PATCH 12 : pas de double pression
+    el.dataset.occupe = "1"; el.setAttribute("aria-busy", "true");
+    try { await run(fn); } finally { delete el.dataset.occupe; el.removeAttribute("aria-busy"); }
+  }; };
   on("btn-2fa-on", async () => {
     sheet(`<h2>Activer la double authentification</h2><input id="tfa-pw" type="password" placeholder="Mot de passe" autocomplete="current-password">
       <button class="btn primary" id="tfa-next">Continuer</button>`, "Annuler");
@@ -867,7 +900,16 @@ function bindSecurity() {
   }); });
 }
 
+// PATCH 12 : chaque ouverture de la feuille a un numéro ; une commande en attente ne met à jour QUE sa propre feuille
+// (une feuille ouverte entre-temps — confirmation de l'arrêt d'urgence notamment — n'est jamais écrasée)
+let feuilleNo = 0;
+function toast(html) {
+  let t = $("#toast");
+  if (!t) { t = document.createElement("div"); t.id = "toast"; t.setAttribute("role", "status"); document.body.appendChild(t); }
+  t.innerHTML = html; t.hidden = false; clearTimeout(toast.h); toast.h = setTimeout(() => { t.hidden = true; }, 6000);
+}
 function sheet(html, close = "Fermer") {
+  feuilleNo++;
   const s = $("#sheet"); s.innerHTML = `<div role="dialog" aria-modal="true">${html}<button class="btn" id="sheet-close">${esc(close)}</button></div>`; s.hidden = false;
   $("#sheet-close").onclick = () => { s.hidden = true; };
 }
@@ -890,20 +932,82 @@ function askStop(cmd) {
   $("#stop-confirm").onclick = () => { sheet(`<p>Envoi de l'arrêt d'urgence au robot…</p>`); run(() => cmd("/api/control/emergency_stop")); };
 }
 
+const cmdsEnCours = new Set();
 async function run(fn) { try { await fn(); } catch (e) { if (e.message !== "auth") sheet(`<p class="bad">${esc(e.message)}</p>`); } }
 
-function go(t) { tab = t; render(); window.scrollTo(0, 0); }
-
-async function render() {
-  const nav = tab === "capital" || tab === "position" ? "accueil" : tab;
+// PATCH 12 — navigation : l'onglet réagit à la pression (< 100 ms), la page s'affiche aussitôt depuis les dernières
+// données en mémoire (avec leur âge), puis se met à jour SANS être reconstruite si rien n'a changé ; la position de
+// défilement de chaque onglet est conservée ; un rendu plus récent annule toujours un rendu plus ancien.
+const scrollPar = {};
+let dernierHtml = "";
+let generation = 0;
+function go(t) {
+  if (tab !== t) scrollPar[tab] = window.scrollY;
+  tab = t;
+  render({ nav: true });
+}
+function utilisateurOccupe() {
+  const a = document.activeElement;
+  return !$("#sheet").hidden || (a && a.closest && a.closest("#view") && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))
+    || !!document.querySelector(".pos-chart-wrap.fs");
+}
+async function render(o = {}) {
+  const gen = ++generation, t = tab;
+  const nav = t === "capital" || t === "position" ? "accueil" : t;
   document.querySelectorAll(".tabs [data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === nav));
-  try { $("#view").innerHTML = await views[tab](); } catch (e) { if (e.message !== "auth") $("#view").innerHTML = `<div class="card bad">Erreur : ${esc(e.message)}</div>`; return; }
-  bind();
+  const attente = o.nav ? setTimeout(() => { if (gen === generation) { dernierHtml = ""; $("#view").innerHTML = `<div class="card squelette" aria-busy="true"><span></span><span></span><span></span></div>`; window.scrollTo(0, 0); } }, 90) : null;
+  rapide = !o.frais; aRelire = []; ageAffiche = 0;
+  let html;
+  try { html = await views[t](); } catch (e) {
+    clearTimeout(attente); rapide = false;
+    if (gen === generation && e.message !== "auth") { dernierHtml = ""; $("#view").innerHTML = `<div class="card bad">Erreur : ${esc(e.message)}</div>`; }
+    return;
+  }
+  clearTimeout(attente);
+  const relire = aRelire, age = ageAffiche; rapide = false;
+  if (gen !== generation) return;                          // une navigation plus récente a eu lieu : on l'ignore
+  if (relire.length) html = `<div class="fraicheur" id="fraicheur" role="status">Données d'il y a ${Math.round(age / 1000)} s — actualisation…</div>${html}`;
+  const v = $("#view"), y = o.nav ? (scrollPar[t] || 0) : window.scrollY;
+  if (dernierHtml !== html || !v.firstChild) { v.innerHTML = html; dernierHtml = html; bind(); }   // rien de changé : rien de reconstruit
+  window.scrollTo(0, y);
+  if (relire.length) Promise.allSettled(relire).then(() => {
+    if (gen === generation && tab === t && !utilisateurOccupe()) render({ frais: true });
+    else if (gen === generation) { const f = $("#fraicheur"); if (f) f.textContent = "Nouvelles données disponibles — elles s'afficheront à la prochaine action."; }
+  });
+  if (o.nav && !prechargeFait) { prechargeFait = true; setTimeout(precharger, 1500); }
+}
+// PATCH 12 — préchargement raisonnable (une seule fois, en arrière-plan, une requête à la fois) des pages principales
+let prechargeFait = false;
+async function precharger() {
+  if (demo) return;
+  for (const p of ["/api/markets", "/api/actualites", "/api/robot", "/api/laboratoire", "/api/mises_a_jour", "/api/compte"]) {
+    if (!CACHE.has(p)) { try { await charger(p); } catch (_) { /* réseau : la page chargera à la demande */ } }
+  }
 }
 
 function bind() {
-  const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = () => run(fn); };
-  const cmd = async (path, body) => { const r = await post(path, body); const res = demo ? r : await waitCommand(r.command_id); sheet(`<p>${res.ok ? "✔ Fait" : "✖ Refusé"}</p>${(res.reasons || []).map((x) => `<p class="reason">${esc(x)}</p>`).join("")}${res.note ? `<p class="mute">${esc(res.note)}</p>` : ""}`); render(); };
+  const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = async () => {
+    if (el.dataset.occupe) return;  // PATCH 12 : pas de double pression
+    el.dataset.occupe = "1"; el.setAttribute("aria-busy", "true");
+    try { await run(fn); } finally { delete el.dataset.occupe; el.removeAttribute("aria-busy"); }
+  }; };
+  const cmd = async (path, body) => {
+    // PATCH 12 : une même commande n'est jamais envoyée deux fois en parallèle (double pression) ; l'arrêt d'urgence,
+    // prioritaire, n'est jamais bloqué par une autre commande en cours
+    if (path !== "/api/control/emergency_stop" && cmdsEnCours.has(path)) return;
+    cmdsEnCours.add(path);
+    try {
+      sheet(`<p class="attente" aria-busy="true">⏳ Envoi au robot…</p>`);
+      let mien = feuilleNo;
+      const aMoi = () => mien === feuilleNo && !$("#sheet").hidden;
+      const r = await post(path, body);
+      if (!demo && aMoi()) { sheet(`<p class="attente" aria-busy="true">⏳ Commande reçue par le serveur — en attente de la confirmation du moteur…</p><p class="mute">Rien n'est considéré comme fait tant que le moteur ne l'a pas confirmé.</p>`); mien = feuilleNo; }
+      const res = demo ? r : await waitCommand(r.command_id);
+      const txt = `<p>${res.ok ? "✔ Fait" : "✖ Refusé"}</p>${(res.reasons || []).map((x) => `<p class="reason">${esc(x)}</p>`).join("")}${res.note ? `<p class="mute">${esc(res.note)}</p>` : ""}`;
+      if (aMoi()) sheet(txt); else toast(txt);  // une autre feuille (ex. arrêt d'urgence) est ouverte : on ne l'écrase pas
+    } finally { cmdsEnCours.delete(path); }
+    render({ frais: true });
+  };
   document.querySelectorAll("#btn-stop").forEach((b) => { b.onclick = () => askStop(cmd); });
   $("#fab-stop").onclick = () => askStop(cmd);
   document.querySelectorAll("[data-goto]").forEach((b) => { b.onclick = () => go(b.dataset.goto); });
@@ -1018,6 +1122,7 @@ function bind() {
 }
 
 function showLogin() {
+  CACHE.clear(); generation++; dernierHtml = "";  // PATCH 12 : aucune donnée en mémoire après une déconnexion
   $("#tabs").hidden = true; $("#mode").innerHTML = ""; $("#mode").className = "mode";
   $("#view").innerHTML = `<div class="login"><span class="logo">${LOGO}</span><h1>Nelyqor</h1><div class="tagline">Trading crypto assisté par IA</div>
     <div class="card">
@@ -1039,10 +1144,10 @@ function start() {
   $("#tabs").hidden = false;
   document.querySelectorAll(".tabs [data-tab]").forEach((b) => { b.onclick = () => go(b.dataset.tab); });
   render();
-  setInterval(() => { if (tab === "accueil" && $("#sheet").hidden) render(); }, 30000);
+  setInterval(() => { if (tab === "accueil" && !utilisateurOccupe()) render(); }, 30000);  // relit en arrière-plan, ne reconstruit que si changé
   setInterval(() => rafraichirPosition(false), 10000);  // PATCH 10 : cours en direct (léger)
   setInterval(() => rafraichirPosition(true), 60000);   // bougies : mise à jour sans réinitialiser zoom ni position
-  setInterval(() => { if (tab === "reglages" && ui.majEnCours && $("#sheet").hidden) render(); }, 5000);  // progression
+  setInterval(() => { if (tab === "reglages" && ui.majEnCours && !utilisateurOccupe()) render({ frais: true }); }, 5000);  // progression
 }
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
