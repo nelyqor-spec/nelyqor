@@ -7,6 +7,8 @@ Sorties actuelles : stop initial / suiveur / moitié à +4 % / 2 h (backend/stra
 Sorties dynamiques : les MÊMES protections (jamais abaissées) + backend/execution/sortie_dynamique, exécutées à la
 première transaction >= 2 s après la décision, frais 0,25 % et glissement 0,5 % par ordre. Carnet historique
 indisponible : le critère « carnet » et le support d'une heure ne sont pas évalués ici (observation prospective).
+Troisième configuration (complément) : sorties dynamiques + RÉINVESTISSEMENT (Rachat : stabilisation, retour
+des acheteurs, reprise, prix de rachat < prix de vente − frais et glissement ; au plus 2 cycles).
 Étude 60 % / inédites 40 % (chronologique) ; aucun ajustement des règles.
 """
 from __future__ import annotations
@@ -26,7 +28,14 @@ import numpy as np  # noqa: E402
 from etude_anticipation import HEURE, transactions_heure  # noqa: E402
 from etude_evenementielle import stats  # noqa: E402
 
-from backend.execution.sortie_dynamique import Mesures, SuiviDynamique  # noqa: E402
+from backend.execution.sortie_dynamique import (  # noqa: E402
+    CYCLES_MAX,
+    FENETRE_RACHAT_S,
+    HORIZONS_S,
+    Mesures,
+    Rachat,
+    SuiviDynamique,
+)
 from backend.strategies.anticipation import (  # noqa: E402
     FRAIS,
     GLISS,
@@ -51,41 +60,76 @@ def _tendance(px: np.ndarray, j: int, abs_s: int, n_min: int) -> str:
     return "haussière" if pente > 0.002 else "baissière" if pente < -0.002 else "plate"
 
 
+CONFIGS = ("actuel", "dynamique", "dynamique+rachat")
+
+
+def _mesures(g: dict[str, np.ndarray], f: dict[str, np.ndarray], j: int, debut_s: int) -> Mesures:
+    abs_s = debut_s + j
+    return Mesures(prix=float(g["px"][j]), pression=_nan(f["pression"][j]), r10=_nan(f["r10"][j]), r60=_nan(f["r60"][j]),
+                   r300=_nan(f["r300"][j]), sigma=_nan(f["sigma"][j]),
+                   tendances={"3m": _tendance(g["px"], j, abs_s, 3), "5m": _tendance(g["px"], j, abs_s, 5)})
+
+
 def rejouer(g: dict[str, np.ndarray], f: dict[str, np.ndarray], k: int, sigma: float, debut_s: int,
-            dynamique: bool) -> dict[str, Any] | None:
+            mode: str) -> dict[str, Any] | None:
+    """Une entrée rejouée selon une configuration. Les protections actuelles s'appliquent TOUJOURS (jamais abaissées)."""
     n, avec = len(g["px"]), g["nb"] > 0
-    pos = PositionVirt.ouvrir("x", "x", float(g["ouv"][k]), sigma, debut_s + k)
-    suivi = SuiviDynamique(pos.e, pos.stop)
-    ordres, attente, raison_dyn = 2, None, None   # attente : (seconde d'exécution, part à vendre)
-    for j in range(k + 1, n):
-        if not avec[j]:
-            continue
-        if attente is not None and j >= attente[0]:
-            part = attente[1]
-            px = g["ouv"][j] * (1 - GLISS)
-            if part >= 1:
-                return {"net": pos.net(px), "fin": j, "ordres": ordres, "raison": raison_dyn, "dyn": True, "sortie": px}
-            pos.recu += pos.q * part * px * (1 - FRAIS)
-            pos.q *= 1 - part
-            ordres += 1
-            attente = None
-        partiel_avant = pos.partiel
-        fin = pos.seconde(debut_s + j, g["ouv"][j], g["haut"][j], g["bas"][j], g["px"][j])
-        if pos.partiel and not partiel_avant:
-            ordres += 1
-        if fin is not None:
-            return {"net": pos.net(fin[0]), "fin": j, "ordres": ordres, "raison": fin[1], "dyn": False, "sortie": fin[0]}
-        if dynamique and attente is None:
-            abs_s = debut_s + j
-            m = Mesures(prix=float(g["px"][j]), pression=_nan(f["pression"][j]), r10=_nan(f["r10"][j]),
-                        r60=_nan(f["r60"][j]), r300=_nan(f["r300"][j]), sigma=_nan(f["sigma"][j]),
-                        tendances={"3m": _tendance(g["px"], j, abs_s, 3), "5m": _tendance(g["px"], j, abs_s, 5)})
-            suivi.stop = max(suivi.stop, pos.stop)
-            d = suivi.evaluer(m, valeur_eur=100.0 * pos.q, minimum_eur=5.0)
-            pos.stop = max(pos.stop, d.stop)                    # protections : jamais abaissées
-            if d.action in ("vendre", "reduire"):
-                attente, raison_dyn = (j + LATENCE_S, 1.0 if d.action == "vendre" else 0.5), d.raisons[0]
-    return None
+    mult, ordres, cycles, erreurs, vente1, t_ent, sig, fin_j = 1.0, 0, 0, 0, None, k, sigma, k
+    while True:
+        pos = PositionVirt.ouvrir("x", "x", float(g["ouv"][t_ent]), sig, debut_s + t_ent)
+        suivi = SuiviDynamique(pos.e, pos.stop)
+        ordres += 1
+        attente, leg = None, None
+        for j in range(t_ent + 1, n):
+            if not avec[j]:
+                continue
+            if attente is not None and j >= attente[0]:
+                px = g["ouv"][j] * (1 - GLISS)
+                ordres += 1
+                if attente[1] >= 1:
+                    leg = (pos.net(px), j, True)
+                    break
+                pos.recu += pos.q * attente[1] * px * (1 - FRAIS)
+                pos.q *= 1 - attente[1]
+                attente = None
+            partiel_avant = pos.partiel
+            fin = pos.seconde(debut_s + j, g["ouv"][j], g["haut"][j], g["bas"][j], g["px"][j])
+            if pos.partiel and not partiel_avant:
+                ordres += 1
+            if fin is not None:
+                ordres += 1
+                leg = (pos.net(fin[0]), j, False)
+                break
+            if mode != "actuel" and attente is None:
+                suivi.stop = max(suivi.stop, pos.stop)
+                d = suivi.evaluer(_mesures(g, f, j, debut_s), valeur_eur=100.0 * pos.q, minimum_eur=5.0)
+                pos.stop = max(pos.stop, d.stop)
+                if d.action in ("vendre", "reduire"):
+                    attente = (j + LATENCE_S, 1.0 if d.action == "vendre" else 0.5)
+        if leg is None:
+            if cycles == 0:
+                return None
+            leg = (pos.net(float(g["px"][-1]) * (1 - GLISS)), n - 1, False)   # fin des données : clôture au dernier prix
+        net, fin_j, dyn = leg
+        if cycles > 0 and net < 0:
+            erreurs += 1
+        mult *= 1 + net
+        if dyn and vente1 is None:
+            vente1 = (fin_j, float(g["ouv"][fin_j]))
+        if not (mode == "dynamique+rachat" and dyn and cycles < CYCLES_MAX):
+            break
+        r = Rachat(float(g["ouv"][fin_j]), debut_s + fin_j)
+        achat = next((jj for jj in range(fin_j + 1, min(n, fin_j + FENETRE_RACHAT_S))
+                      if avec[jj] and r.evaluer(_mesures(g, f, jj, debut_s), debut_s + jj)[0]), None)
+        if achat is None:
+            break
+        kk = achat + LATENCE_S
+        while kk < n and not avec[kk]:
+            kk += 1
+        if kk >= n - 1:
+            break
+        cycles, t_ent, sig = cycles + 1, kk, _nan(f["sigma"][achat]) or sigma
+    return {"net": mult - 1, "fin": fin_j, "ordres": ordres, "rachats": cycles, "erreurs_rachat": erreurs, "vente1": vente1}
 
 
 def _nan(x: float) -> float | None:
@@ -109,16 +153,19 @@ def comparer(g: dict[str, np.ndarray], f: dict[str, np.ndarray], entrees: dict[s
             if k >= n - 1:
                 break
             s = float(f["sigma"][i])
-            a, d = rejouer(g, f, k, s, debut_s, False), rejouer(g, f, k, s, debut_s, True)
-            if a is None or d is None:
+            r = {cfg: rejouer(g, f, k, s, debut_s, cfg) for cfg in CONFIGS}
+            if any(v is None for v in r.values()):
                 break
-            hmax = np.nanmax(g["haut"][k:a["fin"] + 1]) / (g["ouv"][k] * (1 + GLISS)) - 1
-            apres = g["haut"][d["fin"] + 1:d["fin"] + 3601]
-            out.append({"t": (debut_s + k) * 1000, "marche": marche, "methode": meth, "net_actuel": a["net"],
-                        "net_dyn": d["net"], "ordres_actuel": a["ordres"], "ordres_dyn": d["ordres"],
-                        "anticipee": d["dyn"], "gain_max": float(hmax),
-                        "prematuree": bool(d["dyn"] and d["net"] < a["net"] and len(apres) and np.nanmax(apres) >= d["sortie"] * 1.03),
-                        "raison_dyn": d["raison"]})
+            a = r["actuel"]
+            o: dict[str, Any] = {"t": (debut_s + k) * 1000, "marche": marche, "methode": meth,
+                                 "gain_max": float(np.nanmax(g["haut"][k:a["fin"] + 1]) / (g["ouv"][k] * (1 + GLISS)) - 1)}
+            for cfg, v in r.items():
+                o[cfg] = {"net": v["net"], "ordres": v["ordres"], "rachats": v["rachats"], "erreurs_rachat": v["erreurs_rachat"]}
+            v1 = r["dynamique"]["vente1"]
+            if v1 is not None:                      # apprentissage : évolution du cours après la vente dynamique
+                j, pv = v1
+                o["evolution"] = {str(h): (float(g["px"][j + h]) / pv - 1) if j + h < n else None for h in HORIZONS_S}
+            out.append(o)
             i = a["fin"] + PAUSE_S
             if i >= n:
                 break
@@ -129,21 +176,32 @@ def resume(ops: list[dict[str, Any]]) -> dict[str, Any]:
     if not ops:
         return {"operations": 0}
     n = len(ops)
-    a, d = [o["net_actuel"] for o in ops], [o["net_dyn"] for o in ops]
-    diff = [y - x for x, y in zip(a, d, strict=True)]
-    gagnantes = [o for o in ops if o["gain_max"] >= 0.02]
-    sa, sd = stats(a), stats(d)
-    return {"operations": n, "actuel": {k: sa[k] for k in ("moyenne_nette", "ic95", "facteur_profit", "gagnantes")},
-            "dynamique": {k: sd[k] for k in ("moyenne_nette", "ic95", "facteur_profit", "gagnantes")},
-            "difference_moyenne": stats(diff)["moyenne_nette"], "difference_ic95": stats(diff)["ic95"],
-            "sorties_anticipees": round(sum(o["anticipee"] for o in ops) / n, 3),
-            "ventes_prematurees": round(sum(o["prematuree"] for o in ops) / n, 3),
-            "pertes_evitees": round(sum(max(0.0, y - x) for x, y in zip(a, d, strict=True) if x < 0) / n, 5),
-            "gains_abandonnes": round(sum(max(0.0, x - y) for x, y in zip(a, d, strict=True)) / n, 5),
-            "benefices_preserves_si_gain_2pct": (round(sum(o["net_dyn"] for o in gagnantes) / len(gagnantes), 5),
-                                                 round(sum(o["net_actuel"] for o in gagnantes) / len(gagnantes), 5))
-            if gagnantes else None,
-            "frais_supplementaires": round(sum((o["ordres_dyn"] - o["ordres_actuel"]) for o in ops) / n * FRAIS, 6)}
+    out: dict[str, Any] = {"operations": n}
+    gagn = [o for o in ops if o["gain_max"] >= 0.02]
+    for cfg in CONFIGS:
+        net = [o[cfg]["net"] for o in ops]
+        st = stats(net)
+        cum = pic = dd = 0.0
+        for o in sorted(ops, key=lambda x: x["t"]):
+            cum += o[cfg]["net"]
+            pic = max(pic, cum)
+            dd = min(dd, cum - pic)
+        diff = stats([o[cfg]["net"] - o["actuel"]["net"] for o in ops])
+        rach = sum(o[cfg]["rachats"] for o in ops)
+        out[cfg] = {"moyenne_nette": st["moyenne_nette"], "ic95": st["ic95"], "facteur_profit": st["facteur_profit"],
+                    "gagnantes": st["gagnantes"], "perte_max_cumulee": round(dd, 4),
+                    "ecart_vs_actuel": diff["moyenne_nette"], "ecart_ic95": diff["ic95"],
+                    "benefices_preserves_si_gain_2pct": round(sum(o[cfg]["net"] for o in gagn) / len(gagn), 5) if gagn else None,
+                    "frais_supplementaires": round(sum(o[cfg]["ordres"] - o["actuel"]["ordres"] for o in ops) / n * FRAIS, 6),
+                    "rachats": rach, "erreurs_rachat": round(sum(o[cfg]["erreurs_rachat"] for o in ops) / rach, 3) if rach else None}
+    ev = [o["evolution"] for o in ops if "evolution" in o]
+    h1 = [e["3600"] for e in ev if e["3600"] is not None]
+    out["ventes_dynamiques"] = {"part": round(len(ev) / n, 3), "pertes_evitees_1h": round(sum(max(0.0, -x) for x in h1) / len(h1), 5) if h1 else None,
+                                "benefices_manques_1h": round(sum(max(0.0, x) for x in h1) / len(h1), 5) if h1 else None,
+                                "faux_signaux": round(sum(x >= 0.02 for x in h1) / len(h1), 3) if h1 else None,
+                                "evolution_moyenne": {str(h): (round(sum(x for x in v) / len(v), 5) if v else None)
+                                                      for h in HORIZONS_S for v in [[e[str(h)] for e in ev if e[str(h)] is not None]]}}
+    return out
 
 
 async def etudier(jours_max: int, heures: int, requetes: int) -> tuple[list[dict[str, Any]], list[tuple[int, str]]]:
@@ -203,29 +261,24 @@ def main() -> int:
     coupe = int(len(vus) * 0.6)
     groupes = {"etude": {m for _, m in vus[:coupe]}, "inedites": {m for _, m in vus[coupe:]}}
     meths = sorted({o["methode"] for o in ops})
-    res = {meth: {gr: resume([o for o in ops if o["methode"] == meth and o["marche"] in ms]) for gr, ms in groupes.items()}
-           for meth in [*meths, "toutes"] if meth}
-    for gr, ms in groupes.items():
-        res["toutes"][gr] = resume([o for o in ops if o["marche"] in ms])
-    raisons: dict[str, int] = {}
-    for o in ops:
-        if o["anticipee"]:
-            raisons[o["raison_dyn"]] = raisons.get(o["raison_dyn"], 0) + 1
+    res = {meth: {gr: resume([o for o in ops if (meth == "toutes" or o["methode"] == meth) and o["marche"] in ms])
+                  for gr, ms in groupes.items()} for meth in [*meths, "toutes"]}
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
-    Path(a.out).write_text(json.dumps({"cotations": len(vus), "resultats": res, "raisons_sorties_dynamiques": raisons},
-                                      indent=1, default=str))
+    Path(a.out).write_text(json.dumps({"cotations": len(vus), "resultats": res}, indent=1, default=str))
     print("cotations", len(vus))
     for k, v in res.items():
         for gr in ("etude", "inedites"):
             x = v[gr]
             if not x.get("operations"):
                 continue
-            print(f"{k:14} {gr:8} n={x['operations']:5} actuel={x['actuel']['moyenne_nette']:+.4f} PF={x['actuel']['facteur_profit']:.2f} "
-                  f"dyn={x['dynamique']['moyenne_nette']:+.4f} PF={x['dynamique']['facteur_profit']:.2f} "
-                  f"diff={x['difference_moyenne']:+.4f} ic=[{x['difference_ic95'][0]:+.4f},{x['difference_ic95'][1]:+.4f}] "
-                  f"anticip={x['sorties_anticipees']} prem={x['ventes_prematurees']} evitees={x['pertes_evitees']} "
-                  f"abandon={x['gains_abandonnes']} preserves={x['benefices_preserves_si_gain_2pct']} frais+={x['frais_supplementaires']}")
-    print("raisons", raisons)
+            print(f"{k:13} {gr:8} n={x['operations']:5} ventes_dyn={x['ventes_dynamiques']}")
+            for cfg in CONFIGS:
+                c = x[cfg]
+                print(f"   {cfg:17} moy={c['moyenne_nette']:+.4f} ic=[{c['ic95'][0]:+.4f},{c['ic95'][1]:+.4f}] "
+                      f"PF={c['facteur_profit']:.2f} gagn={c['gagnantes']} dd={c['perte_max_cumulee']} "
+                      f"ecart={c['ecart_vs_actuel']:+.4f} [{c['ecart_ic95'][0]:+.4f},{c['ecart_ic95'][1]:+.4f}] "
+                      f"preserves={c['benefices_preserves_si_gain_2pct']} frais+={c['frais_supplementaires']} "
+                      f"rachats={c['rachats']} erreurs={c['erreurs_rachat']}")
     return 0
 
 

@@ -125,12 +125,16 @@ class ObservateurSorties:
     journal: Any
     suivis: dict[str, dict[str, Any]] = field(default_factory=dict)       # "mode|marché" -> état
     comparaisons: list[dict[str, Any]] = field(default_factory=list)
+    apres_vente: dict[str, dict[str, Any]] = field(default_factory=dict)   # surveillance renforcée après une vente
+    apprentissage: list[dict[str, Any]] = field(default_factory=list)      # une fiche complète par vente (laboratoire)
+    expo: dict[str, Any] = field(default_factory=dict)
 
     def seconde(self, now: int, positions: dict[str, tuple[float, float, float, str]], photos: dict[str, dict[str, Any]],
                 minimum_eur: float = 5.0) -> None:
         """positions : "mode|marché" -> (prix d'entrée, quantité, stop actuel, stratégie)."""
         for cle in [c for c in self.suivis if c not in positions]:
             self._clore(cle, now)
+        scores: list[int] = []
         for cle, (entree, qte, stop, strat) in positions.items():
             mk = cle.split("|", 1)[1]
             p = photos.get(mk)
@@ -147,9 +151,14 @@ class ObservateurSorties:
                 continue
             d = s.evaluer(Mesures.depuis_photo(p), valeur_eur=qte * float(p["bid"]) * e["q"], minimum_eur=minimum_eur)
             px = float(p["bid"]) * (1 - GLISS)
+            scores.append(d.score)
             if d.action == "vendre":
                 e["recu"] += e["q"] * px * (1 - FRAIS)
                 e["q"] = 0.0
+                self.apres_vente[f"{cle}|{now}"] = {"marche": mk, "strategie": strat, "raisons": d.raisons,
+                                                    "rachat": Rachat(float(p["bid"]), now // 1000), "evolution": {},
+                                                    "prix_rachat": None, "t_rachat": None, "raisons_rachat": None,
+                                                    "vu_ms": now}
             elif d.action == "reduire":
                 e["recu"] += e["q"] * 0.5 * px * (1 - FRAIS)
                 e["q"] *= 0.5
@@ -163,6 +172,70 @@ class ObservateurSorties:
                               "conditions": {"bid": p["bid"], "stop_recommande": d.stop, "stop_actuel": stop,
                                              "plus_haut": s.pic, "entree": entree},
                               "raisons": d.raisons})
+        self._globale(now, photos, scores)
+        self._apres(now, photos)
+
+    def _globale(self, now: int, photos: dict[str, dict[str, Any]], scores: list[int]) -> None:
+        x = exposition(photos, scores)
+        if x["recommandation"] != self.expo.get("recommandation") and now - self.expo.get("journal_ms", -10**15) >= 600_000:
+            self.journal({"id": f"expo-{now}", "ts": now, "marche": "PORTEFEUILLE", "origine": "exposition_globale",
+                          "statut": "recommandation", "mode": "observation", "score": x["positions_en_retournement"],
+                          "conditions": x, "raisons": [x["recommandation"]]})
+            x["journal_ms"] = now
+        else:
+            x["journal_ms"] = self.expo.get("journal_ms", -10**15)
+        self.expo = x
+
+    def _apres(self, now: int, photos: dict[str, dict[str, Any]]) -> None:
+        t = now // 1000
+        for k, a in list(self.apres_vente.items()):
+            r: Rachat = a["rachat"]
+            dt = t - r.t_vente
+            p = photos.get(a["marche"])
+            if p is not None:
+                a["vu_ms"] = now
+                for h in HORIZONS_S:
+                    if str(h) not in a["evolution"] and dt >= h:
+                        a["evolution"][str(h)] = round(float(p["bid"]) / r.prix_vente - 1, 5) if dt < h + 120 else None
+                if a["prix_rachat"] is None and dt <= FENETRE_RACHAT_S and p.get("ask"):
+                    m = Mesures.depuis_photo(p)
+                    m.prix = float(p["ask"])
+                    ok, raisons = r.evaluer(m, t)
+                    if ok:
+                        a["prix_rachat"], a["t_rachat"], a["raisons_rachat"] = m.prix * (1 + GLISS), t, raisons
+                        self.journal({"id": f"rachat-{k}", "ts": now, "marche": a["marche"], "origine": "reinvestissement",
+                                      "statut": "decision_rachat", "mode": "observation", "score": None,
+                                      "conditions": {"prix_vente": r.prix_vente, "creux": r.creux, "ask": m.prix},
+                                      "raisons": raisons})
+            if dt >= HORIZONS_S[-1] + 120 or now - a["vu_ms"] > 6 * 3_600_000:
+                self._fiche(k, a, now)
+
+    def _fiche(self, k: str, a: dict[str, Any], now: int) -> None:
+        """Fiche d'apprentissage d'une vente : évolution après 5 min … 24 h, pertes évitées, bénéfices manqués, faux
+        signal, rachat et résultat net du cycle vente-rachat (frais et glissement compris)."""
+        self.apres_vente.pop(k, None)
+        r: Rachat = a["rachat"]
+        ev = a["evolution"]
+        h1 = ev.get("3600")
+        vente_nette = r.prix_vente * (1 - GLISS) * (1 - FRAIS)
+        fin = next((ev[x] for x in ("86400", "14400", "3600") if ev.get(x) is not None), None)
+        cycle = (vente_nette / (a["prix_rachat"] * (1 + FRAIS)) - 1) if a["prix_rachat"] else None
+        fiche = {"marche": a["marche"], "strategie": a["strategie"], "prix_vente": r.prix_vente, "t_vente": r.t_vente,
+                 "raisons": a["raisons"], "evolution": ev, "creux_apres_vente": r.creux,
+                 "perte_evitee_1h": max(0.0, -h1) if h1 is not None else None,
+                 "benefice_manque_1h": max(0.0, h1) if h1 is not None else None,
+                 "faux_signal": (h1 >= 0.02) if h1 is not None else None,
+                 "prix_rachat": a["prix_rachat"], "raisons_rachat": a["raisons_rachat"],
+                 "gain_quantite_cycle": round(cycle, 5) if cycle is not None else None,
+                 "avantage_vs_conservation": round(vente_nette / (r.prix_vente * (1 + fin)) - 1, 5)
+                 if fin is not None and a["prix_rachat"] is None else None}
+        self.apprentissage = (self.apprentissage + [fiche])[-300:]
+        self.journal({"id": f"fiche-{k}", "ts": now, "marche": a["marche"], "origine": "apprentissage_vente",
+                      "statut": "fiche", "mode": "observation", "score": None, "conditions": {}, "raisons": a["raisons"],
+                      "prix_sortie": r.prix_vente, "prix_entree": a["prix_rachat"], "execution": fiche})
+
+    def marches_surveillance(self) -> list[str]:
+        return sorted({a["marche"] for a in self.apres_vente.values()})
 
     def _clore(self, cle: str, now: int) -> None:
         e = self.suivis.pop(cle)
@@ -185,5 +258,55 @@ class ObservateurSorties:
                 "comparaisons": n,
                 "ecart_moyen": round(sum(x["rendement_sortie_dynamique"] - x["rendement_regles_actuelles"] for x in c) / n, 5)
                 if n else None,
+                "exposition": self.expo, "surveillance_apres_vente": self.marches_surveillance(),
+                "apprentissage": self.apprentissage[-10:],
                 "note": "observation : aucune vente exécutée ; activation seulement après validation et accord du propriétaire",
                 "dernieres": c[-10:]}
+
+
+# ------------------------------------------------------------------ complément : réinvestissement après une vente
+HORIZONS_S = (300, 1800, 3600, 14400, 86400)      # évolution du cours après la vente : 5 min, 30 min, 1 h, 4 h, 24 h
+FENETRE_RACHAT_S = 4 * 3600
+CYCLES_MAX = 2                                    # au plus 2 cycles vente-rachat par position : pas d'aller-retours excessifs
+
+
+@dataclass
+class Rachat:
+    """Surveillance renforcée après une vente dynamique. Rachat seulement si TOUTES les conditions sont réunies : délai
+    d'au moins 60 s, aucun nouveau plus bas depuis 2 min (stabilisation), reprise >= +1 % depuis le creux, retour des
+    acheteurs (pression >= 55 %), élan 10 s et 60 s positifs, carnet non vendeur, et prix de rachat INFÉRIEUR au prix de
+    vente d'au moins l'aller-retour de frais et de glissement (sinon rester en euros). Jamais « au plus bas »."""
+    prix_vente: float
+    t_vente: int
+    creux: float = 0.0
+    creux_t: int = 0
+
+    def evaluer(self, m: Mesures, t: int) -> tuple[bool, list[str]]:
+        px = m.prix
+        if not self.creux or px < self.creux:
+            self.creux, self.creux_t = px, t
+        seuil = self.prix_vente * (1 - 2 * (FRAIS + GLISS))
+        conds = [(t - self.t_vente >= 60, "délai minimal après la vente"),
+                 (t - self.creux_t >= 120, "stabilisation : aucun nouveau plus bas depuis 2 min"),
+                 (px >= self.creux * 1.01, "reprise d'au moins +1 % depuis le creux"),
+                 (m.pression is not None and m.pression >= 0.55, "retour des acheteurs"),
+                 (m.r10 is not None and m.r60 is not None and m.r10 > 0 and m.r60 > 0, "reprise confirmée sur 10 s et 60 s"),
+                 (m.desequilibre is None or m.desequilibre > -0.2, "carnet non vendeur"),
+                 (px <= seuil, f"rachat au moins {2 * (FRAIS + GLISS):.1%} sous le prix de vente (frais et glissement)")]
+        return all(c for c, _ in conds), [r for c, r in conds if c]
+
+
+def exposition(photos: dict[str, dict[str, Any]], scores: list[int]) -> dict[str, Any]:
+    """Vue globale : positions en retournement et part des marchés analysés en baisse avec vendeurs dominants
+    (corrélation / tendance générale). Recommandation SEULEMENT (limites financières existantes inchangées)."""
+    baisse = [p for p in photos.values() if (p.get("var_5min") or 0) < 0 and (p.get("pression_acheteuse_30s") or 0.5) < 0.45]
+    part = len(baisse) / len(photos) if photos else None
+    n_ret = sum(1 for s in scores if s >= 3)
+    if (scores and n_ret >= 2 and n_ret >= len(scores) / 2) or (part is not None and part >= 0.6):
+        reco = "réduire progressivement l'exposition"
+    elif part is not None and part <= 0.2 and n_ret == 0:
+        reco = "conditions favorables : exposition possible dans les limites existantes"
+    else:
+        reco = "maintenir l'exposition"
+    return {"positions_en_retournement": n_ret, "positions": len(scores),
+            "part_marches_baissiers": round(part, 3) if part is not None else None, "recommandation": reco}

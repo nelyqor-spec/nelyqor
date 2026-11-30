@@ -1,11 +1,11 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261207-2";
-import { ICON, LOGO } from "./icons.js?v=20261207-2";
-import { signCommand } from "./sig.js?v=20261207-2";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, nbBougies, nomStrategie, periodePossible, prixFmt, scenarios } from "./position.js?v=20261207-2";
-import { IMPACT, IMPORTANCE, MAJORS_N, PERIODES, badgeColor, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261207-2";
-import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261207-2";
+import { DEMO } from "./demo.js?v=20261207-3";
+import { ICON, LOGO } from "./icons.js?v=20261207-3";
+import { signCommand } from "./sig.js?v=20261207-3";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, nbBougies, nomStrategie, periodePossible, prixFmt, scenarios } from "./position.js?v=20261207-3";
+import { IMPACT, IMPORTANCE, MAJORS_N, PERIODES, badgeColor, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261207-3";
+import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261207-3";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -468,7 +468,9 @@ const views = {
     <div class="card"><div class="card-t">${ICON.robot}<span class="grow">Sorties dynamiques (observation)</span></div>
       <p class="reason">Chaque position est réévaluée chaque seconde (pression, élan, carnet, tendances). Aucune vente n'est exécutée : les décisions sont comparées aux règles actuelles avant toute activation.</p>
       ${Object.entries((r.sorties_dynamiques || {}).positions_suivies || {}).map(([k, x]) => `<div class="row"><span>${esc(k.split("|")[1])}</span><b>${esc({ conserver: "conserver", patienter: "patienter", remonter_stop: "stop remonté", reduire: "réduire", vendre: "vendre" }[x.decision] || "—")}</b></div>`).join("") || `<p class="mute">Aucune position suivie.</p>`}
-      <div class="row"><span>Comparaisons terminées</span><b>${esc((r.sorties_dynamiques || {}).comparaisons ?? 0)}</b></div></div>
+      <div class="row"><span>Comparaisons terminées</span><b>${esc((r.sorties_dynamiques || {}).comparaisons ?? 0)}</b></div>
+      <div class="row"><span>Exposition globale (recommandation)</span><b>${esc(((r.sorties_dynamiques || {}).exposition || {}).recommandation || "—")}</b></div>
+      <div class="row"><span>Surveillance après vente (rachat observé)</span><b>${esc(((r.sorties_dynamiques || {}).surveillance_apres_vente || []).join(", ") || "aucune")}</b></div></div>
     <div class="card"><div class="card-t">${ICON.target}<span class="grow">Cotations détectées</span></div>
       ${cot.length ? cot.map((c) => `<div class="radar-item"><div class="row"><span><b>${esc(c.symbole)}</b> · ${esc(c.plateforme)} · ${esc({ nouvelle: "nouvelle cotation", imminente: "pré-ouverture", annonce: "annonce" }[c.type] || c.type)}</span><span class="pill ${(FI[c.fiabilite] || ["sim"])[0]}">${esc((FI[c.fiabilite] || [0, c.fiabilite])[1])}</span></div>
         <div class="row mute"><span>${esc(rebours(c.lancement_ms))} · détecté ${paris(c.detecte_ms)}</span><span>${c.disponible_bitvavo ? "disponible sur Bitvavo" : "non négociable sur Bitvavo"}</span></div>

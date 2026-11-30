@@ -67,3 +67,56 @@ def test_observateur_toutes_positions_journal_et_comparaison():
     e = ob.etat()
     assert e["comparaisons"] == 1 and e["dernieres"][0]["vente_dynamique_anticipee"] is True
     assert "aucune vente" in e["note"]
+
+
+# ------------------------------------------------------------------ complément : réinvestissement, exposition, apprentissage
+from backend.execution.sortie_dynamique import HORIZONS_S, Rachat, exposition  # noqa: E402
+
+REPRISE = dict(pression=0.7, r10=0.002, r60=0.006, r300=-0.01, sigma=0.005, desequilibre=0.1)
+
+
+def test_rachat_exige_stabilisation_retour_des_acheteurs_et_prix_sous_la_vente_moins_couts():
+    r = Rachat(100.0, 0)
+    assert not r.evaluer(Mesures(95.0, **REPRISE), 30)[0]           # trop tôt, creux tout neuf
+    assert not r.evaluer(Mesures(94.0, **REPRISE), 100)[0]          # nouveau plus bas : pas de stabilisation
+    ok, raisons = r.evaluer(Mesures(95.5, **REPRISE), 300)          # 200 s sans nouveau plus bas, +1,6 % depuis le creux
+    assert ok and any("sous le prix de vente" in x for x in raisons)
+    r2 = Rachat(100.0, 0, creux=97.0, creux_t=0)
+    assert not r2.evaluer(Mesures(98.8, **REPRISE), 300)[0]         # 98,8 > 100 × (1 − 1,5 %) : rester en euros
+    r3 = Rachat(100.0, 0, creux=90.0, creux_t=0)
+    assert not r3.evaluer(Mesures(92.0, **dict(REPRISE, pression=0.4)), 300)[0]   # vendeurs encore dominants
+
+
+def test_exposition_globale_recommande_sans_jamais_agir():
+    baisse = {f"M{i}-EUR": {"var_5min": -0.02, "pression_acheteuse_30s": 0.3} for i in range(7)}
+    hausse = {f"H{i}-EUR": {"var_5min": 0.01, "pression_acheteuse_30s": 0.6} for i in range(3)}
+    assert exposition({**baisse, **hausse}, [0])["recommandation"].startswith("réduire")
+    assert exposition(hausse, [4, 3])["recommandation"].startswith("réduire")
+    assert exposition(hausse, [0, 1])["recommandation"].startswith("conditions favorables")
+
+
+def test_fiche_apprentissage_apres_vente_et_rachat_observe():
+    j: list = []
+    ob = ObservateurSorties(j.append)
+    pos = {"simulation|A-EUR": (100.0, 1.0, 95.0, "tendance")}
+    ph = lambda bid, **k: {"bid": bid, "ask": bid * 1.001, "pression_acheteuse_30s": k.get("pression", 0.6),  # noqa: E731
+                           "var_10s": k.get("r10", 0.001), "var_60s": k.get("r60", 0.002), "var_5min": k.get("r300", 0.01),
+                           "volatilite_1s": 0.0006, "desequilibre_carnet": k.get("desequilibre"), "tendances": k.get("tendances")}
+    ob.seconde(1000, pos, {"A-EUR": ph(106.0)})
+    for t in range(2, 8):
+        ob.seconde(t * 1000, pos, {"A-EUR": ph(103.0, **RETOURNEMENT)})
+    assert ob.marches_surveillance() == ["A-EUR"]                    # surveillance renforcée après la vente
+    t0 = 7
+    for t in range(t0, t0 + 200):                                    # baisse jusqu'à 97 puis stabilisation
+        ob.seconde(t * 1000, pos, {"A-EUR": ph(max(97.0, 103.0 - (t - t0) * 0.1))})
+    for t in range(t0 + 200, t0 + 400):
+        ob.seconde(t * 1000, pos, {"A-EUR": ph(98.5, **REPRISE)})
+    assert any(x["statut"] == "decision_rachat" for x in j)
+    for h in HORIZONS_S:                                             # évolution après 5 min … 24 h
+        ob.seconde((t0 + h) * 1000, pos, {"A-EUR": ph(99.0)})
+    ob.seconde((t0 + HORIZONS_S[-1] + 200) * 1000, pos, {"A-EUR": ph(99.0)})
+    f = ob.apprentissage[-1]
+    assert set(f["evolution"]) == {str(h) for h in HORIZONS_S}
+    assert f["prix_rachat"] is not None and f["gain_quantite_cycle"] > 0
+    assert f["faux_signal"] is False and f["perte_evitee_1h"] > 0
+    assert any(x["statut"] == "fiche" for x in j) and all(x["mode"] == "observation" for x in j)

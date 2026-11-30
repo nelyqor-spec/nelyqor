@@ -2115,6 +2115,8 @@ class Engine:
         liquid = sorted((m for m, st in self.states.items() if st.info.quote == self.s.quote_currency
                          and st.info.is_trading), key=lambda m: self.states[m].quote_volume_24h, reverse=True)
         surv = [m for m in (self.evenementiel.surveillance if self.evenementiel is not None else {}) if m not in held]
+        if self.sorties_dynamiques is not None:  # surveillance renforcée après une vente (réinvestissement observé)
+            surv += [m for m in self.sorties_dynamiques.marches_surveillance() if m not in held and m not in surv]
         if self.ws_feed.set_markets(held + surv + [m for m in liquid if m not in held and m not in surv]):
             log.info("marchés suivis par le WebSocket", extra={"data": {"n": len(self.ws_feed.markets)}})
 
