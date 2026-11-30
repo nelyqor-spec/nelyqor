@@ -117,6 +117,7 @@ sortie, budget plafonné.
 | Message d'expiration de session | **Ajouté** : « Votre session a expiré (2 h sans activité ou 12 h depuis la connexion) ». Les durées de session sont **inchangées** (aucun affaiblissement). |
 | Retour à la version précédente depuis l'iPhone | **Ajouté** : bouton dans Réglages → Mises à jour, même procédure (mot de passe, code, signature). L'agent n'accepte que la version d'où vient la dernière mise à jour réussie et utilise l'image conservée (`--revenir`). |
 | Libellés « Génération … » coupés, textes qui débordent | **Corrigé** (CSS : retour à la ligne, largeurs minimales). |
+| iPhone SE (320 px) : la page Réglages s'élargissait (avertissement non sécable) et la barre d'onglets sortait de l'écran | **Corrigé**, découvert par la recette iPhone automatisée : barre d'onglets contenue dans l'écran, avertissements à la ligne. Recette rejouée en local sur iPhone SE, 14 et 15 Pro Max : six onglets sans débordement. |
 | Rachat immédiat après une sortie (stratégie événementielle) | **Défaut trouvé par les tests, corrigé** : pause de 15 min. |
 | Statuts « Non sécurisé » (PUMP, TIA) | **Résolus par les patchs 11 et 13** : PUMP vendue est retirée des positions ; TIA est affichée « Vente impossible sous le minimum : position résiduelle NON protégée », avec sa raison exacte, sous surveillance et en procédure de récupération. Aucun statut « protégé » sans stop effectif. Rien de plus à modifier. |
 | Rafraîchissement du cache après mise à jour | Vérifié : numéro de version de l'application 20261206-1, coquille sans cache (Caddy). |
@@ -138,13 +139,27 @@ sortie, budget plafonné.
   - API (authentification, mode « reel » refusé) ;
   - iPhone (reconnexion, retour arrière, libellés) ;
   - étude historique sans anticipation.
+- **Résultats** : 971 tests locaux réussis, 1 ignoré (modèle de traduction réel, vérifié sur GitHub). Sur GitHub : tests du
+  robot, recette Docker complète avec la recette iPhone (118 contrôles), contrôle d'incidents, flux WebSocket et
+  traduction, tous réussis.
 - **Non-régression** : tous les tests précédents (patchs 1 à 13, authentification, double authentification, mises à jour,
   sauvegardes et restauration, protections, réel verrouillé, affichage).
 - **Étude historique** (`scripts/etude_evenementielle.py`, workflow GitHub `nelyqor-etude-evenementielle`) : nouvelles
   cotations Bitvavo des 540 derniers jours, 72 h de bougies 1 min réelles, deux moitiés chronologiques, critère fixé à
-  l'avance. Résultat : voir la PR / le résumé du workflow. **La stratégie n'est pas déclarée rentable.** L'historique
-  public ne permet de tester que la version « minute » des règles : le carnet et le côté des transactions ne sont pas
-  publiés historiquement.
+  l'avance. **Résultat (exécution GitHub du 30/11/2026) : NON VALIDÉE.**
+
+  | | 1re moitié | 2de moitié | Total |
+  |---|---|---|---|
+  | Opérations | 539 | 981 | 1 520 (114 cotations) |
+  | Gagnantes | 91 (17 %) | 169 (17 %) | 260 (17 %) |
+  | Rendement moyen net par opération | −1,98 % | −1,97 % | **−1,97 %** (IC 95 % : −2,08 % à −1,87 %) |
+  | Facteur de profit | 0,10 | 0,09 | 0,09 |
+
+  La version « minute » des règles **perd nettement et de façon stable** sur les nouvelles cotations, après frais et
+  glissement. La stratégie **reste en observation** : elle ne doit pas être passée en simulation active sur cette base.
+  L'historique public ne permet de tester que cette version : le carnet et le côté des transactions ne sont pas publiés
+  historiquement. La version « seconde » (filtres pression, carnet, cadence) ne pourra être jugée qu'en observation
+  prospective.
 
 ## 6. Limites techniques et fonctionnalités non réalisables
 
