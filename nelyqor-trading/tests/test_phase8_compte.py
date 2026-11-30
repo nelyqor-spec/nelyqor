@@ -181,7 +181,7 @@ def test_api_2fa_full_flow(client):
     h = {"X-CSRF-Token": r.json()["csrf"]}
     st = client.get("/api/compte").json()
     assert st["active"] is False and st["identifiant_configure"] and st["appareils"][0]["appareil"] == "iPhone · Safari"
-    assert client.post("/api/compte/2fa/debut", json={"password": "faux-mot-de-passe-123"}, headers=h).status_code == 401
+    assert client.post("/api/compte/2fa/debut", json={"password": "faux-mot-de-passe-123"}, headers=h).status_code == 403
     b = client.post("/api/compte/2fa/debut", json={"password": PW}, headers=h).json()
     assert b["uri"].startswith("otpauth://totp/") and b["secret"]
     assert client.post("/api/compte/2fa/confirmer", json={"code": "000000"}, headers=h).status_code == 400
@@ -205,7 +205,7 @@ def test_api_2fa_full_flow(client):
     audit = [r["action"] for r in client.app_.state.api_db.q("SELECT action FROM audit")]
     assert "2fa activee" in audit and "appareil revoque" in audit
     # désactivation : mot de passe + second facteur
-    assert client.post("/api/compte/2fa/desactiver", json={"password": PW}, headers=h).status_code == 401
+    assert client.post("/api/compte/2fa/desactiver", json={"password": PW}, headers=h).status_code == 403
     assert client.post("/api/compte/2fa/desactiver", json={"password": PW, "code": rec[1]}, headers=h).status_code == 200
     assert client.get("/api/compte").json()["active"] is False
 
@@ -416,3 +416,12 @@ def test_set_password_atomic_and_never_world_readable(tmp_path, monkeypatch):
     for n in ("owner_password_hash", "owner_command_key"):
         assert oct((tmp_path / n).stat().st_mode)[-3:] == "600"
     assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_echec_de_reauthentification_ne_deconnecte_pas(client):
+    """Correctif PATCH 14 final : un mot de passe erroné lors d'une ré-authentification renvoie 403 (refus) et non 401
+    (session expirée) ; la session reste valide, la sécurité est inchangée (action refusée, tentative auditée)."""
+    h = {"X-CSRF-Token": _login(client).json()["csrf"]}
+    r = client.post("/api/compte/2fa/debut", json={"password": "faux-mot-de-passe-123"}, headers=h)
+    assert r.status_code == 403 and "session conservée" in r.json()["error"]
+    assert client.get("/api/status").status_code == 200

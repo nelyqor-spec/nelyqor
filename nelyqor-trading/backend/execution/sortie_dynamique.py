@@ -289,7 +289,7 @@ class Rachat:
         conds = [(t - self.t_vente >= 60, "délai minimal après la vente"),
                  (t - self.creux_t >= 120, "stabilisation : aucun nouveau plus bas depuis 2 min"),
                  (px >= self.creux * 1.01, "reprise d'au moins +1 % depuis le creux"),
-                 (m.pression is not None and m.pression >= 0.55, "retour des acheteurs"),
+                 (m.pression is None or m.pression >= 0.55, "retour des acheteurs (ou pression non mesurée : bougies)"),
                  (m.r10 is not None and m.r60 is not None and m.r10 > 0 and m.r60 > 0, "reprise confirmée sur 10 s et 60 s"),
                  (m.desequilibre is None or m.desequilibre > -0.2, "carnet non vendeur"),
                  (px <= seuil, f"rachat au moins {2 * (FRAIS + GLISS):.1%} sous le prix de vente (frais et glissement)")]

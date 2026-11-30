@@ -196,7 +196,7 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
     def reauth_or_401(body: TwoFABody, request: Request, action: str) -> None:
         if not auth.verify_reauth(body.password, ip_of(request), body.code):
             audit("owner", action, ip_of(request), False, {})
-            raise HTTPException(401, "ré-authentification échouée")
+            raise HTTPException(403, "ré-authentification échouée : mot de passe ou code incorrect (session conservée)")
 
     @app.get("/api/compte")
     def compte(sess: Any = Depends(require_session)) -> dict[str, Any]:
@@ -546,7 +546,7 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         ok = auth.verify_reauth(body.password, ip_of(request), body.code)
         audit("owner", "demande activation réel", ip_of(request), ok, {})
         if not ok:
-            raise HTTPException(401, "ré-authentification échouée")
+            raise HTTPException(403, "ré-authentification échouée : mot de passe ou code incorrect (session conservée)")
         return command("activate_real", {"password_ok": True, "confirmation": body.confirmation,
                                          **body.model_dump(exclude={"password", "confirmation"})}, request)
 
@@ -566,7 +566,7 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
     def liq_conf(body: LiquidationBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
         ok = auth.verify_reauth(body.password, ip_of(request), body.code)
         if not ok:
-            raise HTTPException(401, "ré-authentification échouée")
+            raise HTTPException(403, "ré-authentification échouée : mot de passe ou code incorrect (session conservée)")
         return command("liquidation_confirm", {"password_ok": True, "confirmation": body.confirmation,
                                                "estimate_id": body.estimate_id,
                                                **body.model_dump(include={"signature", "sig_ts", "sig_nonce", "sig_fields"})},
@@ -657,7 +657,7 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
     @app.post("/api/control/mise_a_jour")
     def mise_a_jour(body: MajBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
         if not auth.verify_reauth(body.password, ip_of(request), body.code):
-            raise HTTPException(401, "ré-authentification échouée")
+            raise HTTPException(403, "ré-authentification échouée : mot de passe ou code incorrect (session conservée)")
         return command("update_request", {"password_ok": True, "commit": body.commit,
                                           **body.model_dump(include={"signature", "sig_ts", "sig_nonce", "sig_fields"})},
                        request)
