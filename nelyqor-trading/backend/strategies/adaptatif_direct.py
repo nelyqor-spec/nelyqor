@@ -8,6 +8,7 @@ périmées (> 10 s) : aucune décision, marché signalé « données insuffisant
 """
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass, field
 from typing import Any
@@ -28,6 +29,8 @@ from .adaptative import (
     mesures_minute,
     regime,
 )
+
+log = logging.getLogger(__name__)
 
 MIN_MS = 60_000
 MINUTES_REQUISES = 300
@@ -78,8 +81,8 @@ class ObservateurAdaptatif:
             self.derniere_valo = minute
             try:
                 self._valoriser(now, photos)
-            except Exception:  # noqa: BLE001 — l'affichage ne perturbe jamais l'observation
-                pass
+            except Exception:  # noqa: BLE001 — l'affichage ne perturbe jamais l'observation : erreur journalisée
+                log.exception("relevé de valeur des portefeuilles virtuels impossible (affichage seulement)")
 
     # ---------------------------------------------------------------- PATCH 14 (accueil) : affichage seulement
     def _valoriser(self, now: int, photos: dict[str, dict[str, Any]]) -> None:

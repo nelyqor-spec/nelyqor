@@ -651,12 +651,14 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         vals = [x["valeur_eur"] for x in tous]
         total = sum((D(str(v)) for v in vals), D(0)) if all(v is not None for v in vals) else None
         cap = sum((D(x["capital_initial_eur"]) for x in tous), D(0))
-        return {"periode": periode, "mode": mode, "maintenant_ms": now, "portefeuilles": tous, "portfolio": pf,
+        return {"periode": periode, "mode": mode, "maintenant_ms": now, "portefeuilles": tous,
                 "total": {"capital_initial_eur": str(cap), "valeur_eur": None if total is None else str(total.quantize(D("0.01"))),
                           "resultat_eur": None if total is None else str((total - cap).quantize(D("0.01"))),
                           "rendement": None if total is None or cap <= 0 else str(((total - cap) / cap).quantize(D("0.000001"))),
                           "points": cumul, "depuis_ms": cumul[0][0] if cumul else None},
-                "note": "Trois portefeuilles FICTIFS et INDÉPENDANTS : le total est une simple somme affichée, leurs comptabilités restent séparées. Trading réel désactivé.",
+                "note": ("Portefeuille principal en argent RÉEL ; les deux portefeuilles adaptatifs restent virtuels (aucun ordre). "
+                         if mode == "real" else "Trois portefeuilles FICTIFS et INDÉPENDANTS. ")
+                        + "Le total est une simple somme affichée, leurs comptabilités restent séparées.",
                 "source": "valeurs réellement enregistrées (instantanés du moteur, relevés par minute des portefeuilles virtuels) — aucun point inventé"}
 
     @app.get("/api/radar")

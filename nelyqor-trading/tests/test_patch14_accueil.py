@@ -10,6 +10,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
+
 from backend.core.config import Settings
 from backend.storage.channels import DisplayPublisher
 from backend.storage.db import Database
@@ -116,7 +117,7 @@ def test_api_portefeuilles_une_requete_cumul_reel_et_comptabilites_separees(tmp_
     p, a5, a1 = d["portefeuilles"]
     assert [x["cle"] for x in d["portefeuilles"]] == ["principal", "500", "100"]
     assert d["total"]["capital_initial_eur"] == "1100.0" or Decimal(d["total"]["capital_initial_eur"]) == 1100
-    assert d["portfolio"]["mode"] == "simulation"                             # principal complet : aucune 2e requête
+    assert d["mode"] == "simulation" and "portfolio" not in d                 # pas de doublon de /api/portfolio
     assert p["disponible_eur"] == "400" and p["investi_eur"] == "100"
     assert Decimal(d["total"]["valeur_eur"]) == Decimal(p["valeur_eur"]) + Decimal(a5["valeur_eur"]) + Decimal(a1["valeur_eur"])
     # cumul : seulement là où les trois valeurs réelles existent (pas avant le démarrage des virtuels)
@@ -152,7 +153,7 @@ console.log(JSON.stringify({ n: g.pts.length, min: Math.min(...ys), max: Math.ma
 
 def test_frontend_accueil_portefeuilles():
     js = (FE / "app.js").read_text()
-    assert "api(`/api/portefeuilles?periode=" in js and 'api("/api/portfolio"), api("/api/markets")' not in js
+    assert "api(`/api/portefeuilles?periode=" in js and "api(`/api/portfolio/courbe" not in js.split("async accueil()")[1].split("async ")[0]
     assert "fictifs et indépendants" in js and "Capital initial cumulé" in js and "async portefeuilles()" in js
     for k in ("Capital disponible", "Montant investi", "Gains et pertes", "Cryptomonnaies détenues", "Historique des transactions", "Stratégie", "Démarrage"):
         assert k in js, k

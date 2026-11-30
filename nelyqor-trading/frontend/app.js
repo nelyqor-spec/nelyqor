@@ -440,7 +440,7 @@ function labCard(suivi) {
 }
 
 // ---------------------------------------------------------------- PATCH 14 (accueil) : portefeuilles
-// Trois portefeuilles FICTIFS indépendants ; une seule requête (/api/portefeuilles) alimente l'accueil et le détail.
+// Trois portefeuilles indépendants ; /api/portefeuilles alimente la vue d'ensemble et la page de détail.
 // Courbes : points réels seulement (interpolation monotone, sans dépassement), dégradé, couleur par portefeuille,
 // lecture tactile (valeur + date). Les géométries sont gardées en mémoire pour la lecture tactile, sans recalcul.
 const GEO = new Map();
@@ -514,7 +514,8 @@ function vueEnsemble(r, reel) {
     ${graphePf(t.points, COULEURS_PF.total, { grand: true, cible: "principal", label: "évolution cumulée des trois portefeuilles" })}
     ${periodesPf()}
     <button class="link" data-goto="portefeuilles" data-cible="principal" id="go-portefeuilles"><span>Détail des trois portefeuilles</span>${ICON.chevron}</button>
-    <p class="reason">Trois portefeuilles <b>fictifs et indépendants</b> : le total est une simple somme affichée, leurs comptabilités restent séparées.${t.depuis_ms ? ` Courbe cumulée depuis le ${esc(dateHeure(t.depuis_ms))} (premier instant où les trois valeurs réelles sont connues).` : ""}</p>
+    <p class="reason">${reel ? "Portefeuille principal en <b>argent RÉEL</b> ; les deux portefeuilles adaptatifs restent <b>virtuels</b> (aucun ordre). Portefeuilles <b>indépendants</b>"
+      : "Trois portefeuilles <b>fictifs et indépendants</b>"} : le total est une simple somme affichée, leurs comptabilités restent séparées.${t.depuis_ms ? ` Courbe cumulée depuis le ${esc(dateHeure(t.depuis_ms))} (premier instant où les trois valeurs réelles sont connues).` : ""}</p>
   </div>`;
 }
 function lignePf(p) {
@@ -526,7 +527,7 @@ function detailPf(p) {
   const adapt = p.cle !== "principal";
   const pos = p.positions || [], tx = p.transactions || [];
   return `<section class="card pf-detail" id="pf-${esc(p.cle)}">
-    <div class="pf-carte-t"><span class="pf-ico" style="color:${couleurPf(p.cle)}">${ICON.wallet}</span><div class="grow"><b>${esc(p.nom)}</b><span class="mute">${esc(p.sous_titre)}</span></div><span class="pill ${adapt ? "sim" : "ok"}">${adapt ? "virtuel" : "fictif"}</span></div>
+    <div class="pf-carte-t"><span class="pf-ico" style="color:${couleurPf(p.cle)}">${ICON.wallet}</span><div class="grow"><b>${esc(p.nom)}</b><span class="mute">${esc(p.sous_titre)}</span></div><span class="pill ${adapt ? "sim" : "ok"}">${adapt ? "virtuel" : esc(ui.pfMode === "real" ? "RÉEL" : "fictif")}</span></div>
     <div class="pf-val big">${eur(p.valeur_eur)}</div><div class="${cls(p.resultat_eur)}">${varTxt(p.resultat_eur, p.rendement)}</div>
     ${graphePf(p.points, couleurPf(p.cle), { label: `évolution du portefeuille ${p.nom}` })}
     <div class="row"><span>Capital de départ</span><b>${eur(p.capital_initial_eur)}</b></div>
@@ -687,9 +688,11 @@ const views = {
   },
   async accueil() {
     // PATCH 14 (accueil) : /api/portefeuilles fournit AUSSI le portefeuille principal complet (aucune requête en double)
-    const [st, rp, mk, inc, o] = await Promise.all([api("/api/status"), api(`/api/portefeuilles?periode=${encodeURIComponent(periodePf())}`),
+    // /api/portfolio (positions, protections, alertes, bénéfice) + /api/portefeuilles (vue des trois portefeuilles) :
+    // autant de requêtes qu'avant (la courbe du principal est incluse dans /api/portefeuilles), aucune en double
+    const [st, pf, rp, mk, inc, o] = await Promise.all([api("/api/status"), api("/api/portfolio"),
+      api(`/api/portefeuilles?periode=${encodeURIComponent(periodePf())}`),
       api("/api/markets").catch(() => ({})), api("/api/incidents").catch(() => ({})), api("/api/orders").catch(() => ({ fills: [] })), noms()]);
-    const pf = rp.portfolio || {};
     lastStatus = st; banner(st); ui.mkCache = mk;
     ui.held = positionRows(pf).map((r) => r.marche);
     const reel = modeInfo(st).kind === "real";
@@ -722,6 +725,7 @@ const views = {
   },
   async portefeuilles() {
     const [r] = await Promise.all([api(`/api/portefeuilles?periode=${encodeURIComponent(periodePf())}`), noms()]);
+    ui.pfMode = r.mode;
     return `<div class="pos-top"><button class="icon-btn" data-goto="accueil" aria-label="Retour">${ICON.back}</button><h1>Mes portefeuilles</h1><span></span></div>
     <p class="reason">${esc(r.note || "")}</p>
     ${periodesPf()}

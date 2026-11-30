@@ -93,7 +93,7 @@ const pfDemo = (cle, nom, sous, cap, amp, k) => {
 const pfs = [pfDemo("principal", "Principal", "Stratégie actuelle", 500, 0.006, 7), pfDemo("500", "Adaptatif 500", "Trading court terme", 500, 0.008, 5), pfDemo("100", "Adaptatif 100", "Petit capital", 100, 0.009, 6)];
 const totPts = pfs[0].points.map((x, i) => [x[0], +(pfs.reduce((a, p) => a + p.points[i][1], 0)).toFixed(2)]);
 const totV = totPts.at(-1)[1];
-data["/api/portefeuilles"] = { periode: "24h", mode: "simulation", portefeuilles: pfs, portfolio: data["/api/portfolio"],
+data["/api/portefeuilles"] = { periode: "24h", mode: "simulation", portefeuilles: pfs,
   total: { capital_initial_eur: "1100", valeur_eur: String(totV), resultat_eur: (totV - 1100).toFixed(2), rendement: (totV / 1100 - 1).toFixed(6), points: totPts, depuis_ms: totPts[0][0] },
   note: "DÉMO : trois portefeuilles fictifs et indépendants (chiffres inventés pour l'aperçu).", source: "démo : données fictives" };
 

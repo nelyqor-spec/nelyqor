@@ -1058,7 +1058,7 @@ class Engine:
             self._courbes_pub = persistance.publier_courbes(self.db, self.clock.now_ms(), self.adaptatif,
                                                             getattr(self, "_courbes_pub", -1))
         except Exception:  # noqa: BLE001 — affichage seulement, jamais bloquant
-            log.warning("historique des portefeuilles virtuels non publié")
+            log.warning("historique des portefeuilles virtuels non publié (affichage seulement)", exc_info=True)
 
     # ------------------------------------------------------------ PATCH 9 : fiche détaillée des positions (affichage)
     def _archiver_ouverture(self, mode: str, mk: str, now: int, p: Any) -> None:
