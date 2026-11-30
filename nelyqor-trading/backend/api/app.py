@@ -592,7 +592,7 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                     o[k] = None
         hf = database.kv_get("haute_frequence") or {}
         return {"radar": r, "opportunites": ops, "haute_frequence": {"ts": hf.get("ts"), "mesures": hf.get("mesures")},
-                "evenementiel": hf.get("evenementiel"), "anticipation": hf.get("anticipation"), "mode": (database.kv_get("radar_mode") or {}).get("mode", "observation"),
+                "evenementiel": hf.get("evenementiel"), "anticipation": hf.get("anticipation"), "sorties_dynamiques": hf.get("sorties_dynamiques"), "mode": (database.kv_get("radar_mode") or {}).get("mode", "observation"),
                 "maintenant_ms": int(time.time() * 1000)}
 
     @app.get("/api/haute_frequence/{market}")

@@ -207,6 +207,7 @@ class Engine:
         self._hf_hist: set[str] = set()
         self.evenementiel: Any = None  # PATCH 14 : stratégie événementielle (désactivable, jamais en réel)
         self.anticipation: Any = None  # correction du PATCH 14 : 3 méthodes d'entrée anticipée, OBSERVATION seulement
+        self.sorties_dynamiques: Any = None  # correction du PATCH 14 : sorties dynamiques, OBSERVATION seulement
         self._init_evenementiel()
         # phase 7 : surveillance du disque (backend/core/disk.py) ; en « critique », écritures non critiques suspendues
         self.disk_th = DiskThresholds.from_env()
@@ -858,11 +859,18 @@ class Engine:
                     self.anticipation.seconde(now, {} if self.evenementiel.mode == "arret" else self.evenementiel.surveillance)
                 except Exception:  # noqa: BLE001 — observation : jamais bloquante
                     log.warning("observation des entrées anticipées ignorée")
+        suivies: dict[str, tuple[float, float, float, str]] = {}
         for mode in ("simulation",) + (("real",) if self.real_exec is not None else ()):
             for mk, h in self.held_positions(mode).items():
                 ph = photos.get(mk)
+                suivies[f"{mode}|{mk}"] = (float(h.avg_cost), float(h.qty), float(h.stop), h.strategy)
                 if ph and h.stop > 0 and ph["bid"] <= float(h.stop):
                     self._remplis_hors_cycle = True  # revue immédiate des positions par la boucle principale
+        if self.sorties_dynamiques is not None:
+            try:  # toutes les positions, toutes stratégies ; aucune vente, aucun stop modifié (observation)
+                self.sorties_dynamiques.seconde(now, suivies, photos)
+            except Exception:  # noqa: BLE001
+                log.warning("observation des sorties dynamiques ignorée")
         return photos
 
     # ------------------------------------------------------------ PATCH 14 : stratégie événementielle et radar
@@ -884,6 +892,8 @@ class Engine:
         self.evenementiel = StrategieEvenementielle(journal, notif, mode if mode in MODES else "observation")
         from .strategies.anticipation import ObservateurAnticipation
         self.anticipation = ObservateurAnticipation(journal)  # aucun ordre, aucun portefeuille : exécutions virtuelles
+        from .execution.sortie_dynamique import ObservateurSorties
+        self.sorties_dynamiques = ObservateurSorties(journal)  # sorties dynamiques : OBSERVATION avant toute activation
         try:  # reprise après redémarrage : positions virtuelles / suivies et historique de la stratégie
             from .strategies.evenementiel import PositionEv
             e = self.db.kv_get("evenementiel_etat") or {}
@@ -1015,6 +1025,7 @@ class Engine:
             "marches": resume,
             "evenementiel": self.evenementiel.etat() if self.evenementiel is not None else None,
             "anticipation": self.anticipation.etat() if self.anticipation is not None else None,
+            "sorties_dynamiques": self.sorties_dynamiques.etat() if self.sorties_dynamiques is not None else None,
         }, self.clock.now_ms())
 
     # ------------------------------------------------------------ PATCH 9 : fiche détaillée des positions (affichage)
