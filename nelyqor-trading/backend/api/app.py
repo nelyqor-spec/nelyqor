@@ -661,6 +661,79 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                         + "Le total est une simple somme affichée, leurs comptabilités restent séparées.",
                 "source": "valeurs réellement enregistrées (instantanés du moteur, relevés par minute des portefeuilles virtuels) — aucun point inventé"}
 
+    # ------------------------------------------------------------ PATCH 14.1 : historique des investissements
+    hist_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+
+    def _positions_pf(pf: str) -> list[dict[str, Any]]:
+        """Positions du portefeuille (reconstruites depuis le journal ; mémoire de 5 s pour la pagination)."""
+        from . import historique as H
+        c = hist_cache.get(pf)
+        if c is not None and time.monotonic() - c[0] < 5:
+            return c[1]
+        if pf == "principal":
+            mode = (database.kv_get("engine_heartbeat") or {}).get("mode", "simulation")
+            xs = H.principal(database, mode)
+        else:
+            xs = H.adaptatif(database, pf)
+        hist_cache[pf] = (time.monotonic(), xs)
+        return xs
+
+    @app.get("/api/historique")
+    def historique(portefeuille: str = "principal", onglet: str = "en_cours", periode: str = "tout", page: int = 0,
+                   _: Any = Depends(require_session)) -> dict[str, Any]:
+        """Achats en cours / vendus d'UN portefeuille (comptabilités séparées), filtrés et paginés (20 par page)."""
+        from . import historique as H
+        if portefeuille not in ("principal", "500", "100") or onglet not in ("en_cours", "vendus") \
+                or periode not in H.PERIODES_HIST or not 0 <= page <= 10_000:
+            raise HTTPException(400, "paramètre invalide")
+        now = int(time.time() * 1000)
+        xs = _positions_pf(portefeuille)
+        debut = H.debut_periode(periode, now)
+        sel = H.filtrer(xs, onglet, debut)
+        vendus = sel if onglet == "vendus" else H.filtrer(xs, "vendus", debut)
+        part = sel[page * H.PAGE:(page + 1) * H.PAGE]
+        return {"portefeuille": portefeuille, "onglet": onglet, "periode": periode, "page": page, "par_page": H.PAGE,
+                "total": len(sel), "suivant": (page + 1) * H.PAGE < len(sel), "positions": [H.resume(p) for p in part],
+                "compteurs": {"en_cours": len(H.filtrer(xs, "en_cours", debut)), "vendus": len(vendus)},
+                "bilan": H.bilan(vendus), "maintenant_ms": now,
+                "source": "journal enregistré du moteur (aucune valeur inventée ; « — » = non enregistré)"}
+
+    @app.get("/api/historique/{portefeuille}/{pid}")
+    def historique_detail(portefeuille: str, pid: str, _: Any = Depends(require_session)) -> dict[str, Any]:
+        """Fiche d'un investissement : exécutions, frais, raisons, et cours ENREGISTRÉS autour (marqueurs)."""
+        if portefeuille not in ("principal", "500", "100") or not re.fullmatch(r"[A-Za-z0-9._:\-]{1,160}", pid):
+            raise HTTPException(400, "paramètre invalide")
+        p = next((x for x in _positions_pf(portefeuille) if x["id"] == pid), None)
+        if p is None:
+            raise HTTPException(404, "investissement introuvable")
+        now = int(time.time() * 1000)
+        t0 = min([e["ts"] for e in p["executions"] if e.get("ts")] or [now])
+        t1 = p.get("cloture_ms") or now
+        marge = max(3 * 3_600_000, (t1 - t0) // 4)
+        a, b = t0 - marge, min(now, t1 + marge)
+        pts: list[list[float]] = []
+        source = None
+        g = database.kv_get(f"graphique_{p['marche']}") or {}
+        for iv in ("1m", "5m", "15m", "1h"):          # bougies fines publiées pour une position détenue, si elles couvrent
+            bs = [[int(x[0]), float(x[4])] for x in (g.get("bougies") or {}).get(iv) or [] if a <= int(x[0]) <= b]
+            if len(bs) >= 2 and bs[0][0] <= t0:
+                pts, source = bs, f"bougies {iv} publiées par le moteur (clôtures)"
+                break
+        if not pts:
+            pts = [[int(r["ts"]), float(r["close"])] for r in database.q(
+                "SELECT ts, close FROM candles WHERE market=? AND interval='1h' AND ts BETWEEN ? AND ? ORDER BY ts",
+                (p["marche"], a - 3_600_000, b))]
+            source = "cours horaires enregistrés (clôtures 1 h)" if len(pts) >= 2 else None
+        if len(pts) > 400:
+            pas = (pts[-1][0] - pts[0][0]) // 400 + 1
+            pts = [x for i, x in enumerate(pts) if i == len(pts) - 1 or pts[i + 1][0] // pas != x[0] // pas]
+        marqueurs = [{"ts": e["ts"], "prix": e["prix"], "sens": e["sens"], "nature": e["nature"]}
+                     for e in p["executions"] if e.get("ts") and e.get("prix")]
+        return {"position": p, "graphique": {"points": pts if source else [], "source": source,
+                                             "marqueurs": marqueurs,
+                                             "note": None if source else "aucun cours enregistré sur cette période : seuls les "
+                                                                         "prix d'exécution sont affichés"}}
+
     @app.get("/api/radar")
     def radar(_: Any = Depends(require_session)) -> dict[str, Any]:
         p = Path(os.environ.get("NELYQOR_RADAR_FILE", "/news/radar.json"))

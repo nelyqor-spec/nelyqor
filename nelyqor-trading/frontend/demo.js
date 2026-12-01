@@ -97,7 +97,28 @@ data["/api/portefeuilles"] = { periode: "24h", mode: "simulation", portefeuilles
   total: { capital_initial_eur: "1100", valeur_eur: String(totV), resultat_eur: (totV - 1100).toFixed(2), rendement: (totV / 1100 - 1).toFixed(6), points: totPts, depuis_ms: totPts[0][0] },
   note: "DÉMO : trois portefeuilles fictifs et indépendants (chiffres inventés pour l'aperçu).", source: "démo : données fictives" };
 
+
+// PATCH 14.1 — historique de DÉMONSTRATION (fictif, étiqueté) : une position vendue, une en cours
+const exA = (id, ts, q, px, fr, r, nature = "ouverture") => ({ id, ts, sens: "achat", nature, quantite: String(q), prix: String(px), montant_eur: (q * px).toFixed(4), frais_eur: String(fr), raisons: r });
+const HDEMO = [
+  { id: "demo-v1", portefeuille: "principal", marche: "SOL-EUR", statut: "vendu", ouverture_ms: now - 8 * 3600e3, cloture_ms: now - 90 * 60e3, duree_ms: 6.5 * 3600e3,
+    strategie: "démo", achats: 1, ventes_partielles: 0, quantite_achetee: "0.16", quantite_vendue: "0.16", quantite_restante: "0", prix_achat_moyen: "125", prix_vente_moyen: "129.625",
+    investi_eur: "20.0000", recupere_eur: "20.7400", frais_achat_eur: "0.0500", frais_vente_eur: "0.0500", frais_eur: "0.1000", resultat_net_eur: "0.6400", rendement: "0.032000",
+    executions: [exA("d1", now - 8 * 3600e3, 0.16, 125, 0.05, ["démo : raison fictive"]), { id: "d2", ts: now - 90 * 60e3, sens: "vente", nature: "vente_complete", quantite: "0.16", prix: "129.625", montant_eur: "20.7400", frais_eur: "0.05", raisons: ["démo : protection des gains"] }] },
+  { id: "demo-o1", portefeuille: "principal", marche: "ETH-EUR", statut: "en_cours", ouverture_ms: now - 3 * 3600e3, strategie: "démo", achats: 2, ventes_partielles: 0,
+    quantite_achetee: "0.01", quantite_vendue: "0", quantite_restante: "0.01", prix_achat_moyen: "2000", investi_eur: "20.0000", frais_achat_eur: "0.0500", frais_vente_eur: "0.0000", frais_eur: "0.0500",
+    prix_actuel: 2050, valeur_actuelle_eur: "20.5000", resultat_latent_eur: "0.4500", rendement_latent: "0.022444", resultat_realise_eur: "0.0000",
+    executions: [exA("d3", now - 3 * 3600e3, 0.006, 1990, 0.03, null), exA("d4", now - 2 * 3600e3, 0.004, 2015, 0.02, ["démo"], "renfort")] }];
+data["/api/historique"] = { positions: HDEMO.filter((x) => x.statut === "en_cours"), total: 1, suivant: false, compteurs: { en_cours: 1, vendus: 1 }, onglet: "en_cours", periode: "tout",
+  bilan: { clotures: 1, gagnantes: 1, perdantes: 0, taux_reussite: "1", benefice_net_eur: "0.64", frais_eur: "0.10" } };
+const HV = { ...data["/api/historique"], positions: HDEMO.filter((x) => x.statut === "vendu"), onglet: "vendus" };
+
 export function DEMO(path) {
+  if (path.startsWith("/api/historique/")) { const id = decodeURIComponent(path.split("/").pop()); const p = HDEMO.find((x) => x.id === id) || HDEMO[0];
+    return Promise.resolve({ position: structuredClone(p), graphique: { points: Array.from({ length: 12 }, (_, k) => [p.ouverture_ms - 3600e3 + k * 3600e3 * 0.8, Number(p.prix_achat_moyen) * (1 + Math.sin(k) * 0.02)]),
+      marqueurs: p.executions.map((e) => ({ ts: e.ts, prix: e.prix, sens: e.sens, nature: e.nature })), source: "démo : cours fictifs" } }); }
+  if (path.startsWith("/api/historique?")) { const q = new URLSearchParams(path.split("?")[1]); const r = structuredClone(q.get("onglet") === "vendus" ? HV : data["/api/historique"]);
+    return Promise.resolve({ ...r, periode: q.get("periode") }); }
   if (path === "/api/positions/cloturees") return Promise.resolve({ positions: [] });
   if (path.startsWith("/api/positions/")) return Promise.resolve(structuredClone(POS));
   if (path.startsWith("/api/robot/piliers/")) return Promise.resolve(structuredClone(PIL));

@@ -1,11 +1,11 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261214-1";
-import { ICON, LOGO } from "./icons.js?v=20261214-1";
-import { signCommand } from "./sig.js?v=20261214-1";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, nbBougies, nomStrategie, periodePossible, prixFmt, scenarios } from "./position.js?v=20261214-1";
-import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261214-1";
-import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261214-1";
+import { DEMO } from "./demo.js?v=20261214-2";
+import { ICON, LOGO } from "./icons.js?v=20261214-2";
+import { signCommand } from "./sig.js?v=20261214-2";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, nbBougies, nomStrategie, periodePossible, prixFmt, scenarios } from "./position.js?v=20261214-2";
+import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261214-2";
+import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261214-2";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -525,7 +525,6 @@ function lignePf(p) {
 }
 function detailPf(p) {
   const adapt = p.cle !== "principal";
-  const pos = p.positions || [], tx = p.transactions || [];
   return `<section class="card pf-detail" id="pf-${esc(p.cle)}">
     <div class="pf-carte-t"><span class="pf-ico" style="color:${couleurPf(p.cle)}">${ICON.wallet}</span><div class="grow"><b>${esc(p.nom)}</b><span class="mute">${esc(p.sous_titre)}</span></div><span class="pill ${adapt ? "sim" : "ok"}">${adapt ? "virtuel" : esc(ui.pfMode === "real" ? "RÉEL" : "fictif")}</span></div>
     <div class="pf-val big">${eur(p.valeur_eur)}</div><div class="${cls(p.resultat_eur)}">${varTxt(p.resultat_eur, p.rendement)}</div>
@@ -539,15 +538,125 @@ function detailPf(p) {
     ${p.debut_note ? `<p class="mute">Date de démarrage : ${esc(p.debut_note)}.${adapt && p.suivi_depuis_ms ? ` Valeurs relevées chaque minute depuis le ${esc(dateHeure(p.suivi_depuis_ms))} : aucun historique antérieur n'est reconstitué.` : ""}</p>` : ""}
     ${p.valorisation_perimee ? `<p class="reason warn">⏳ Valorisation en cours de mise à jour.</p>` : ""}
     <h3>Stratégie</h3><p class="reason">${esc(p.strategie)}</p>
-    <h3>Cryptomonnaies détenues (${pos.length})</h3>
-    ${pos.length ? pos.map((x) => `<div class="tx">${coin(x.marche, true)}<div class="id"><b>${esc(baseOf(x.marche))}</b><span>${adapt ? `entrée ${prixFmt(x.entree)}${x.prix ? ` · cours ${prixFmt(x.prix)}` : ""}` : `entrée ${prixFmt(x.cout_moyen_eur)} · qté ${x.quantite ? Number(x.quantite).toLocaleString("fr-FR", { maximumFractionDigits: 8 }) : "—"}`}</span></div>
-      <div class="amt">${adapt ? `<b>${eur(x.valeur_eur ?? x.montant)}</b><div class="mute">${x.valeur_eur != null ? `investi ${eur(x.montant)}` : "cours non disponible"}</div>` : ""}</div></div>`).join("") : `<p class="mute">Aucune cryptomonnaie détenue.</p>`}
-    <details${tx.length ? "" : " open"}><summary>Historique des transactions (${adapt ? esc(p.operations ?? tx.length) : tx.length})</summary>
-    ${tx.length ? (adapt ? tx.map((x) => `<div class="tx">${coin(x.marche, true)}<div class="id"><b>${esc(baseOf(x.marche))} · achat → vente</b><span>${paris(x.t_achat)} → ${paris(x.t_vente)} · ${esc(x.raison || "")}</span></div>
-      <div class="amt"><b class="${cls(x.resultat_eur)}">${eur(x.resultat_eur)}</b><div class="mute">${prixFmt(x.entree)} → ${prixFmt(x.sortie)}</div></div></div>`).join("")
-      + (Number(p.operations) > tx.length ? `<p class="mute">Les ${tx.length} dernières opérations sont affichées.</p>` : "")
-      : tx.map(txRow).join("")) : `<p class="mute">Aucune transaction pour l'instant.</p>`}</details>
+    <h3>Mes investissements</h3>
+    <div class="inv" data-inv="${esc(p.cle)}"><p class="mute">Chargement…</p></div>
   </section>`;
+}
+
+// ---------------------------------------------------------------- PATCH 14.1 : historique des investissements
+// Par portefeuille (comptabilités séparées) : onglets « Achats en cours » / « Vendus », filtres de période, bilan,
+// pagination progressive (20 par page) et fiche détaillée. Chaque bloc se met à jour SEUL (aucun re-rendu de la page).
+const INV_PER = [["aujourdhui", "Aujourd'hui"], ["24h", "24 h"], ["7j", "7 jours"], ["30j", "30 jours"], ["tout", "Tout"]];
+const INV = {};   // cle -> { onglet, periode, positions, total, suivant, page, bilan, compteurs, ouvert, fiches }
+const nomCrypto = (mk) => { const b = baseOf(mk); return (NOMS && NOMS[b]) || b; };
+const duree = (ms) => { if (ms === null || ms === undefined) return "—"; const m = Math.round(ms / 60_000);
+  return m < 60 ? `${m} min` : m < 1440 ? `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min` : `${Math.floor(m / 1440)} j ${Math.floor((m % 1440) / 60)} h`; };
+const dh = (t) => (t ? new Date(t).toLocaleString("fr-FR", { timeZone: "Europe/Paris", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(" ", " à ").replace(":", "h") : "non enregistrée");
+const qteFmt = (q) => (q === null || q === undefined ? "—" : Number(q).toLocaleString("fr-FR", { maximumFractionDigits: 8 }));
+const NATURE = { ouverture: "Achat", renfort: "Achat (renfort)", vente_partielle: "Vente partielle", vente_complete: "Vente totale" };
+function invEtat(cle) { return (INV[cle] ||= { onglet: "en_cours", periode: "tout", positions: [], page: -1, ouvert: null, fiches: {} }); }
+async function invCharger(cle, plus = false) {
+  const st = invEtat(cle), page = plus ? st.page + 1 : 0;
+  const r = await api(`/api/historique?portefeuille=${encodeURIComponent(cle)}&onglet=${st.onglet}&periode=${st.periode}&page=${page}`);
+  if (r.onglet !== st.onglet || r.periode !== st.periode) return;      // réponse d'un filtre déjà quitté
+  const vus = new Set(plus ? st.positions.map((x) => x.id) : []);
+  st.positions = (plus ? st.positions : []).concat((r.positions || []).filter((x) => !vus.has(x.id)));   // aucun doublon
+  Object.assign(st, { page, total: r.total, suivant: r.suivant, bilan: r.bilan, compteurs: r.compteurs, erreur: null });
+}
+function invLigne(cle, x) {
+  const vendu = x.statut === "vendu", res = vendu ? x.resultat_net_eur : x.resultat_latent_eur, rend = vendu ? x.rendement : x.rendement_latent;
+  const ouvert = invEtat(cle).ouvert === x.id;
+  return `<div class="card inv-item${ouvert ? " on" : ""}" id="inv-${esc(cle)}-${esc(x.id)}">
+    <button type="button" class="inv-tete" data-inv-ouvrir="${esc(cle)}" data-id="${esc(x.id)}" aria-expanded="${ouvert}">
+      ${coin(x.marche)}<div class="grow"><b>${esc(nomCrypto(x.marche))}</b><span class="mute">${vendu ? `Vendu · ${dh(x.cloture_ms)}` : `Acheté · ${dh(x.ouverture_ms)}`}${x.ventes_partielles ? ` · ${x.ventes_partielles} vente${x.ventes_partielles > 1 ? "s" : ""} partielle${x.ventes_partielles > 1 ? "s" : ""}` : ""}${x.achats > 1 ? ` · ${x.achats} achats` : ""}</span></div>
+      <div class="amt"><b class="${cls(res)}">${res === null || res === undefined ? "—" : `${Number(res) > 0 ? "+" : ""}${eur(res)}`}</b><div class="${cls(res)}">${spct(rend)}</div></div>${ICON.chevron}</button>
+    ${vendu ? `<div class="inv-l"><span>Investi ${eur(x.investi_eur)}</span><span>Récupéré ${eur(x.recupere_eur)}</span></div>`
+      : `<div class="inv-l"><span>Investi ${eur(x.investi_eur)}</span><span>Valeur actuelle ${eur(x.valeur_actuelle_eur)}</span></div>`}
+    ${ouvert ? `<div class="inv-fiche">${invEtat(cle).fiches[x.id] || `<p class="mute">Chargement de la fiche…</p>`}</div>` : ""}
+  </div>`;
+}
+function invGraphe(g) {
+  const W = 300, H = 120, pts = (g.points || []).map((x) => [Number(x[0]), Number(x[1])]);
+  const mk = (g.marqueurs || []).map((m) => ({ t: Number(m.ts), v: Number(m.prix), s: m.sens }));
+  const all = [...pts.map(([t, v]) => ({ t, v })), ...mk];
+  if (all.length < 1) return "";
+  const t0 = Math.min(...all.map((a) => a.t)), t1 = Math.max(...all.map((a) => a.t)), v0 = Math.min(...all.map((a) => a.v)), v1 = Math.max(...all.map((a) => a.v));
+  const X = (t) => Math.round(((t - t0) / (t1 - t0 || 1)) * (W - 12) * 10) / 10 + 6, Y = (v) => Math.round((H - 10 - ((v - v0) / (v1 - v0 || 1)) * (H - 20)) * 10) / 10;
+  const line = pts.length >= 2 ? cheminMonotone(pts.map(([t, v]) => [X(t), Y(v)])) : "";
+  return `<svg class="inv-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="cours et exécutions">
+    ${line ? `<path d="${line}" fill="none" stroke="var(--mute)" stroke-width="1.6" vector-effect="non-scaling-stroke"/>` : ""}
+    ${mk.map((m) => `<circle cx="${X(m.t)}" cy="${Y(m.v)}" r="4.5" fill="${m.s === "achat" ? "#34d399" : "#f87171"}" stroke="var(--card)" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`).join("")}</svg>
+    <div class="inv-legende"><span><i style="background:#34d399"></i>achat</span><span><i style="background:#f87171"></i>vente</span><span class="mute">${esc(g.source || g.note || "")}</span></div>`;
+}
+function invFiche(r) {
+  const p = r.position, vendu = p.statut === "vendu";
+  const ligne = (l, v, c = "") => `<div class="row"><span>${l}</span><b class="${c}">${v}</b></div>`;
+  return `${invGraphe(r.graphique)}
+    ${ligne("Date d'achat", esc(dh(p.ouverture_ms)))}${vendu ? ligne("Date de vente", esc(dh(p.cloture_ms))) : ""}
+    ${ligne("Durée de détention", esc(duree(vendu ? p.duree_ms : p.ouverture_ms ? Date.now() - p.ouverture_ms : null)))}
+    ${ligne("Quantité achetée", qteFmt(p.quantite_achetee))}${p.quantite_vendue && Number(p.quantite_vendue) ? ligne("Quantité vendue", qteFmt(p.quantite_vendue)) : ""}
+    ${!vendu && Number(p.quantite_vendue) ? ligne("Quantité restante", qteFmt(p.quantite_restante)) : ""}
+    ${ligne("Prix d'achat moyen", prixFmt(p.prix_achat_moyen))}${p.prix_vente_moyen ? ligne("Prix de revente moyen", prixFmt(p.prix_vente_moyen)) : ""}
+    ${!vendu ? ligne("Cours actuel", p.prix_actuel ? prixFmt(p.prix_actuel) : "non disponible") : ""}
+    ${ligne("Investissement initial (hors frais)", eur(p.investi_eur))}
+    ${vendu ? ligne("Montant récupéré avant frais", eur(p.recupere_eur)) : ligne("Valeur actuelle", eur(p.valeur_actuelle_eur))}
+    ${ligne("Frais d'achat", eur(p.frais_achat_eur))}${Number(p.frais_vente_eur) || vendu ? ligne("Frais de vente", eur(p.frais_vente_eur)) : ""}
+    ${!vendu && Number(p.quantite_vendue) ? ligne("Résultat réalisé (ventes partielles)", eur(p.resultat_realise_eur), cls(p.resultat_realise_eur)) : ""}
+    <div class="inv-net">${ligne(vendu ? "Bénéfice net (après frais)" : "Résultat latent", `${Number(vendu ? p.resultat_net_eur : p.resultat_latent_eur) > 0 ? "+" : ""}${eur(vendu ? p.resultat_net_eur : p.resultat_latent_eur)} · ${spct(vendu ? p.rendement : p.rendement_latent)}`, cls(vendu ? p.resultat_net_eur : p.resultat_latent_eur))}</div>
+    ${!vendu ? `<p class="mute">Latent : valeur au cours actuel moins le coût d'achat (frais d'achat inclus), hors frais de vente à venir.</p>` : ""}
+    ${ligne("Stratégie", esc(p.strategie || "non enregistrée"))}${p.configuration ? ligne("Configuration", esc(`${p.configuration}${p.regime ? ` · régime ${p.regime}` : ""}`)) : ""}
+    <h3>Opérations</h3>
+    ${(p.executions || []).map((e) => `<div class="inv-op"><div class="row"><span class="${e.sens === "achat" ? "good" : "bad"}">${esc(NATURE[e.nature] || e.sens)}</span><span>${esc(dh(e.ts))}</span></div>
+      <div class="mute">${qteFmt(e.quantite)} à ${prixFmt(e.prix)} · ${eur(e.montant_eur)} · frais ${eur(e.frais_eur)}</div>
+      <div class="mute">Raison : ${e.raisons && e.raisons.length ? esc(e.raisons.join(" ; ")) : "non enregistrée"}</div></div>`).join("")}
+    ${p.note ? `<p class="reason warn">${esc(p.note)}</p>` : ""}`;
+}
+function invHtml(cle) {
+  const st = invEtat(cle), b = st.bilan || {}, c = st.compteurs || {};
+  if (st.erreur) return `<p class="bad">${esc(st.erreur)}</p>`;
+  const vendus = st.onglet === "vendus";
+  return `<div class="inv-onglets" role="tablist">
+      <button type="button" role="tab" class="${!vendus ? "on" : ""}" data-inv-onglet="${esc(cle)}" data-v="en_cours" aria-selected="${!vendus}">Achats en cours${c.en_cours !== undefined ? ` (${c.en_cours})` : ""}</button>
+      <button type="button" role="tab" class="${vendus ? "on" : ""}" data-inv-onglet="${esc(cle)}" data-v="vendus" aria-selected="${vendus}">Vendus${c.vendus !== undefined ? ` (${c.vendus})` : ""}</button></div>
+    <p class="inv-titre mute">${vendus ? "Historique des transactions (positions vendues)" : "Cryptomonnaies détenues"}</p>
+    <div class="inv-filtres">${INV_PER.map(([k, l]) => `<button type="button" class="${k === st.periode ? "on" : ""}" data-inv-periode="${esc(cle)}" data-v="${k}">${l}</button>`).join("")}</div>
+    ${vendus ? `<div class="inv-bilan">
+      <div><span class="mute">Bénéfice net réalisé</span><b class="${cls(b.benefice_net_eur)}">${b.benefice_net_eur === undefined ? "—" : `${Number(b.benefice_net_eur) > 0 ? "+" : ""}${eur(b.benefice_net_eur)}`}</b></div>
+      <div><span class="mute">Positions clôturées</span><b>${b.clotures ?? "—"}</b></div>
+      <div><span class="mute">Gagnantes / perdantes</span><b><span class="good">${b.gagnantes ?? 0}</span> / <span class="bad">${b.perdantes ?? 0}</span></b></div>
+      <div><span class="mute">Réussite</span><b>${b.taux_reussite === null || b.taux_reussite === undefined ? "—" : pct(b.taux_reussite)}</b></div>
+      <div><span class="mute">Frais cumulés</span><b>${eur(b.frais_eur)}</b></div>
+      ${b.non_calculables ? `<div><span class="mute">Non calculables</span><b>${b.non_calculables}</b></div>` : ""}</div>` : ""}
+    ${st.page < 0 ? `<p class="mute">Chargement…</p>` : st.positions.length ? st.positions.map((x) => invLigne(cle, x)).join("")
+      : `<p class="mute">${vendus ? "Aucune position vendue" : "Aucun achat en cours"} sur cette période.</p>`}
+    ${st.suivant ? `<button type="button" class="btn" data-inv-plus="${esc(cle)}">Afficher plus (${st.positions.length} sur ${st.total})</button>` : ""}`;
+}
+function invMaj(cle) { const el = document.querySelector(`[data-inv="${cle}"]`); if (el) { el.innerHTML = invHtml(cle); bindInv(el); } }
+async function invAction(cle, f) {
+  try { await f(); } catch (e) { invEtat(cle).erreur = `Historique indisponible : ${e.message || e}`; }
+  invMaj(cle);
+}
+function bindInv(root) {
+  root.querySelectorAll("[data-inv-onglet]").forEach((b) => { b.onclick = () => { const st = invEtat(b.dataset.invOnglet); st.onglet = b.dataset.v; st.page = -1; st.ouvert = null; invMaj(b.dataset.invOnglet); invAction(b.dataset.invOnglet, () => invCharger(b.dataset.invOnglet)); }; });
+  root.querySelectorAll("[data-inv-periode]").forEach((b) => { b.onclick = () => { const st = invEtat(b.dataset.invPeriode); st.periode = b.dataset.v; st.page = -1; st.ouvert = null; invMaj(b.dataset.invPeriode); invAction(b.dataset.invPeriode, () => invCharger(b.dataset.invPeriode)); }; });
+  root.querySelectorAll("[data-inv-plus]").forEach((b) => { b.onclick = () => { b.disabled = true; invAction(b.dataset.invPlus, () => invCharger(b.dataset.invPlus, true)); }; });
+  root.querySelectorAll("[data-inv-ouvrir]").forEach((b) => { b.onclick = () => {
+    const cle = b.dataset.invOuvrir, id = b.dataset.id, st = invEtat(cle);
+    st.ouvert = st.ouvert === id ? null : id;
+    invMaj(cle);
+    if (st.ouvert && !st.fiches[id]) {
+      api(`/api/historique/${encodeURIComponent(cle)}/${encodeURIComponent(id)}`)
+        .then((r) => { st.fiches[id] = invFiche(r); }).catch((e) => { st.fiches[id] = `<p class="bad">Fiche indisponible : ${esc(e.message || e)}</p>`; })
+        .finally(() => invMaj(cle));
+    }
+  }; });
+}
+function bindInvTous() {
+  document.querySelectorAll("[data-inv]").forEach((el) => {
+    const cle = el.dataset.inv, st = invEtat(cle);
+    el.innerHTML = invHtml(cle); bindInv(el);
+    if (st.page < 0) invAction(cle, () => invCharger(cle));
+  });
 }
 
 // ---------------------------------------------------------------- vues
@@ -1185,6 +1294,7 @@ async function precharger() {
 
 function bind() {
   bindGraphes();
+  bindInvTous();
   const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = async () => {
     if (el.dataset.occupe) return;  // PATCH 12 : pas de double pression
     el.dataset.occupe = "1"; el.setAttribute("aria-busy", "true");

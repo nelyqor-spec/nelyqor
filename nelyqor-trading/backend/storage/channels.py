@@ -266,6 +266,22 @@ DISPLAY_TABLES: dict[str, str] = {
 }
 TABLES_EVERY_MS = 10_000
 
+# PATCH 14.1 (historique des investissements) — lignes publiées en ENTIER depuis le lancement, de façon INCRÉMENTALE :
+# la première publication copie tout, les suivantes seulement les lignes récentes (index sur ts). Elles ne sont plus
+# effacées par le rafraîchissement de la fenêtre glissante de leur table. Affichage seulement (copie en lecture).
+#   table -> (filtre SQL des lignes conservées, requête des lignes récentes [? = horodatage], recouvrement en ms)
+INCREMENTAL_TABLES: dict[str, tuple[str, str, int]] = {
+    "opportunites": ("origine LIKE 'adaptatif/%'",                                            # décisions des virtuels
+                     "SELECT * FROM opportunites WHERE ts >= ? AND origine LIKE 'adaptatif/%'", 60_000),
+    "decisions": ("accepted=1 AND hypothetical=0 AND action IN ('acheter','vendre')",          # raisons des ordres
+                  "SELECT * FROM decisions WHERE ts >= ? AND accepted=1 AND hypothetical=0 AND action IN ('acheter','vendre')",
+                  60_000),
+    "intents": ("id IN (SELECT intent_id FROM fills WHERE intent_id IS NOT NULL)",              # ordres exécutés
+                "SELECT * FROM intents WHERE id IN (SELECT intent_id FROM fills WHERE ts >= ? AND intent_id IS NOT NULL)",
+                60_000),
+    "candles": ("interval='1h'", "SELECT * FROM candles WHERE ts >= ? AND interval='1h'", 2 * 3_600_000),  # graphiques
+}
+
 
 class DisplayPublisher:
     """Côté moteur : ÉCRIT la base d'affichage. Aucune méthode de lecture de cette base n'est exposée au moteur :
@@ -278,6 +294,7 @@ class DisplayPublisher:
         self._dst: Database | None = None
         self._eq_ts: int | None = None  # dernier instantané d'equity publié (mémoire)
         self._tables_ms = -TABLES_EVERY_MS
+        self._inc_ts: dict[str, int] = {}  # PATCH 14.1 : dernier horodatage publié par table incrémentale (mémoire)
 
     def _db(self) -> Database:
         if self._dst is None:
@@ -302,6 +319,12 @@ class DisplayPublisher:
             eq = self.src.q("SELECT * FROM equity_snapshots WHERE ts >= ?", (self._eq_ts,))
         tables = force or now - self._tables_ms >= TABLES_EVERY_MS
         data = {t: self.src.q(sql) for t, sql in DISPLAY_TABLES.items()} if tables else {}
+        inc: dict[str, list[sqlite3.Row]] = {}
+        if tables:
+            for t, (filtre, recent, marge) in INCREMENTAL_TABLES.items():
+                depuis = self._inc_ts.get(t)
+                inc[t] = (self.src.q(f"SELECT * FROM {t} WHERE {filtre}") if depuis is None  # noqa: S608
+                          else self.src.q(recent, (depuis - marge,)))
         with dst.tx() as c:
             c.execute("DELETE FROM kv")
             self._copy(c, "kv", kv)
@@ -309,7 +332,12 @@ class DisplayPublisher:
                 c.execute("DELETE FROM equity_snapshots")
             self._copy(c, "equity_snapshots", eq)
             for t, rows in data.items():
-                c.execute(f"DELETE FROM {t}")  # noqa: S608
+                if t in INCREMENTAL_TABLES:   # les lignes de l'historique complet ne sont jamais effacées ici
+                    c.execute(f"DELETE FROM {t} WHERE NOT COALESCE(({INCREMENTAL_TABLES[t][0]}), 0)")  # noqa: S608
+                else:
+                    c.execute(f"DELETE FROM {t}")  # noqa: S608
+                self._copy(c, t, rows)
+            for t, rows in inc.items():
                 self._copy(c, t, rows)
         if eq:
             self._eq_ts = max(int(r["ts"]) for r in eq)
@@ -317,6 +345,10 @@ class DisplayPublisher:
             self._eq_ts = 0
         if tables:
             self._tables_ms = now
+            for t, rows in inc.items():
+                if rows:
+                    self._inc_ts[t] = max(self._inc_ts.get(t, 0), max(int(r["ts"] or 0) for r in rows))
+                self._inc_ts.setdefault(t, now)   # rien à publier : la suite part de maintenant (recouvrement inclus)
 
     def close(self) -> None:
         if self._dst is not None:
