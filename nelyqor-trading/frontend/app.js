@@ -1,12 +1,12 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261215-2";
-import { ICON, LOGO } from "./icons.js?v=20261215-2";
-import { signCommand } from "./sig.js?v=20261215-2";
-import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261215-2";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios } from "./position.js?v=20261215-2";
-import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261215-2";
-import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261215-2";
+import { DEMO } from "./demo.js?v=20261215-3";
+import { ICON, LOGO } from "./icons.js?v=20261215-3";
+import { signCommand } from "./sig.js?v=20261215-3";
+import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261215-3";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios } from "./position.js?v=20261215-3";
+import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261215-3";
+import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261215-3";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -793,6 +793,23 @@ function theseHtml(t) {
     ${r ? `${l("Résultat réel", spct(r.rendement_net))}${l("Comparaison", esc(t.lecture || "—"))}${r.duree_h !== null ? l("Durée réelle", `${Number(r.duree_h).toFixed(0)} h`) : ""}` : `<p class="mute">${esc(t.note || "")}</p>`}
     <p class="mute">${esc(pv.statut || "")}</p>`;
 }
+// PATCH 15 (contre-expertise) — onglet IA : analyse, apprentissage, stratégies étudiées et rejetées, résultats démontrés
+function iaRecherche(r) {
+  const e = r.etudes || {}, an = r.analyse || {}, ms = Object.entries(an.marches || {});
+  const ST = { ok: "ok", echec: "inc", info: "sim" };
+  return `<div class="card"><div class="card-t">${ICON.robot}<span class="grow">Ce que le robot analyse</span></div>
+      <p class="mute">Chaîne de décision en 12 étapes, chaque heure, ${ms.length} marché(s)${an.ts ? ` · ${esc(relTime(an.ts))}` : ""}. Stratégies autorisées à investir : <b>${(r.strategies_autorisees || []).length ? esc(r.strategies_autorisees.join(", ")) : "aucune"}</b>.</p>
+      ${ms.slice(0, 6).map(([m, x]) => `<details><summary><b>${esc(m)}</b> — ${esc(x.conclusion || "")}</summary>
+        ${(x.etapes || []).map((t) => `<div class="row"><span>${esc(t.etape)}. ${esc(t.nom)}</span><span class="pill ${ST[t.statut] || "sim"}">${esc(t.statut)}</span></div><p class="reason">${esc(t.detail)}</p>`).join("")}</details>`).join("") || `<p class="mute">Première analyse à la prochaine bougie horaire.</p>`}</div>
+    <div class="card"><div class="card-t">${ICON.layers}<span class="grow">Ce qu'il apprend (sans capital engagé)</span></div>
+      <p class="mute">${esc(r.observations.total)} opportunité(s) observée(s), ${esc(r.observations.avec_issue)} avec une issue mesurée, ${esc(r.observations.refusees)} refusée(s).</p>
+      ${(r.apprentissage || []).slice(0, 12).map((a) => `<div class="row"><span>${esc(a.strategie)} · ${esc(a.regime)}</span><span>${esc(a.observations)} obs. · <b class="${cls(a.esperance_nette)}">${spct(a.esperance_nette)}</b> net${a.part_gagnante_sans_frais !== null ? ` · ${pct(a.part_gagnante_sans_frais)} gagnantes avant frais` : ""}</span></div>`).join("") || `<p class="mute">Pas encore d'issue mesurée.</p>`}</div>
+    ${e.conclusion ? `<div class="card"><div class="card-t">${ICON.flask}<span class="grow">Résultats réellement démontrés</span></div>
+      <p><b>${esc(e.conclusion)}</b></p><p class="mute">${esc(e.source || "")} · ${esc(e.date || "")} · ${esc(e.essais_cumules ?? "—")} essais cumulés</p>
+      ${(e.strategies || []).map((x) => `<div class="row"><span>${esc(x.nom)}</span><span class="pill ${x.statut === "prometteuse" ? "ok" : "pause"}">${esc(x.statut)}</span></div><p class="reason">${esc(x.raison)}</p>`).join("")}
+      ${(e.recherches_en_cours || []).length ? `<h3>Recherches en cours</h3><ul class="why">${e.recherches_en_cours.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>` : ""}
+    <p class="reason">${esc(r.note || "")}</p>`;
+}
 function invHtml(cle) {
   const st = invEtat(cle), b = st.bilan || {}, c = st.compteurs || {};
   if (st.erreur) return `<p class="bad">${esc(st.erreur)}</p>`;
@@ -1171,9 +1188,10 @@ const views = {
     <p class="mute">Aucun rendement n'est garanti. Les réglages et filtres ne sont pas des promesses de gain.</p>`;
   },
   async ia() {
-    const s = await api("/api/strategies");
+    const [s, rq] = await Promise.all([api("/api/strategies"), api("/api/ia/recherche").catch(() => null)]);
     const rep = s.rapport_lab;
     return `${pageHead(icoBox(ICON.ia), "IA", "Stratégies, modèles et laboratoire", "")}
+    ${rq ? iaRecherche(rq) : ""}
     <button type="button" class="card radar-lien" data-goto="radar"><div class="card-t">${ICON.target}<span class="grow">Trading adaptatif et Radar</span>${ICON.chevron}</div>
       <p class="mute">Pourquoi le robot achète, conserve, vend, attend ou rachète ; tendance détectée ; rentabilité nette estimée. En second plan : nouvelles cotations et analyse à la seconde.</p></button>
     ${labCard(s.suivi_prospectif)}

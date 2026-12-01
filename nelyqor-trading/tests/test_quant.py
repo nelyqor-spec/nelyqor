@@ -11,12 +11,11 @@ import pytest
 from backend.market_data.models import MarketInfo
 from backend.models.predict import fit_and_evaluate, rolling_model_probabilities
 from backend.portfolio.decision import choose_fraction, correlation_haircut, nets_cycle
-from backend.strategies.base import Signals
 from backend.portfolio.risk import position_cap
 from backend.portfolio.sizing import size_buy
 from backend.research.backtest import BTConfig, run_backtest
 from backend.research.metrics import compute_metrics
-from backend.strategies.base import Breakout, Momentum
+from backend.strategies.base import Breakout, Momentum, Signals
 from tests.conftest import BTC_RAW
 
 

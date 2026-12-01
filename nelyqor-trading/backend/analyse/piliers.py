@@ -24,8 +24,8 @@ import pandas as pd
 from ..features import indicators as ind
 from ..models.regime import classify_regime
 from ..portfolio.decision import nets_cycle
-from ..strategies.cycle import Regles
 from ..portfolio.risk import cvar
+from ..strategies.cycle import Regles
 
 FAV, NEU, DEF, IND = "favorable", "neutre", "défavorable", "indéterminée"
 MIN_BARS = 250

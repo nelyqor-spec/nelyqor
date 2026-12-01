@@ -1233,7 +1233,19 @@ class Engine:
             log.warning("historique des portefeuilles virtuels non publié (affichage seulement)", exc_info=True)
 
     # ------------------------------------------------------------ PATCH 9 : fiche détaillée des positions (affichage)
-    def _archiver_ouverture(self, mode: str, mk: str, now: int, p: Any) -> None:
+    @staticmethod
+    def _noter_entree(meta: dict[str, Any], mk: str, now: int, p: Any, intent_id: str | None) -> None:
+        """PATCH 15 (contre-expertise) : les métadonnées d'une position (ouverture, stratégie, stop, horizon) ne sont
+        JAMAIS écrasées par un renforcement ; le renforcement est ajouté à part. L'identifiant de l'INTENTION d'achat
+        (ordre accepté, pas encore exécuté) est conservé pour rattacher la thèse aux exécutions confirmées."""
+        neuf = {"entry_ts": now, "strategy": p.strategy, "stop": str(p.details.get("stop", 0)), "intent_id": intent_id,
+                "horizon": p.details.get("horizon"), "cle_horizon": p.details.get("cle_horizon")}
+        if mk in meta and meta[mk].get("entry_ts"):
+            meta[mk].setdefault("renforts", []).append({k: neuf[k] for k in ("entry_ts", "strategy", "stop", "intent_id")})
+        else:
+            meta[mk] = neuf
+
+    def _archiver_ouverture(self, mode: str, mk: str, now: int, p: Any, intent_id: str | None = None) -> None:
         """Conserve la décision RÉELLE qui a ouvert la position (raisons, risque, statistiques, objectifs statistiques,
         stop visé, règles de sortie de la stratégie) pour la fiche et l'historique. Affichage seulement ; ne lève jamais."""
         try:
@@ -1243,6 +1255,7 @@ class Engine:
                       "spread_bps", "t_statistique", "taille_reduite", "objectifs", "stop", "minimum_protegeable",
                       "contrainte_liante", "profil", "fraction_retenue", "these", "horizon", "seuil_t", "methode")
             rec = {"mode": mode, "marche": mk, "ts": now, "strategie": p.strategy, "action": p.action,
+                   "intent_id": intent_id, "statut": "intention_acceptee (exécution à confirmer par le journal)",
                    "montant_eur": str(p.amount_quote), "type_ordre": p.order_type, "raisons": list(p.reasons)[-8:],
                    "risque": p.risk, "confiance": p.confidence, "avantage_prudent": p.edge,
                    "details": {k: p.details.get(k) for k in garder if k in p.details},
@@ -1251,7 +1264,9 @@ class Engine:
             self.db.kv_set("positions_ouvertures", (arch + [json.loads(json.dumps(rec, default=str))])[-300:], now)
             if p.details.get("these"):   # PATCH 15 : thèse d'investissement conservée DURABLEMENT (comparée après clôture)
                 theses = dict(self.db.kv_get(f"theses_{mode}", {}) or {})
-                theses[f"{mk}|{now}"] = json.loads(json.dumps({**p.details["these"], "ts": now, "montant_eur": str(p.amount_quote)},
+                theses[f"{mk}|{now}"] = json.loads(json.dumps({**p.details["these"], "ts": now, "montant_eur": str(p.amount_quote),
+                                                               "intent_id": intent_id,
+                                                               "statut_ordre": "intention acceptée, pas encore exécutée"},
                                                               default=str))
                 self.db.kv_set(f"theses_{mode}", dict(list(theses.items())[-5000:]), now)
             achats = dict(self.db.kv_get(f"derniers_achats_{mode}", {}) or {})
@@ -1777,6 +1792,17 @@ class Engine:
         pm = self.protect[mode]
         if st is not None:
             p = self.decider.evaluate_exit(st.info, st, df, h) if df is not None else None
+            hz = self._horizon_de(meta.get(mk, {}), h.strategy)
+            if hz is not None and p is not None and p.action != "vendre":
+                # PATCH 15 : position ouverte par une stratégie d'horizon -> invalidation et durée maximale comptées
+                # dans l'unité de l'horizon, avec les règles du cycle complet (le stop reste chez l'échange)
+                from .portfolio.decision import Proposal
+                from .portfolio.observation import sortie_horizon
+                obs = self._obs()
+                d = obs.donnees(mk, df).get(hz.unite)
+                sh = sortie_horizon(hz, h.strategy, d, h.entry_ts)
+                if sh is not None:
+                    p = Proposal(mk, sh[0], h.strategy, amount_base=st.info.round_amount(h.qty), reasons=[sh[1]])
             realloc = self._realloc[mode]
             if (mk in realloc and self.clock.now_ms() - int(realloc[mk].get("ts", 0)) < 3_600_000
                     and self.guardian.state in (State.SIMULATION, State.REAL)):
@@ -1972,8 +1998,8 @@ class Engine:
                     ent["accepted"], ent["reasons"] = bool(r.accepted), list(p.reasons + r.reasons)
                     if r.accepted:
                         self._achats_du_cycle = getattr(self, "_achats_du_cycle", 0) + 1
-                        meta[mk] = {"entry_ts": now, "strategy": p.strategy, "stop": str(p.details.get("stop", 0))}
-                        self._archiver_ouverture(mode, mk, now, p)
+                        self._noter_entree(meta, mk, now, p, r.intent_id)
+                        self._archiver_ouverture(mode, mk, now, p, r.intent_id)
                         cash -= p.amount_quote
                         auth_spent += p.amount_quote
                     break  # une seule entrée par marché et par cycle
@@ -1982,6 +2008,96 @@ class Engine:
         self.db.kv_set("scanner", {"ts": now, "rows": scanner}, now)
         self.last_decision_ms = now
         self._publish_explanation(mode, now, scanner, entrees, equity, px)
+
+    # ------------------------------------------------------------ PATCH 15 : horizons intégrés (observation)
+    def _obs(self) -> Any:
+        from .portfolio.observation import ObservateurHorizons
+        if getattr(self, "_obs_h", None) is None:
+            self._obs_h = ObservateurHorizons(self.limits)
+        return self._obs_h
+
+    def _horizon_de(self, md: dict[str, Any], strategie: str) -> Any:
+        obs = self._obs()
+        k = md.get("cle_horizon")
+        if k and k in obs.horizons and strategie in obs.horizons[k].strategies:
+            return obs.horizons[k]
+        return None
+
+    async def observer_horizons(self) -> None:
+        """Une fois par heure, après protections et décisions : chaîne en 12 étapes sur des marchés bornés,
+        opportunités observées et leur issue, apprentissage durable. Achat seulement pour une stratégie AUTORISÉE
+        (aucune par défaut) et en SIMULATION, par le pipeline normal (Guardian, plafonds, protection). Ne lève jamais."""
+        try:
+            now = self.clock.now_ms()
+            obs = self._obs()
+            if now // 3_600_000 == obs.derniere_heure:
+                return
+            marches = sorted(self.states, key=lambda m: -float(self.states[m].quote_volume_24h or 0))
+            for mk, iv in obs.a_rafraichir(marches, now)[:4]:      # 4 requêtes publiques au plus par cycle
+                try:
+                    obs.mettre_en_cache(mk, iv, await self.rest.candles(mk, iv, limit=400), now)
+                except Exception:  # noqa: BLE001 — donnée indisponible : l'étape « qualité » le dira
+                    log.warning("observation : bougies indisponibles", extra={"data": {"market": mk, "iv": iv}})
+            etat = dict(self.db.kv_get("observation_horizons", {}) or {})
+            sp: dict[str, float | None] = {}
+            for m, st in self.states.items():
+                b = spread_bps(st.best_bid, st.best_ask)
+                sp[m] = float(b) if b is not None else None
+            vol = {m: float(st.quote_volume_24h) for m, st in self.states.items()}
+            r = obs.observer(etat, marches, self.candles, sp, vol, now)
+            if not r.get("execute"):
+                return
+            from .portfolio.observation import synthese
+            etat["synthese"] = synthese(etat)
+            etat["strategies_autorisees"] = sorted(obs.autorisees)
+            self.db.kv_set("observation_horizons", etat, now)
+            for prop in r.get("propositions", []):
+                await self._entree_horizon(prop, now)
+        except Exception:  # noqa: BLE001 — l'observation ne doit jamais gêner la gestion des positions
+            log.exception("observation des horizons en échec")
+
+    async def _entree_horizon(self, prop: dict[str, Any], now: int) -> None:
+        """Achat d'une stratégie d'horizon AUTORISÉE : simulation seulement, une position par crypto dans le journal
+        actuel (la seconde position d'horizon différent exige des sous-comptes : non activée), taille dans les plafonds
+        existants, Guardian et protection habituels."""
+        from .portfolio.decision import Proposal
+        ex = self.exec
+        c = prop.get("candidat") or {}
+        mk = prop["marche"]
+        if ex is None or ex.mode != "simulation" or self.guardian.state != State.SIMULATION:
+            return
+        st = self.states.get(mk)
+        if st is None or mk in self.held_positions("simulation") or not c.get("stop"):
+            return
+        led = self._ledger("simulation")
+        px = self.prices_eur()
+        equity, cash = led.value_eur(px), led.s.cash.get("EUR", ZERO)
+        expo = self._exposure("simulation", px) + ex.pending_buy_quote()
+        montant = min(equity * self.limits.max_position_fraction, cash - equity * self.limits.min_reserve_fraction,
+                      equity * self.limits.max_total_exposure_fraction - expo)
+        montant = montant.quantize(D("0.01"), rounding="ROUND_DOWN") if montant > 0 else ZERO
+        if montant < st.info.min_order_quote:
+            return                                           # jamais arrondi vers le haut
+        p = Proposal(mk, "acheter", c["strategie"], amount_quote=montant,
+                     reasons=[f"chaîne de décision : {prop.get('conclusion')}"],
+                     details={"stop": float(c["stop"]), "horizon": c.get("horizon"), "cle_horizon": c.get("cle_horizon"),
+                              "methode": "chaîne 12 étapes (PATCH 15)", "esperance_nette": c.get("moyenne"),
+                              "t_statistique": c.get("t"), "n_signaux_independants": c.get("n"),
+                              "these": {"marche": mk, "strategie": c["strategie"], "horizon": c.get("horizon"),
+                                        "prix_entree_vise": c.get("prix"), "esperance_nette": c.get("moyenne"),
+                                        "scenario_defavorable": c.get("baisse_q10"), "scenario_favorable": c.get("hausse_q90"),
+                                        "invalidation_prix": c.get("stop"), "n_cycles_passes": c.get("n"),
+                                        "statut": "estimation non calibrée : cycles complets passés de la stratégie"}})
+        chk = self._check(st, "buy", montant, True, equity, cash, expo + montant, "simulation")
+        res = await ex.submit(OrderRequest(mk, "buy", "market", amount_quote=montant, strategy=p.strategy, check=chk,
+                                           purpose="entree"), cash)
+        self._record_decision("simulation", p, res.accepted, p.reasons + res.reasons, False)
+        if res.accepted:
+            meta = self._kv_get("position_meta_simulation", {}, "simulation")
+            self._noter_entree(meta, mk, now, p, res.intent_id)
+            self._kv_set("position_meta_simulation", meta, "simulation")
+            self._archiver_ouverture("simulation", mk, now, p, res.intent_id)
+            self._achats_du_cycle = getattr(self, "_achats_du_cycle", 0) + 1
 
     def _piliers(self, mk: str, df: pd.DataFrame, rt_cost: float) -> dict[str, Any]:
         """Trois piliers d'analyse (affichage seulement), recalculés une fois par nouvelle bougie. Ne lève jamais."""
@@ -2488,6 +2604,7 @@ class Engine:
             self.sauver_evenementiel()
             self.sauver_apprentissage()
             await self.publish_graphs()  # PATCH 9 : fiche des positions (affichage seulement, jamais bloquant)
+            await self.observer_horizons()   # PATCH 15 : horizons en observation (borné, jamais bloquant)
             if self._achats_du_cycle and self.exec is not None:
                 # PATCH 6 : protection posée ET relue IMMÉDIATEMENT après un achat (ou une exécution partielle),
                 # sans attendre le cycle suivant ; une position non protégeable est notifiée tout de suite

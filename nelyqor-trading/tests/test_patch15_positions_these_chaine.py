@@ -62,7 +62,12 @@ def test_risque_portefeuille_plafonds_existants():
 def test_these_comparee_apres_cloture_et_bilan_sans_modification():
     these = {"ts": 1000, "esperance_nette": 0.01, "scenario_defavorable": -0.02, "scenario_favorable": 0.04,
              "duree_estimee_h": 10, "horizon": "moyen terme"}
-    assert T.trouver({"BTC-EUR|1000": these}, "BTC-EUR", 1000 + 30_000) is these
+    t = T.trouver({"BTC-EUR|1000": these}, "BTC-EUR", 1000 + 30_000)
+    assert t["esperance_nette"] == 0.01 and t["rattachement"].startswith("proximité")
+    # rattachement EXACT par l'ordre exécuté ; la thèse d'un autre ordre n'est jamais attribuée à tort
+    th = {"BTC-EUR|1000": {**these, "intent_id": "i-1"}, "BTC-EUR|2000": {**these, "ts": 2000, "intent_id": "i-2"}}
+    assert T.trouver(th, "BTC-EUR", 900_000, "i-2")["ts"] == 2000
+    assert T.trouver(th, "BTC-EUR", 1000 + 30_000, "i-9") is None
     assert T.trouver({"BTC-EUR|1000": these}, "ETH-EUR", 1000) is None
     assert T.trouver({"BTC-EUR|1000": these}, "BTC-EUR", 1000 + 3_600_000) is None
     c = T.comparer(these, 0.05, 5 * 3_600_000)

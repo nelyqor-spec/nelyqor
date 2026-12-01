@@ -122,6 +122,7 @@ export function DEMO(path) {
     return Promise.resolve({ ...r, periode: q.get("periode") }); }
   if (path === "/api/positions/cloturees") return Promise.resolve({ positions: [] });
   if (path.startsWith("/api/positions/")) return Promise.resolve(structuredClone(POS));
+  if (path === "/api/ia/recherche") return Promise.resolve({ analyse: { marches: {} }, apprentissage: [], observations: { total: 0, avec_issue: 0, refusees: 0 }, strategies_autorisees: [], etudes: null, note: "Mode démonstration." });
   if (path.startsWith("/api/graphique/")) { // PATCH 15b : courbe DÉMO explicitement étiquetée (aucune donnée de marché)
     const q = new URLSearchParams(path.split("?")[1] || ""), u = q.get("unite") || "1d", pas = { "15m": 9e5, "1h": 36e5, "4h": 144e5, "1d": 864e5 }[u];
     const t0 = Math.floor(Date.now() / pas) * pas - 400 * pas, bs = [];

@@ -415,6 +415,32 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         return servir(Magasin(os.environ.get("NELYQOR_GRAPHIQUES_DIR", "/graphiques")),
                       Path(os.environ.get("NELYQOR_GRAPHIQUES_DEMANDES", "/graphiques_demandes")), market, unite, fin, n)
 
+    @app.get("/api/ia/recherche")
+    def ia_recherche(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 15 (contre-expertise) — onglet IA : ce que le robot analyse (chaîne en 12 étapes), ce qu'il apprend
+        (opportunités observées et leur issue), stratégies étudiées / rejetées et résultats RÉELLEMENT démontrés
+        (résumé versionné des études : config/recherche_resultats.json). Rien n'est présenté comme validé s'il ne l'est pas."""
+        etat = database.kv_get("observation_horizons") or {}
+        obs = etat.get("observees") or []
+        an = etat.get("derniere_analyse") or {}
+        try:
+            etudes = json.loads((ROOT / "config" / "recherche_resultats.json").read_text())
+        except (OSError, ValueError):
+            etudes = None
+        return {
+            "analyse": {"ts": an.get("ts"), "duree_s": an.get("duree_s"),
+                        "marches": {m: {"conclusion": x.get("conclusion"), "etapes": x.get("etapes", [])[:12],
+                                        "contexte_long": x.get("contexte_long")}
+                                    for m, x in list((an.get("marches") or {}).items())[:12]}},
+            "apprentissage": etat.get("synthese") or [],
+            "observations": {"total": len(obs), "avec_issue": sum(1 for o in obs if o.get("issue")),
+                             "refusees": sum(1 for o in obs if not o.get("achete"))},
+            "strategies_autorisees": etat.get("strategies_autorisees") or [],
+            "etudes": etudes,
+            "note": "Une stratégie programmée n'est ni opérationnelle ni validée : seules celles listées comme autorisées "
+                    "peuvent investir (aucune actuellement). L'apprentissage est une observation, sans capital engagé.",
+        }
+
     @app.get("/api/actualites")
     def actualites(_: Any = Depends(require_session)) -> dict[str, Any]:
         """Actualités détectées par le service `news` (refonte graphique), lues sur son volume en LECTURE SEULE.

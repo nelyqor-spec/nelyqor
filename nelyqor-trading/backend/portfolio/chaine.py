@@ -90,10 +90,14 @@ def evaluer(marche: str, donnees: dict[str, pd.DataFrame], spread_bps: float | N
     cand: list[dict[str, Any]] = []
     for k, nom, sig in configs:
         h, df = horizons[k], donnees[horizons[k].unite]
-        nets = [p["net"] for p in simuler(df, sig, h.regles, fin=len(df) - 1, atr_v=atr_de(df))]
+        nets = [p["net"] for p in simuler(df, sig, h.regles, fin=len(df) - 1, atr_v=atr_de(df))]  # même règles
         est = estimer(nets)
         qs: dict[int, Any] = dict(est.get("quantiles") or {})
-        cand.append({"horizon": h.nom, "strategie": nom, **{x: est.get(x) for x in ("n", "moyenne", "t", "borne_basse")},
+        a_v = atr_de(df)
+        prix = float(df["close"].iloc[-1])
+        cand.append({"horizon": h.nom, "cle_horizon": k, "unite": h.unite, "prix": prix,
+                     "stop": prix - h.regles.stop_atr * float(a_v[-1]) if a_v[-1] == a_v[-1] else None,
+                     "strategie": nom, **{x: est.get(x) for x in ("n", "moyenne", "t", "borne_basse")},
                      "hausse_q90": qs.get(90), "baisse_q10": qs.get(10),
                      "couts": 2 * (h.regles.frais + h.regles.demi_ecart + h.regles.glissement)})
     etapes.append(_etape(6, "Potentiel de hausse / risque de baisse", None,

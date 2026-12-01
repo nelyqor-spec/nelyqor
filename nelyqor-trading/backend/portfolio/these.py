@@ -12,13 +12,27 @@ from typing import Any
 FENETRE_MS = 15 * 60_000     # la thèse précède l'exécution de quelques secondes à quelques minutes
 
 
-def trouver(theses: dict[str, Any], marche: str, ouverture_ms: int | None) -> dict[str, Any] | None:
-    if not ouverture_ms or not isinstance(theses, dict):
+def trouver(theses: dict[str, Any], marche: str, ouverture_ms: int | None,
+            intent_id: str | None = None) -> dict[str, Any] | None:
+    """PATCH 15 (contre-expertise) : rattachement EXACT par l'intention d'achat qui a produit l'exécution confirmée ;
+    à défaut (thèses antérieures), proximité temporelle sur le même marché, signalée comme telle."""
+    if not isinstance(theses, dict):
+        return None
+    if intent_id:
+        for t in theses.values():
+            if isinstance(t, dict) and t.get("intent_id") == intent_id:
+                return {**t, "rattachement": "exécution confirmée de l'ordre de cette thèse"}
+    if not ouverture_ms:
         return None
     cands = [(abs(ouverture_ms - int(t.get("ts") or 0)), t) for k, t in theses.items()
              if isinstance(t, dict) and k.split("|")[0] == marche and t.get("ts")
              and -60_000 <= ouverture_ms - int(t["ts"]) <= FENETRE_MS]
-    return min(cands, key=lambda x: x[0])[1] if cands else None
+    if not cands:
+        return None
+    t = min(cands, key=lambda x: x[0])[1]
+    if t.get("intent_id") and intent_id and t["intent_id"] != intent_id:
+        return None                    # thèse d'un AUTRE ordre (non exécuté, annulé) : jamais attribuée à tort
+    return {**t, "rattachement": "proximité temporelle (thèse antérieure au rattachement par ordre)"}
 
 
 def comparer(these: dict[str, Any], rendement: float | None, duree_ms: int | None) -> dict[str, Any]:
@@ -26,7 +40,8 @@ def comparer(these: dict[str, Any], rendement: float | None, duree_ms: int | Non
     out: dict[str, Any] = {"prevision": {k: these.get(k) for k in ("esperance_nette", "scenario_defavorable",
                                                                     "scenario_median", "scenario_favorable",
                                                                     "duree_estimee_h", "objectif_prix",
-                                                                    "invalidation_prix", "horizon", "statut")}}
+                                                                    "invalidation_prix", "horizon", "statut")},
+                           "rattachement": these.get("rattachement")}
     if rendement is None:
         out["note"] = "résultat non calculable (historique incomplet) : aucune comparaison"
         return out

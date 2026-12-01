@@ -157,6 +157,7 @@ def principal(db: Any, mode: str) -> list[dict[str, Any]]:
             r, strat = _raison_achat(ouvertures, decisions, mk, int(f["ts"]))
             p = cur[mk] = {"id": f"p-{f['id']}", "portefeuille": "principal", "marche": mk, "statut": "en_cours",
                            "ouverture_ms": int(f["ts"]), "cloture_ms": None, "qte": Decimal(0), "executions": [],
+                           "intent_ouverture": f["intent_id"],
                            "strategie": strat or (it["strategy"] if it else None)}
         avant = p["qte"]
         fq = D(f["fee"]) if f["fee_currency"] == mk.split("-")[0] and f["fee"] else Decimal(0)   # commission en jetons
@@ -195,7 +196,7 @@ def _theses(db: Any, mode: str, positions: list[dict[str, Any]]) -> None:
     if not theses:
         return
     for p in positions:
-        t = T.trouver(theses, p["marche"], p.get("ouverture_ms"))
+        t = T.trouver(theses, p["marche"], p.get("ouverture_ms"), p.get("intent_ouverture"))
         if t is None:
             continue
         if p.get("statut") == "vendu":
