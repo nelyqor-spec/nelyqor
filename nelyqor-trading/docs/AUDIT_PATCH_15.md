@@ -1,4 +1,4 @@
-# PATCH 15 — Audit du robot actuel (étape 15a)
+# PATCH 15 — Audit, refonte et résultats (15a, 15b, 15c)
 
 Deux volets, volontairement séparés :
 
@@ -67,5 +67,66 @@ configuration, le nombre de résultats appris et leur moyenne nette.
     réelle) ;
   - graduations de prix jamais identiques (précision égale au pas) ;
   - fiches détaillées sans texte écrasé.
-- **Aucune stratégie de trading n'est modifiée à ce stade.** H1 à H6 seront traitées dans l'étape 15c, après mesure,
-  avec validation en laboratoire sur des données chronologiquement séparées, frais compris.
+- À l'étape 15a, aucune stratégie n'était modifiée. H1 à H6 sont traitées ci-dessous (section 5).
+
+## 5. Ce qui est ÉTABLI et ce qui reste une HYPOTHÈSE
+
+| Constat | Statut | Preuve |
+|---|---|---|
+| Les 6 stratégies d'origine ont une espérance NETTE négative sur cycle complet (≈ −0,6 % à −1,0 % par position) | **établi** (données historiques Bitvavo, 10 marchés) | `docs/RESULTATS_ETUDE_PATCH_15.md` |
+| H1 tests multiples : un seuil t ≥ 1 laisse passer du hasard | **établi** (mécanisme) ; les stratégies long terme atteignent t ≈ 2,2–2,3 en construction puis échouent sur la période finale | idem |
+| H2 estimation à détention fixe ≠ politique exécutée | **établi** dans le code ; **corrigé** (`cycle.simuler`) | `tests/test_patch15_cycle.py` |
+| H3 rachats immédiats après vente | **établi** dans le code ; **corrigé** (renouvellement de configuration) | idem |
+| H5 frais dominants (≈ 0,8 % par aller-retour simulé) | **établi** : les stratégies court terme perdent ≈ le coût aller-retour | étude |
+| H4 achats tardifs, H6 stops sur du bruit | hypothèses non isolées séparément | — |
+| Pertes RÉELLES du serveur (98 transactions annoncées) | **non établi** : export non reçu | section 8 |
+
+## 6. Corrections appliquées (PATCH 15)
+
+- **Comptabilité** : l'historique utilise le coût moyen courant du journal comptable ; un achat ultérieur ne modifie
+  jamais le coût des quantités déjà vendues. Réconciliation testée (cas imposé + 25 essais aléatoires) : quantités,
+  coût restant, réalisé, latent, frais, espèces, capital.
+- **Évaluation sur cycle complet** (`backend/strategies/cycle.py`) : entrée à l'ouverture suivante, stop ATR fixé à
+  l'entrée (gap pris au pire), invalidation, durée maximale, frais + écart + glissement à chaque ordre, renouvellement.
+  Moteur et laboratoire utilisent la MÊME fonction.
+- **Seuil statistique** corrigé de Bonferroni pour toutes les hypothèses examinées à chaque décision. Le profil ne
+  règle plus que la taille et le risque : plus aucun achat « en taille réduite » d'une stratégie sans avantage
+  démontré, même en profil Agressif.
+- **Conséquence attendue** : vu les résultats ci-dessus, le moteur de simulation n'achètera pratiquement plus rien.
+  C'est la conclusion honnête : il n'existe pas aujourd'hui d'avantage démontré ; rester en euros est préférable.
+- **Thèse** enregistrée avant chaque achat (objectif, fourchette 10–90 %, durée, invalidation, frais) et comparée au
+  résultat après clôture ; bilan de calibration informatif, jamais de modification automatique de stratégie.
+- **Archivage des adaptatifs** vérifié par relecture ; en cas d'échec : originaux conservés, alerte, nouvelle tentative.
+- **Export d'audit** : liste blanche de tables, champs et clés ; JSON imbriqué nettoyé ; instantané en lecture seule.
+
+## 7. Nouvelle architecture (préparée, en OBSERVATION)
+
+- `backend/strategies/horizons.py` : 3 horizons à règles propres — court (15 min : cassure + volume, rebond support,
+  hausse soutenue par le volume), moyen (1 h : reprise après correction, continuation, retour à la moyenne en range),
+  long (1 j : cassure 55 j, accumulation, retournement confirmé). `STRATEGIES_AUTORISEES` est VIDE.
+- `backend/portfolio/chaine.py` : chaîne de décision en 12 étapes (qualité des données → surveillance), qui peut
+  conclure « aucun investissement » à chaque étape.
+- `backend/portfolio/positions_horizon.py` : 2 positions max par crypto, horizons différents, identité persistante,
+  pas de double vente (un seul solde Bitvavo par crypto), migration sans horizon inventé, risque de portefeuille sur
+  les plafonds existants du propriétaire.
+- Ces modules ne sont PAS branchés sur le moteur : aucune stratégie n'a passé la validation (section 5).
+- **Plateforme graphique (15b)** : service `graphiques` isolé (réseau et volume propres, aucun secret, aucun accès au
+  moteur) ; historiques depuis la première cotation (1 j, 4 h, 1 h ; 15 min sur 180 jours) ; chaque crypto de
+  « Marchés » ouvre un graphique (chandeliers, volumes, MM 20/50/200, RSI, supports/résistances, zoom, plein écran,
+  historique plus ancien). Retard des données signalé ; bougie en formation jamais affichée comme clôturée.
+
+## 8. Audit des transactions réelles du serveur — procédure (reste à faire)
+
+Sur le serveur, dans le dossier du robot (utiliser la version à jour du script, format `nelyqor-audit-2`) :
+
+```
+docker compose exec -T engine python - < scripts/export_audit.py > ~/nelyqor_audit.json.gz
+```
+
+Puis envoyer `nelyqor_audit.json.gz`. Il ne contient ni clé, ni mot de passe, ni signature, ni identifiant d'ordre
+de l'échange (liste blanche testée). Analyse : `python scripts/analyse_audit.py nelyqor_audit.json.gz --mode simulation`.
+
+## 9. Activation
+
+Rien n'est activé ni déployé automatiquement. Activer une stratégie exige : verdict « avantage ROBUSTE » sur la
+période finale réservée, robustesse en exécution dégradée, puis l'autorisation explicite du propriétaire.
