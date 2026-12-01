@@ -59,5 +59,7 @@ def verify(key: bytes | None, command: str, payload: dict[str, Any], now_ms: int
     if nonce in used_nonces:
         return "signature déjà utilisée (rejeu)"
     if not hmac.compare_digest(sig, sign(key, command, ts, nonce, fields)):
-        return "signature invalide"
+        # PATCH 14.2 : message précis (la phrase n'est jamais connue du serveur : seule la cause probable est donnée)
+        return ("signature invalide : la phrase de signature saisie ne correspond pas à celle enregistrée sur le "
+                "serveur (majuscules, accents, espaces ?) — vérifiable dans Réglages › Sécurité et Face ID")
     return None

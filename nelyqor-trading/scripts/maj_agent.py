@@ -38,6 +38,7 @@ from typing import Any
 ROOT = Path(os.environ.get("NELYQOR_UPDATE_DIR") or Path(__file__).resolve().parents[1])
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from backend.core.command_sig import verify  # noqa: E402 — bibliothèque standard seulement
+from backend.core.passkey import verifier_assertion  # noqa: E402 — bibliothèque standard (cryptography si présente)
 
 DIR = Path(os.environ.get("NELYQOR_MAJ_DIR", "/var/lib/nelyqor/maj"))
 STATE = Path(os.environ.get("NELYQOR_UPDATE_STATE", "/var/lib/nelyqor"))
@@ -53,6 +54,9 @@ SHA = re.compile(r"[0-9a-f]{40}")
 LIRE_DEMANDE = ["docker", "compose", "exec", "-T", "engine", "python", "-c",
                 "import sqlite3; r = sqlite3.connect('file:/engine/engine.db?mode=ro', uri=True).execute("
                 "\"select v from kv where k='maj_demande'\").fetchone(); print(r[0] if r else '')"]
+LIRE_PASSKEYS = ["docker", "compose", "exec", "-T", "engine", "python", "-c",
+                 "import sqlite3; r = sqlite3.connect('file:/engine/engine.db?mode=ro', uri=True).execute("
+                 "\"select v from kv where k='passkeys'\").fetchone(); print(r[0] if r else '[]')"]
 ETAPES = (("1/4", "Sauvegarde vérifiée des données"), ("2/4", "Conservation de la version en service"),
           ("3/4", "Construction puis redémarrage des services"), ("4/4", "Vérification du fonctionnement"),
           ("retour automatique", "Échec : restauration automatique de la version précédente"))
@@ -172,6 +176,70 @@ def lire_demande() -> dict[str, Any] | None:
     return d if isinstance(d, dict) else None
 
 
+def domaine() -> tuple[str, str]:
+    """(RP ID, origine) : configuration de l'HÔTE (.env du dépôt), jamais une valeur venant de l'API ou du moteur."""
+    dom = os.environ.get("NELYQOR_DOMAIN", "")
+    if not dom:
+        try:
+            for ln in (ROOT / ".env").read_text().splitlines():
+                if ln.strip().startswith("NELYQOR_DOMAIN="):
+                    dom = ln.split("=", 1)[1].strip().strip("'\"")
+        except OSError:
+            pass
+    dom = dom.lower()
+    return dom, os.environ.get("NELYQOR_PASSKEY_ORIGIN") or (f"https://{dom}" if dom else "")
+
+
+def _json_fichier(nom: str, defaut: Any) -> Any:
+    try:
+        return json.loads((DIR / nom).read_text())
+    except Exception:  # noqa: BLE001
+        return defaut
+
+
+def registre_cles() -> list[dict[str, Any]]:
+    """Clés d'accès du moteur (lecture seule), CONTRE-VÉRIFIÉES ici : seules comptent celles dont l'inscription est
+    signée par la phrase du propriétaire (vérifiée avec la clé de l'hôte). Les révocations vues sont mémorisées
+    localement (jamais oubliées, même si la base du moteur était altérée) ; compteurs tenus par l'agent lui-même."""
+    lire = shlex.split(os.environ["NELYQOR_MAJ_LIRE_PASSKEYS"]) if os.environ.get("NELYQOR_MAJ_LIRE_PASSKEYS") else LIRE_PASSKEYS
+    r = subprocess.run(lire, cwd=ROOT, capture_output=True, text=True, timeout=60)
+    reg = json.loads(r.stdout.strip() or "[]") if r.returncode == 0 else []
+    reg = [e for e in reg if isinstance(e, dict)] if isinstance(reg, list) else []
+    revoquees = set(_json_fichier("passkeys_revoquees.json", []))
+    nouv = revoquees | {str(e.get("id")) for e in reg if e.get("revoquee_ms")}
+    if nouv != revoquees:
+        (DIR / "passkeys_revoquees.json").write_text(json.dumps(sorted(nouv)))
+    tout = int(_json_fichier("passkeys_tout_revoque_ms", 0) or 0)   # scripts/passkeys_admin.py revoquer-hote tout
+    nouv |= {str(e.get("id")) for e in reg if tout and int(e.get("cree_ms") or 0) <= tout}
+    compteurs = _json_fichier("passkeys_compteurs.json", {})
+    return [{**e, "sign_count": int(compteurs.get(str(e.get("id")), 0)),
+             "revoquee_ms": e.get("revoquee_ms") or (1 if str(e.get("id")) in nouv else None)} for e in reg]
+
+
+def verifier_preuve(d: dict[str, Any], key: bytes | None, deja: list[str], commit: str) -> tuple[str | None, str | None]:
+    """(raison du refus ou None, action) — signature HMAC (phrase) OU autorisation Face ID, revérifiée ICI."""
+    did = str(d.get("id") or "")
+    if isinstance(d.get("passkey"), dict):
+        pk = d["passkey"]
+        a = pk.get("autorisation") if isinstance(pk.get("autorisation"), dict) else {}
+        rp, origine = domaine()
+        why, e, compteur = verifier_assertion(registre_cles(), a, pk.get("assertion"), cle_hmac=key, rp_id=rp,
+                                              origine=origine, now_ms=int(time.time() * 1000), nonces_utilises=set(deja),
+                                              actions={"installer", "revenir"})
+        if why is None and (a.get("commit") != commit or a.get("nonce") != did):
+            why = "l'autorisation Face ID ne correspond pas à la version demandée"
+        if why is None and e is not None and compteur:
+            c = _json_fichier("passkeys_compteurs.json", {})
+            c[str(e.get("id"))] = compteur
+            (DIR / "passkeys_compteurs.json").write_text(json.dumps(c))
+        return (f"autorisation Face ID refusée : {why}" if why else None), str(a.get("action") or "")
+    sig = d.get("signature") if isinstance(d.get("signature"), dict) else {}
+    why = verify(key, "update_request", sig, int(time.time() * 1000), set(deja))
+    if why is None and (sig.get("sig_fields") or {}).get("commit") != commit:
+        why = "la version signée ne correspond pas à la version demandée"
+    return (f"signature du propriétaire refusée : {why}" if why else None), None
+
+
 def traitees() -> list[str]:
     try:
         return list(json.loads((DIR / "demandes_traitees.json").read_text()))
@@ -202,16 +270,16 @@ def traiter() -> int:
     (DIR / "demandes_traitees.json").write_text(json.dumps((deja + [did])[-500:]))  # jamais traitée deux fois
     if not SHA.fullmatch(commit):
         return refuser(d, "identifiant de version invalide")
-    sig = d.get("signature") if isinstance(d.get("signature"), dict) else {}
     try:
         key = bytes.fromhex(KEY_FILE.read_text().strip())
     except Exception:  # noqa: BLE001
         key = None
-    why = verify(key, "update_request", sig, int(time.time() * 1000), set(deja))
-    if why is None and (sig.get("sig_fields") or {}).get("commit") != commit:
-        why = "la version signée ne correspond pas à la version demandée"
+    try:
+        why, action = verifier_preuve(d, key, deja, commit)
+    except Exception as e:  # noqa: BLE001 — preuve illisible : refus (jamais d'installation par défaut)
+        why, action = f"autorisation illisible ({type(e).__name__})", None
     if why is not None:
-        return refuser(d, f"signature du propriétaire refusée : {why}")
+        return refuser(d, why)
     try:
         git("fetch", "-q", "origin", BRANCH)
         subprocess.run(["git", "merge-base", "--is-ancestor", commit, "FETCH_HEAD"], cwd=ROOT, check=True,
@@ -220,6 +288,9 @@ def traiter() -> int:
         return refuser(d, f"la version {commit[:12]} ne fait pas partie de origin/{BRANCH} (non approuvée)")
     cur = git("rev-parse", "HEAD")
     retour = commit == precedente(cur)   # PATCH 14 : retour à la version précédente (déjà installée avec succès)
+    if action is not None and (action == "revenir") != retour:   # PATCH 14.2 : l'action autorisée doit être exacte
+        return refuser(d, "l'action autorisée (" + ("retour arrière" if action == "revenir" else "installation")
+                       + ") ne correspond pas à cette version : refus")
     if not retour:
         ok, why = approbation(commit)
         if not ok:
