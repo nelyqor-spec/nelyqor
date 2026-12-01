@@ -12,6 +12,7 @@ dependencies = [
   "pandas>=2.2",
   "scikit-learn>=1.5",
   "pydantic>=2.7",
+  "webauthn>=3.0",  # PATCH 14.2 : clés d'accès (py_webauthn, Duo Labs) — première barrière côté API
 ]
 
 [project.optional-dependencies]

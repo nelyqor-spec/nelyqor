@@ -30,6 +30,7 @@ services:
     command: ["python", "-m", "backend.runner"]
     environment:
       NELYQOR_ROLE: engine
+      NELYQOR_DOMAIN: ${NELYQOR_DOMAIN:-}   # PATCH 14.2 : RP ID et origine des clés d'accès (Face ID)
       NELYQOR_REAL_TRADING_ALLOWED: ${NELYQOR_REAL_TRADING_ALLOWED:-false}
       BITVAVO_OPERATOR_ID: ${BITVAVO_OPERATOR_ID:-1}
       NELYQOR_HOSTING_EUR: ${NELYQOR_HOSTING_EUR:-7.19}
@@ -74,6 +75,7 @@ services:
               "--forwarded-allow-ips", "172.30.57.10"]
     environment:
       NELYQOR_ROLE: api
+      NELYQOR_DOMAIN: ${NELYQOR_DOMAIN:-}   # PATCH 14.2 : RP ID et origine des clés d'accès (Face ID)
       NELYQOR_COOKIE_SECURE: "true"
       NELYQOR_LAB_REPORT: /lab/reports/lab_report_bitvavo.json
       NELYQOR_REAL_TRADING_ALLOWED: ${NELYQOR_REAL_TRADING_ALLOWED:-false}

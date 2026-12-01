@@ -1,11 +1,12 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261214-2";
-import { ICON, LOGO } from "./icons.js?v=20261214-2";
-import { signCommand } from "./sig.js?v=20261214-2";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, nbBougies, nomStrategie, periodePossible, prixFmt, scenarios } from "./position.js?v=20261214-2";
-import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261214-2";
-import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261214-2";
+import { DEMO } from "./demo.js?v=20261214-3";
+import { ICON, LOGO } from "./icons.js?v=20261214-3";
+import { signCommand } from "./sig.js?v=20261214-3";
+import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261214-3";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, nbBougies, nomStrategie, periodePossible, prixFmt, scenarios } from "./position.js?v=20261214-3";
+import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261214-3";
+import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261214-3";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -86,7 +87,8 @@ function coin(sym, sm = false) {
 async function signed(command, fields, phrase, password) {
   if (demo) return {};
   if (!phrase) throw new Error("phrase de signature requise");
-  if (password && phrase === password) throw new Error("la phrase de signature doit différer du mot de passe");
+  phrase = phrase.normalize("NFC");   // PATCH 14.2 : accents saisis de façon identique quel que soit le clavier
+  if (password && phrase === password.normalize("NFC")) throw new Error("la phrase de signature doit différer du mot de passe");
   // sel servi par Caddy depuis un fichier en lecture seule (hors de portée de l'API). Phase 6 (contre-expertise
   // D3) : AUCUN repli silencieux sur l'API en production — un sel fourni par une API compromise permettrait de
   // dériver une autre clé ; repli toléré seulement en développement local (serveur de l'API, sans Caddy).
@@ -245,19 +247,152 @@ async function rafraichirPosition(complet) {
     const mj = $("#pos-maj"); if (mj) mj.innerHTML = majTexte(ui.posData.graphique, u, ui.posDirect);
   } else if (complet) render();
 }
+// PATCH 14.2 — installation (ou retour arrière) : version et modifications présentées, puis UNE validation Face ID
+// (clé d'accès) liée à l'action et au commit exacts ; l'ancienne méthode (mot de passe + code + phrase) reste en secours.
+// Le succès n'est affiché qu'après vérification effective par l'agent du serveur (résultat de CETTE demande).
+async function clesActives() {
+  if (demo) return { disponible: false, cles: [] };
+  try { const r = await api("/api/passkeys", { frais: true }); return { ...r, cles: (r.cles || []).filter((c) => !c.revoquee_ms) }; }
+  catch (_) { return { disponible: false, cles: [] }; }
+}
+async function avecFaceId(champs) {
+  const d = await api("/api/passkeys/defi", { frais: true });
+  if (!(d.cles || []).length) throw new Error("aucune clé d'accès active : configurez Face ID dans Réglages › Sécurité et Face ID");
+  return autoriser(champs, d);
+}
+function suivreMaj(id, commit, retour) {
+  // relit l'état de l'agent toutes les 3 s ; tolère le redémarrage du serveur (erreurs réseau, API indisponible)
+  let n = 0, coupures = 0;
+  const vue = (html) => { if (!$("#sheet").hidden && $("#maj-suivi")) $("#maj-suivi").innerHTML = html; };
+  sheet(`<h2>${retour ? "Retour à la version" : "Installation de la version"} ${esc(commit.slice(0, 12))}</h2><div id="maj-suivi"><p class="attente" aria-busy="true">⏳ Demande transmise : en attente de l'agent du serveur (moins d'une minute)…</p></div>`, "Masquer");
+  const tour = async () => {
+    n++;
+    let m;
+    try { m = await api("/api/mises_a_jour", { frais: true }); coupures = 0; }
+    catch (e) {
+      if (e.message === "auth") return;
+      coupures++;
+      vue(`<p class="attente" aria-busy="true">⏳ Serveur en cours de redémarrage (normal pendant l'installation)…</p><p class="mute">Nouvelle tentative automatique.</p>`);
+      if (n < 400) setTimeout(tour, coupures > 3 ? 6000 : 3000);
+      return;
+    }
+    const der = m.derniere || {}, pr = m.progression || {};
+    if (der.id === id && der.resultat && der.resultat !== "en_cours") {
+      const ok = der.resultat === "reussie" && (!m.installee || !m.installee.commit || m.installee.commit === commit);
+      vue(ok ? `<p class="good">✔ ${retour ? "Retour effectué" : "Mise à jour installée"} et vérifiée par le serveur.</p><p class="reason">${esc(der.raison || "")}</p>`
+        : `<p class="bad">✖ ${esc((MAJ_RES[der.resultat] || [0, der.resultat])[1])}</p><p class="reason">${esc(der.raison || "")}</p>`);
+      render({ frais: true });
+      return;
+    }
+    if (m.en_cours && der.id === id) {
+      vue(`<div class="row"><span>${esc(pr.etape || "Démarrage")}</span><b>${esc(pr.n || 0)}/${esc(pr.sur || 4)}</b></div>
+        <div class="bar"><i style="width:${Math.round(100 * (pr.n || 0) / (pr.sur || 4))}%"></i></div>
+        <p class="reason">Ne fermez pas forcément l'application : la progression reste visible dans Réglages. Retour automatique en cas d'échec.</p>`);
+    }
+    if (n < 400) setTimeout(tour, 3000);
+    else vue(`<p class="warn">Pas de résultat après 20 minutes : consultez Réglages › Mises à jour.</p>`);
+  };
+  setTimeout(tour, 2000);
+}
 function bindMaj(cmd) {
-  // PATCH 14 : même procédure (ré-authentification + signature) pour installer OU revenir à la version précédente
-  for (const b of [$("#btn-maj"), $("#btn-maj-retour")].filter(Boolean)) b.onclick = () => {
+  for (const b of [$("#btn-maj"), $("#btn-maj-retour")].filter(Boolean)) b.onclick = () => run(async () => {
     const commit = b.dataset.commit, court = commit.slice(0, 12), retour = b.id === "btn-maj-retour";
-    sheet(`<h2>${retour ? "Revenir à la version" : "Installer la version"} ${esc(court)} ?</h2><p>${retour ? "Le serveur revient à la version précédente déjà installée avec succès (image conservée), redémarre les services puis contrôle leur fonctionnement. Les données ne sont pas rembobinées." : "Le serveur fait une sauvegarde vérifiée, installe la version, redémarre les services puis contrôle leur fonctionnement. En cas d'échec, l'ancienne version est restaurée automatiquement."}</p>
+    const d = (ui.maj && ui.maj.disponible) || {}, cles = await clesActives(), fid = cles.cles.length > 0 && await faceIdDisponible();
+    const modifs = !retour && (d.modifications || []).length
+      ? `<details open><summary>${d.modifications.length} modification(s)</summary><ul class="why">${d.modifications.slice(0, 20).map((x) => `<li>${esc(x.sujet)}</li>`).join("")}</ul></details>` : "";
+    sheet(`<h2>${retour ? "Revenir à la version" : "Installer la version"} ${esc(court)} ?</h2>
+      ${!retour && d.sujet ? `<p class="reason">${esc(d.sujet)} — ${esc((d.date || "").replace("T", " à ").slice(0, 19))}</p>` : ""}${modifs}
+      <p>${retour ? "Le serveur revient à la version précédente déjà installée avec succès, redémarre les services puis contrôle leur fonctionnement. Les données ne sont pas rembobinées." : "Le serveur fait une sauvegarde vérifiée, installe la version, redémarre les services puis contrôle leur fonctionnement. En cas d'échec, l'ancienne version est restaurée automatiquement."}</p>
       <p class="reason">Interruption de quelques minutes. Capital, positions, historique et protections sont conservés. Le trading réel reste désactivé.</p>
-      <input id="maj-pw" type="password" placeholder="Mot de passe" autocomplete="current-password"><input id="maj-code" inputmode="numeric" autocomplete="one-time-code" placeholder="Code à 6 chiffres (si double authentification)"><input id="maj-sp" type="password" placeholder="Phrase de signature (jamais envoyée)" autocomplete="off"><input id="maj-cf" placeholder="Tapez INSTALLER">
-      <button class="btn primary" id="maj-go">Confirmer l'installation</button>`, "Annuler");
-    $("#maj-go").onclick = () => run(async () => {
-      if ($("#maj-cf").value.trim() !== "INSTALLER") return sheet(`<p class="bad">Confirmation incorrecte : tapez INSTALLER.</p>`);
-      const fields = { commit };
-      const sig = await signed("update_request", fields, $("#maj-sp").value, $("#maj-pw").value);
-      await cmd("/api/control/mise_a_jour", { password: $("#maj-pw").value, code: $("#maj-code").value, confirmation: "INSTALLER", commit, ...sig });
+      ${fid ? `<button class="btn primary" id="maj-faceid">Confirmer avec Face ID</button><button class="link" id="maj-secours"><span>Utiliser le mot de passe et la phrase (secours)</span></button>`
+        : `${cles.disponible ? `<p class="mute">Face ID non configuré sur cet appareil : Réglages › Sécurité et Face ID.</p>` : ""}<button class="btn primary" id="maj-secours">Confirmer avec le mot de passe et la phrase</button>`}`, "Annuler");
+    const secours = () => {
+      sheet(`<h2>${retour ? "Revenir à" : "Installer"} ${esc(court)} — méthode de secours</h2>
+        <input id="maj-pw" type="password" placeholder="Mot de passe" autocomplete="current-password"><input id="maj-code" inputmode="numeric" autocomplete="one-time-code" placeholder="Code à 6 chiffres (si double authentification)"><input id="maj-sp" type="password" name="phrase-signature" placeholder="Phrase de signature (jamais envoyée)" autocomplete="off" autocapitalize="off" spellcheck="false"><input id="maj-cf" placeholder="Tapez INSTALLER" autocapitalize="characters">
+        <button class="btn primary" id="maj-go">Confirmer l'installation</button>`, "Annuler");
+      $("#maj-go").onclick = () => run(async () => {
+        if ($("#maj-cf").value.trim().toUpperCase() !== "INSTALLER") return sheet(`<p class="bad">Confirmation incorrecte : tapez INSTALLER.</p>`);
+        const sig = await signed("update_request", { commit }, $("#maj-sp").value, $("#maj-pw").value);
+        const r = await post("/api/control/mise_a_jour", { password: $("#maj-pw").value, code: $("#maj-code").value, confirmation: "INSTALLER", commit, ...sig });
+        const res = demo ? r : await waitCommand(r.command_id);
+        if (res.ok && sig.sig_nonce) suivreMaj(sig.sig_nonce, commit, retour);
+        else sheet(`<p class="bad">✖ Refusé</p>${(res.reasons || []).map((x) => `<p class="reason">${esc(x)}</p>`).join("")}`);
+      });
+    };
+    $("#maj-secours").onclick = secours;
+    if ($("#maj-faceid")) $("#maj-faceid").onclick = () => run(async () => {
+      sheet(`<p class="attente" aria-busy="true">Validation Face ID…</p>`);
+      const { autorisation, assertion } = await avecFaceId({ action: retour ? "revenir" : "installer", commit });
+      sheet(`<p class="attente" aria-busy="true">⏳ Autorisation transmise : vérification par le serveur…</p>`);
+      const r = await post("/api/control/mise_a_jour_faceid", { commit, autorisation, assertion });
+      const res = await waitCommand(r.command_id);
+      if (res.ok) suivreMaj(autorisation.nonce, commit, retour);
+      else {
+        sheet(`<p class="bad">✖ Refusé</p>${(res.reasons || []).map((x) => `<p class="reason">${esc(x)}</p>`).join("")}<button class="btn" id="maj-secours2">Essayer la méthode de secours</button>`);
+        $("#maj-secours2").onclick = secours;
+      }
+    });
+  });
+}
+
+// PATCH 14.2 — Réglages › Sécurité et Face ID : clés d'accès (ajout, essai, révocation) et essai de la phrase
+async function faceIdCard() {
+  if (demo) return "";
+  const r = await api("/api/passkeys", { frais: true }).catch(() => null);
+  const fid = await faceIdDisponible();
+  if (!r) return `<div class="card" id="faceid"><div class="card-t">${ICON.shield}<span class="grow">Sécurité et Face ID</span></div><p class="mute">État des clés d'accès indisponible.</p></div>`;
+  const cles = r.cles || [];
+  return `<div class="card" id="faceid"><div class="card-t">${ICON.shield}<span class="grow">Sécurité et Face ID</span></div>
+    ${!r.disponible ? `<p class="warn">Clés d'accès indisponibles : domaine non configuré sur le serveur (NELYQOR_DOMAIN).</p>` : ""}
+    ${!fid ? `<p class="mute">Face ID / clé d'accès non disponible dans ce navigateur. Sur iPhone : Safari ou l'application installée (iOS 16 ou plus).</p>` : ""}
+    <p class="reason">Une clé d'accès permet d'autoriser les mises à jour par Face ID, sans ressaisir le mot de passe, le code et la phrase. Aucune donnée biométrique ne quitte l'iPhone. Le mode réel garde ses protections renforcées.</p>
+    ${cles.length ? cles.map((c) => `<div class="row"><span>${esc(c.nom || "clé")}<br><span class="mute">ajoutée ${paris(c.cree_ms)}${c.utilisee_ms ? ` · utilisée ${paris(c.utilisee_ms)}` : ""}</span></span>
+      ${c.revoquee_ms ? `<span class="pill inc">révoquée</span>` : `<button class="btn warn" data-pk-revoquer="${esc(c.id)}">Révoquer</button>`}</div>`).join("") : `<p class="mute">Aucune clé d'accès enregistrée.</p>`}
+    ${r.disponible && fid ? `<button class="btn primary" id="pk-ajouter">${cles.some((c) => !c.revoquee_ms) ? "Ajouter cet appareil (nouvelle clé)…" : "Configurer Face ID…"}</button>` : ""}
+    ${cles.some((c) => !c.revoquee_ms) && fid ? `<button class="btn" id="pk-essai">Vérifier le fonctionnement de Face ID</button>` : ""}
+    <button class="btn" id="sig-essai">Vérifier ma phrase de signature…</button></div>`;
+}
+function bindFaceId(cmd) {
+  const champsReauth = `<input id="pk-pw" type="password" placeholder="Mot de passe" autocomplete="current-password"><input id="pk-code" inputmode="numeric" autocomplete="one-time-code" placeholder="Code à 6 chiffres (si double authentification)">`;
+  const champPhrase = `<input id="pk-sp" type="password" name="phrase-signature" placeholder="Phrase de signature (jamais envoyée)" autocomplete="off" autocapitalize="off" spellcheck="false">`;
+  if ($("#pk-ajouter")) $("#pk-ajouter").onclick = () => {
+    sheet(`<h2>Configurer Face ID</h2><p>Une authentification forte est exigée : mot de passe, code à 6 chiffres et phrase de signature (la phrase n'est jamais envoyée ; elle signe la nouvelle clé pour le moteur et l'agent de mise à jour).</p>
+      <input id="pk-nom" maxlength="40" placeholder="Nom de l'appareil" value="iPhone">${champsReauth}${champPhrase}
+      <button class="btn primary" id="pk-go">Continuer avec Face ID</button>`, "Annuler");
+    $("#pk-go").onclick = () => run(async () => {
+      const pw = $("#pk-pw").value, code = $("#pk-code").value, phrase = $("#pk-sp").value, nom = ($("#pk-nom").value || "iPhone").trim().slice(0, 40);
+      if (!phrase) throw new Error("phrase de signature requise");
+      const o = await post("/api/passkeys/options_inscription", { password: pw, code });
+      const { cle, credential } = await creer(o.options);
+      const fields = { credential_id: cle.credentialId, cle_publique_sha256: await sha256hex(cle.raw), nom, rp_id: o.options.rp.id };
+      const sig = await signed("passkey_enroll", fields, phrase, pw);
+      await cmd("/api/passkeys/inscrire", { jeton: o.jeton, credential, nom, cle_publique: cle.cle, ...sig });
+    });
+  };
+  if ($("#pk-essai")) $("#pk-essai").onclick = () => run(async () => {
+    const { autorisation, assertion } = await avecFaceId({ action: "verification" });
+    await cmd("/api/passkeys/essai", { autorisation, assertion });
+  });
+  document.querySelectorAll("[data-pk-revoquer]").forEach((b) => { b.onclick = () => {
+    const cible = b.dataset.pkRevoquer;
+    sheet(`<h2>Révoquer cette clé d'accès ?</h2><p>Elle ne pourra plus autoriser aucune action (moteur et agent de mise à jour). Appareil perdu : utilisez la méthode par mot de passe et phrase.</p>
+      <button class="btn warn" id="pk-rv-fid">Révoquer avec Face ID (autre appareil ou celui-ci)</button>
+      <details><summary>Avec le mot de passe et la phrase</summary>${champsReauth}${champPhrase}<button class="btn warn" id="pk-rv-sp">Révoquer</button></details>`, "Annuler");
+    $("#pk-rv-fid").onclick = () => run(async () => {
+      const { autorisation, assertion } = await avecFaceId({ action: "revoquer_cle", cible });
+      await cmd("/api/passkeys/revoquer", { cible, autorisation, assertion });
+    });
+    $("#pk-rv-sp").onclick = () => run(async () => {
+      const pw = $("#pk-pw").value, sig = await signed("passkey_revoke", { cible }, $("#pk-sp").value, pw);
+      await cmd("/api/passkeys/revoquer", { cible, password: pw, code: $("#pk-code").value, ...sig });
+    });
+  }; });
+  if ($("#sig-essai")) $("#sig-essai").onclick = () => {
+    sheet(`<h2>Vérifier ma phrase de signature</h2><p>Contrôle sans effet : le mot de passe et le code sont vérifiés par l'API, la phrase par le moteur (elle n'est jamais envoyée).</p>${champsReauth}${champPhrase}
+      <button class="btn primary" id="sig-go">Vérifier</button>`, "Annuler");
+    $("#sig-go").onclick = () => run(async () => {
+      const pw = $("#pk-pw").value, sig = await signed("signature_test", { test: "phrase" }, $("#pk-sp").value, pw);
+      await cmd("/api/control/essai_signature", { password: pw, code: $("#pk-code").value, ...sig });
     });
   };
 }
@@ -1020,6 +1155,7 @@ const views = {
       <div class="seg" id="theme">${["auto", "clair", "sombre"].map((t) => `<button class="btn ${theme() === t ? "primary" : ""}" data-theme-set="${t}">${t[0].toUpperCase() + t.slice(1)}</button>`).join("")}</div></div>
     ${majCard(maj)}
     <h2>Sécurité du compte</h2>
+    ${await faceIdCard()}
     ${await securityCard()}
     <div class="card"><div class="card-t">${ICON.server}<span class="grow">Serveur</span></div>
       <div class="row"><span>Bornes immuables (sha256)</span><span class="mute">${esc((st.hard_limits_sha256 || "").slice(0, 12))}</span></div>
@@ -1329,6 +1465,7 @@ function bind() {
   bindPosition();
   document.querySelectorAll("[data-radar-mode]").forEach((b) => { b.onclick = () => run(() => cmd("/api/control/radar_mode", { mode: b.dataset.radarMode })); });
   bindMaj(cmd);
+  bindFaceId(cmd);
   bindSecurity();
   bindLists();
   // ---- onglet Stratégies : profil, piliers, filtres validés, capital fictif

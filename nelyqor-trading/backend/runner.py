@@ -91,7 +91,9 @@ OFFICIAL_WS_PREFIX = "wss://ws.bitvavo.com/"
 AUTH_REFRESH_MS = 5_000  # soldes relus chez Bitvavo à chaque cycle de décision (au plus une fois par 5 s)
 KNOWN_COMMANDS = {"pause", "emergency_stop", "resume", "activate_real", "deactivate_real", "liquidation_estimate",
                   "liquidation_confirm", "ack_flow", "set_profile", "add_sim_capital", "set_filters",
-                  "update_request", "set_radar_mode"}
+                  "update_request", "set_radar_mode",
+                  # PATCH 14.2 : clés d'accès (Face ID) et vérification de la phrase de signature
+                  "passkey_enroll", "passkey_revoke", "passkey_test", "signature_test"}
 MAJ_DEMANDE_TTL_MS = 15 * 60_000
 SORTIE_REFUSEE_GARDE_MS = 15 * 60_000  # PATCH 13 : délai avant une nouvelle sortie après un refus post-annulation
 # PATCH 10 : fréquence de lecture des bougies des positions détenues (fiche ; affichage seulement)
@@ -777,6 +779,8 @@ class Engine:
                                         payload)
                 elif c == "update_request":
                     res = self.update_request(payload)
+                elif c in ("passkey_enroll", "passkey_revoke", "passkey_test", "signature_test"):
+                    res = self.passkey_command(c, payload)
                 elif c == "set_profile":
                     res = self.set_profile(payload.get("profil"), actor)
                 elif c == "add_sim_capital":
@@ -821,6 +825,110 @@ class Engine:
             else:
                 self.db.kv_set("used_command_nonces", used, self.clock.now_ms())
         return why
+
+    # ------------------------------------------------------------ PATCH 14.2 : clés d'accès (Face ID)
+    def _passkey_cfg(self) -> tuple[str, str]:
+        """(RP ID, origine attendue) : le domaine de la PWA (NELYQOR_DOMAIN), jamais une valeur fournie par l'API."""
+        dom = (os.environ.get("NELYQOR_DOMAIN") or "").strip().lower()
+        return dom, (os.environ.get("NELYQOR_PASSKEY_ORIGIN") or (f"https://{dom}" if dom else "")).strip()
+
+    def _used_nonces(self) -> list[str]:
+        return list(self.store.get("used_command_nonces", []) if self.store else self.db.kv_get("used_command_nonces", []))
+
+    def _consume_nonce(self, nonce: str) -> None:
+        used = (self._used_nonces() + [nonce])[-2000:]
+        if self.store:
+            self.store.set("used_command_nonces", used)
+        else:
+            self.db.kv_set("used_command_nonces", used, self.clock.now_ms())
+
+    def _verify_passkey(self, payload: dict[str, Any], actions: set[str]) -> tuple[str | None, dict[str, Any]]:
+        """Vérification INDÉPENDANTE (moteur) d'une autorisation Face ID : clé inscrite par la phrase du propriétaire,
+        défi lié à l'action et au commit, origine, RP ID, vérification de l'utilisateur, signature, anti-rejeu."""
+        from .core.passkey import verifier_assertion
+
+        from .core.passkey import _d
+        pk = _d(payload.get("passkey"))
+        rp, origine = self._passkey_cfg()
+        reg = list(self.db.kv_get("passkeys", []) or [])
+        why, e, compteur = verifier_assertion(reg, pk.get("autorisation"), pk.get("assertion"), cle_hmac=self.command_key,
+                                              rp_id=rp, origine=origine, now_ms=self.clock.now_ms(),
+                                              nonces_utilises=set(self._used_nonces()), actions=actions,
+                                              not_before_ms=self.guardian.revoked_ms)
+        if why is None and e is not None:
+            self._consume_nonce(str(pk["autorisation"]["nonce"]))
+            e.update(sign_count=compteur, utilisee_ms=self.clock.now_ms())
+            self.db.kv_set("passkeys", reg, self.clock.now_ms())
+        return why, _d(pk.get("autorisation"))
+
+    def passkey_command(self, c: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Inscription (phrase de signature + mot de passe et code revérifiés par l'API), révocation (Face ID d'une
+        autre clé ou phrase de signature), essai de bout en bout, et essai de la phrase de signature. Aucun effet sur
+        le trading, les portefeuilles ou l'apprentissage."""
+        from .core.passkey import ENROLL, MAX_CLES, champs_inscription, unb64u
+
+        now = self.clock.now_ms()
+        reg = list(self.db.kv_get("passkeys", []) or [])
+        rp, _ = self._passkey_cfg()
+        if c == "signature_test":
+            why = self._verify_signed("signature_test", payload)
+            return {"ok": why is None, "reasons": [why] if why else [],
+                    "note": "phrase de signature correcte : le moteur reconnaît votre signature" if why is None else None}
+        if c == "passkey_test":
+            why, _a = self._verify_passkey(payload, {"verification"})
+            return {"ok": why is None, "reasons": [why] if why else [],
+                    "note": "Face ID vérifié de bout en bout par le moteur (aucune action effectuée)" if why is None else None}
+        if c == "passkey_enroll":
+            if not rp:
+                return {"ok": False, "reasons": ["domaine non configuré (NELYQOR_DOMAIN) : clés d'accès indisponibles"]}
+            if not payload.get("password_ok"):
+                return {"ok": False, "reasons": ["mot de passe et code à 6 chiffres requis pour ajouter une clé d'accès"]}
+            cid, pub, nom = str(payload.get("credential_id") or ""), str(payload.get("cle_publique") or ""), str(payload.get("nom") or "")[:40]
+            try:
+                attendu = champs_inscription(cid, pub, nom, rp)
+                ok_cle = len(unb64u(pub)) == 65 and unb64u(pub)[0] == 4 and 16 <= len(unb64u(cid)) <= 255
+            except ValueError:
+                ok_cle = False
+            if not ok_cle:
+                return {"ok": False, "reasons": ["clé publique ou identifiant de clé invalide (ES256 attendu)"]}
+            if (payload.get("sig_fields") or {}) != attendu:
+                return {"ok": False, "reasons": ["la clé signée par la phrase ne correspond pas à la clé transmise : refus"]}
+            why = self._verify_signed(ENROLL, payload)
+            if why is not None:
+                return {"ok": False, "reasons": [f"phrase de signature : {why}"]}
+            actives = [x for x in reg if not x.get("revoquee_ms")]
+            if any(x.get("id") == cid for x in reg):
+                return {"ok": False, "reasons": ["cette clé d'accès est déjà inscrite"]}
+            if len(actives) >= MAX_CLES:
+                return {"ok": False, "reasons": [f"{MAX_CLES} clés actives au plus : révoquez-en une d'abord"]}
+            reg.append({"id": cid, "cle_publique": pub, "nom": nom or "iPhone", "cree_ms": now, "revoquee_ms": None,
+                        "sign_count": 0, "utilisee_ms": None,
+                        "inscription": {k: payload.get(k) for k in ("signature", "sig_ts", "sig_nonce", "sig_fields")}})
+            self.db.kv_set("passkeys", reg, now)
+            self.notifier.notify("securite", f"Nouvelle clé d'accès Face ID ajoutée : {nom or 'iPhone'}", dedup_key=f"pk-{cid[:16]}")
+            return {"ok": True, "note": "clé d'accès ajoutée : vérifiée par le moteur et l'agent de mise à jour"}
+        # passkey_revoke : Face ID (n'importe quelle clé active, y compris celle révoquée) ou phrase de signature
+        cible = str(payload.get("cible") or "")
+        if not any(x.get("id") == cible for x in reg):
+            return {"ok": False, "reasons": ["clé d'accès introuvable"]}
+        if isinstance(payload.get("passkey"), dict):
+            why, a = self._verify_passkey(payload, {"revoquer_cle"})
+            if why is None and a.get("cible") != cible:
+                why = "l'autorisation Face ID porte sur une autre clé"
+        elif not payload.get("password_ok"):
+            why = "mot de passe et code à 6 chiffres requis (ou Face ID)"
+        else:
+            why = self._verify_signed("passkey_revoke", payload)
+            if why is None and (payload.get("sig_fields") or {}).get("cible") != cible:
+                why = "la signature porte sur une autre clé"
+        if why is not None:
+            return {"ok": False, "reasons": [why]}
+        for x in reg:
+            if x.get("id") == cible and not x.get("revoquee_ms"):
+                x["revoquee_ms"] = now
+        self.db.kv_set("passkeys", reg, now)
+        self.notifier.notify("securite", "Clé d'accès Face ID révoquée", dedup_key=f"pkr-{cible[:16]}-{now}")
+        return {"ok": True, "note": "clé révoquée : elle ne peut plus autoriser aucune action (moteur et agent)"}
 
     # ------------------------------------------------------------ PATCH 14 : analyse haute fréquence (chaque seconde)
     def hf_transaction(self, mk: str, ts: int, px: float, q: float, cote: str) -> None:
@@ -1136,22 +1244,34 @@ class Engine:
         propriétaire (mot de passe et code déjà revérifiés par l'API), puis conserve la demande dans SA base. L'agent de
         mise à jour de l'hôte la lit, revérifie la signature et l'approbation de la version, et l'exécute. Une seule
         demande à la fois ; aucune commande arbitraire : seul un identifiant de commit (40 hexadécimaux) est accepté."""
-        sf = payload.get("sig_fields")
-        fields: dict[str, Any] = sf if isinstance(sf, dict) else {}
+        par_cle = isinstance(payload.get("passkey"), dict)   # PATCH 14.2 : autorisation Face ID (clé d'accès)
+        if par_cle:
+            a = payload["passkey"].get("autorisation") if isinstance(payload["passkey"].get("autorisation"), dict) else {}
+            fields: dict[str, Any] = a
+        else:
+            sf = payload.get("sig_fields")
+            fields = sf if isinstance(sf, dict) else {}
         commit = str(fields.get("commit") or "")
         if not re.fullmatch(r"[0-9a-f]{40}", commit) or payload.get("commit") != commit:
             return {"ok": False, "reasons": ["version invalide : identifiant de commit complet (40 caractères) attendu"]}
-        if not payload.get("password_ok"):
-            return {"ok": False, "reasons": ["ré-authentification du propriétaire requise"]}
-        why = self._verify_signed("update_request", payload)
-        if why is not None:
-            return {"ok": False, "reasons": [why]}
         now = self.clock.now_ms()
         cur = self.db.kv_get("maj_demande") or {}
-        if cur and now - int(cur.get("ts", 0)) < MAJ_DEMANDE_TTL_MS:
+        if cur and now - int(cur.get("ts", 0)) < MAJ_DEMANDE_TTL_MS:   # vérifié AVANT de consommer l'autorisation
             return {"ok": False, "reasons": ["une demande de mise à jour est déjà en attente ou en cours"]}
-        demande = {"id": str(payload["sig_nonce"])[:64], "commit": commit, "ts": now,
-                   "signature": {k: payload.get(k) for k in ("signature", "sig_ts", "sig_nonce", "sig_fields")}}
+        if par_cle:
+            why, _a = self._verify_passkey(payload, {"installer", "revenir"})
+            if why is not None:
+                return {"ok": False, "reasons": [f"autorisation Face ID refusée : {why}"]}
+            demande = {"id": str(a["nonce"])[:64], "commit": commit, "ts": now, "action": a["action"],
+                       "passkey": {"autorisation": a, "assertion": payload["passkey"].get("assertion")}}
+        else:
+            if not payload.get("password_ok"):
+                return {"ok": False, "reasons": ["ré-authentification du propriétaire requise"]}
+            why = self._verify_signed("update_request", payload)
+            if why is not None:
+                return {"ok": False, "reasons": [f"phrase de signature : {why}"]}
+            demande = {"id": str(payload["sig_nonce"])[:64], "commit": commit, "ts": now,
+                       "signature": {k: payload.get(k) for k in ("signature", "sig_ts", "sig_nonce", "sig_fields")}}
         self.db.kv_set("maj_demande", demande, now)
         self.notifier.notify("securite", f"Mise à jour demandée par le propriétaire : version {commit[:12]}",
                              dedup_key=f"maj-{demande['id']}")

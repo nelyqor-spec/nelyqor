@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -82,6 +83,34 @@ class RadarModeBody(BaseModel):
 
 class MajBody(ReauthBody, SignedFields):
     commit: str = Field(pattern=r"^[0-9a-f]{40}$")
+
+
+class PkInscrireBody(SignedFields):   # PATCH 14.2
+    jeton: str = Field(max_length=64)
+    credential: dict[str, Any]
+    nom: str = Field(default="iPhone", max_length=40)
+    cle_publique: str = Field(max_length=120)
+
+
+class PkAutoBody(BaseModel):
+    autorisation: dict[str, Any]
+    assertion: dict[str, Any]
+
+
+class PkRevoqueBody(SignedFields):
+    cible: str = Field(max_length=400)
+    autorisation: dict[str, Any] | None = None
+    assertion: dict[str, Any] | None = None
+    password: str = Field(default="", max_length=256)
+    code: str = Field(default="", max_length=32)
+
+
+class MajFaceIdBody(PkAutoBody):
+    commit: str = Field(pattern=r"^[0-9a-f]{40}$")
+
+
+class SigTestBody(ReauthBody, SignedFields):
+    pass
 
 
 class AckFlowBody(SignedFields):
@@ -193,10 +222,15 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         return {"ok": True}
 
     # ---------------------------------------------------------------- compte : double authentification, appareils
+    def reauth(password: str, code: str | None, request: Request, action: str) -> None:
+        """PATCH 14.2 : ré-authentification avec la cause précise du refus (jamais le secret lui-même)."""
+        why = auth.reauth_reason(password, ip_of(request), code)
+        audit("owner", action, ip_of(request), why is None, {} if why is None else {"raison": why})
+        if why is not None:
+            raise HTTPException(403, f"ré-authentification échouée : {why} (session conservée)")
+
     def reauth_or_401(body: TwoFABody, request: Request, action: str) -> None:
-        if not auth.verify_reauth(body.password, ip_of(request), body.code):
-            audit("owner", action, ip_of(request), False, {})
-            raise HTTPException(403, "ré-authentification échouée : mot de passe ou code incorrect (session conservée)")
+        reauth(body.password, body.code, request, action)
 
     @app.get("/api/compte")
     def compte(sess: Any = Depends(require_session)) -> dict[str, Any]:
@@ -543,10 +577,7 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
 
     @app.post("/api/control/activate_real")
     def activate_real(body: RealBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
-        ok = auth.verify_reauth(body.password, ip_of(request), body.code)
-        audit("owner", "demande activation réel", ip_of(request), ok, {})
-        if not ok:
-            raise HTTPException(403, "ré-authentification échouée : mot de passe ou code incorrect (session conservée)")
+        reauth(body.password, body.code, request, "demande activation réel")
         return command("activate_real", {"password_ok": True, "confirmation": body.confirmation,
                                          **body.model_dump(exclude={"password", "confirmation"})}, request)
 
@@ -564,9 +595,7 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
 
     @app.post("/api/control/liquidation_confirm")
     def liq_conf(body: LiquidationBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
-        ok = auth.verify_reauth(body.password, ip_of(request), body.code)
-        if not ok:
-            raise HTTPException(403, "ré-authentification échouée : mot de passe ou code incorrect (session conservée)")
+        reauth(body.password, body.code, request, "liquidation")
         return command("liquidation_confirm", {"password_ok": True, "confirmation": body.confirmation,
                                                "estimate_id": body.estimate_id,
                                                **body.model_dump(include={"signature", "sig_ts", "sig_nonce", "sig_fields"})},
@@ -817,11 +846,94 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
 
     @app.post("/api/control/mise_a_jour")
     def mise_a_jour(body: MajBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
-        if not auth.verify_reauth(body.password, ip_of(request), body.code):
-            raise HTTPException(403, "ré-authentification échouée : mot de passe ou code incorrect (session conservée)")
+        reauth(body.password, body.code, request, "mise à jour (mot de passe et phrase)")
         return command("update_request", {"password_ok": True, "commit": body.commit,
                                           **body.model_dump(include={"signature", "sig_ts", "sig_nonce", "sig_fields"})},
                        request)
+
+    # ------------------------------------------------------------ PATCH 14.2 : clés d'accès (Face ID)
+    from .passkeys_web import PasskeysWeb
+    from .passkeys_web import config as pk_config
+    pkw = PasskeysWeb()
+
+    def registre() -> list[dict[str, Any]]:
+        r = database.kv_get("passkeys", []) or []
+        return [x for x in r if isinstance(x, dict)]
+
+    def pk_relais(name: str, body: PkAutoBody, request: Request, extra: dict[str, Any], action: str) -> dict[str, Any]:
+        try:
+            pkw.verifier_autorisation(registre(), body.autorisation, body.assertion)
+        except ValueError as e:
+            audit("owner", action, ip_of(request), False, {"raison": str(e)[:200]})
+            raise HTTPException(403, str(e)) from e
+        return command(name, {**extra, "passkey": {"autorisation": body.autorisation, "assertion": body.assertion}},
+                       request)
+
+    @app.get("/api/passkeys")
+    def passkeys(_: Any = Depends(require_session)) -> dict[str, Any]:
+        rp, origine = pk_config()
+        return {"rp_id": rp, "origine": origine, "disponible": bool(rp),
+                "cles": [{k: x.get(k) for k in ("id", "nom", "cree_ms", "revoquee_ms", "utilisee_ms")} for x in registre()]}
+
+    @app.post("/api/passkeys/options_inscription")
+    def pk_options(body: ReauthBody, request: Request, sess: Any = Depends(require_session)) -> dict[str, Any]:
+        """Ajout d'une clé : mot de passe ET code à 6 chiffres exigés ici (une session ouverte ne suffit pas), puis la
+        phrase de signature au moment de l'inscription (vérifiée par le moteur)."""
+        reauth(body.password, body.code, request, "clé d'accès : début d'inscription")
+        try:
+            return pkw.options_inscription(sess.sid, [x["id"] for x in registre() if x.get("id")])
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from e
+
+    @app.post("/api/passkeys/inscrire")
+    def pk_inscrire(body: PkInscrireBody, request: Request, sess: Any = Depends(require_session)) -> dict[str, Any]:
+        try:
+            v = pkw.verifier_inscription(sess.sid, body.jeton, body.credential, body.cle_publique)
+        except ValueError as e:
+            audit("owner", "clé d'accès : inscription refusée", ip_of(request), False, {"raison": str(e)[:200]})
+            raise HTTPException(403, str(e)) from e
+        except Exception as e:  # noqa: BLE001 — réponse de l'authentificateur rejetée par py_webauthn
+            raise HTTPException(403, f"inscription refusée : {str(e)[:160]}") from e
+        return command("passkey_enroll", {"password_ok": True, "nom": body.nom, **v,
+                                          **body.model_dump(include={"signature", "sig_ts", "sig_nonce", "sig_fields"})},
+                       request)
+
+    @app.get("/api/passkeys/defi")
+    def pk_defi(_: Any = Depends(require_session)) -> dict[str, Any]:
+        rp, _o = pk_config()
+        if not rp:
+            raise HTTPException(409, "domaine non configuré (NELYQOR_DOMAIN) : clés d'accès indisponibles")
+        return {"defi": pkw.nouveau_defi(), "rp_id": rp, "expire_s": 300,
+                "cles": [x["id"] for x in registre() if x.get("id") and not x.get("revoquee_ms")]}
+
+    @app.post("/api/passkeys/essai")
+    def pk_essai(body: PkAutoBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
+        return pk_relais("passkey_test", body, request, {}, "clé d'accès : essai")
+
+    @app.post("/api/passkeys/revoquer")
+    def pk_revoquer(body: PkRevoqueBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
+        """Révocation : Face ID (n'importe quelle clé active) OU mot de passe + code + phrase de signature."""
+        if body.autorisation is not None and body.assertion is not None:
+            return pk_relais("passkey_revoke", PkAutoBody(autorisation=body.autorisation, assertion=body.assertion),
+                             request, {"cible": body.cible}, "clé d'accès : révocation")
+        reauth(body.password, body.code, request, "clé d'accès : révocation (phrase)")
+        return command("passkey_revoke", {"cible": body.cible, "password_ok": True,
+                                          **body.model_dump(include={"signature", "sig_ts", "sig_nonce", "sig_fields"})},
+                       request)
+
+    @app.post("/api/control/mise_a_jour_faceid")
+    def mise_a_jour_faceid(body: MajFaceIdBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
+        """Installation (ou retour arrière) autorisée par Face ID : l'autorisation signée par la clé d'accès porte
+        l'action et le commit exacts ; le moteur PUIS l'agent de l'hôte la revérifient indépendamment."""
+        if body.autorisation.get("commit") != body.commit:
+            raise HTTPException(422, "l'autorisation Face ID porte sur une autre version")
+        return pk_relais("update_request", body, request, {"commit": body.commit}, "mise à jour (Face ID)")
+
+    @app.post("/api/control/essai_signature")
+    def essai_signature(body: SigTestBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
+        """Diagnostic : mot de passe et code vérifiés ici, phrase de signature vérifiée par le moteur. Aucun effet."""
+        reauth(body.password, body.code, request, "essai de la phrase de signature")
+        return command("signature_test", body.model_dump(include={"signature", "sig_ts", "sig_nonce", "sig_fields"}), request)
 
     @app.post("/api/control/profil")
     def set_profil(body: ProfilBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
@@ -853,6 +965,12 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
     @app.exception_handler(HTTPException)
     async def http_exc(_: Request, exc: HTTPException) -> JSONResponse:
         return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation(_: Request, exc: RequestValidationError) -> JSONResponse:
+        """PATCH 14.2 : champ invalide nommé en clair (jamais sa valeur : elle peut être un secret)."""
+        champs = sorted({".".join(str(x) for x in e.get("loc", ())[1:]) or "requête" for e in exc.errors()})
+        return JSONResponse({"error": f"donnée invalide ou manquante : {', '.join(champs)[:200]}"}, status_code=422)
 
     # ---------------------------------------------------------------- PWA
     if FRONTEND.exists():
