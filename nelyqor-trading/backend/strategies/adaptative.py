@@ -240,6 +240,9 @@ class PortefeuilleVirtuel:
         self.frais_total += p["qte"] * px * cout_ordre
         r = {"marche": mk, "t_achat": p["t"], "t_vente": t, "entree": p["entree"], "sortie": px,
              "resultat_eur": recu - p["montant"], "rendement": recu / p["montant"] - 1, "raison": raison,
-             "configuration": p.get("configuration"), "regime": p.get("regime")}
+             "configuration": p.get("configuration"), "regime": p.get("regime"),
+             # PATCH 14.1 (traçabilité, affichage) : montants EXACTS de l'opération, sans effet sur les décisions
+             "montant": p["montant"], "qte": p["qte"], "recu": recu, "frais_achat": p["montant"] * cout_ordre,
+             "frais_vente": p["qte"] * px * cout_ordre}
         self.journal = (self.journal + [r])[-500:]
         return r
