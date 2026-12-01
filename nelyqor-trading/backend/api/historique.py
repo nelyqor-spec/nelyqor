@@ -169,7 +169,9 @@ def adaptatif(db: Any, nom: str) -> list[dict[str, Any]]:
                 "('decision_acheter','decision_racheter','decision_vendre') ORDER BY ts, id", (f"adaptatif/{nom}",))
     etat = ((db.kv_get("observateurs_etat") or {}).get("adaptatif") or {}).get("portefeuilles", {}).get(nom) or {}
     journal = {(r.get("marche"), int(r.get("t_vente") or 0)): r for r in etat.get("journal") or []}
-    hf = (((db.kv_get("haute_frequence") or {}).get("adaptatif") or {}).get("portefeuilles") or {}).get(nom) or {}
+    arch = db.kv_get("archive_adaptatifs") or {}   # PATCH 15 : portefeuilles arrêtés -> dernier état archivé
+    src = arch.get("derniere_publication") if arch else (db.kv_get("haute_frequence") or {}).get("adaptatif")
+    hf = ((src or {}).get("portefeuilles") or {}).get(nom) or {}
     strat = "Trading adaptatif à court terme — OBSERVATION (portefeuille virtuel, aucun ordre)"
     from ..strategies.adaptative import FRAIS_TAKER as C  # taux de frais de l'observateur (constant)
     c = Decimal(str(C))
@@ -258,6 +260,8 @@ def adaptatif(db: Any, nom: str) -> list[dict[str, Any]]:
                              "quantite": None if qte is None else str(qte), "prix": None if q.get("entree") is None else str(q["entree"]),
                              "montant_eur": _s(D(montant) - fa) if fa is not None else None,
                              "frais_eur": _s(fa) if fa is not None else None, "raisons": b.get("raisons")}]}
+        if arch:
+            p["note"] = "position virtuelle figée à l'arrêt du portefeuille (PATCH 15) : jamais vendue ni transférée"
         _cumuls(p)
         out.append(p)
     return out

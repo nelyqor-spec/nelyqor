@@ -480,3 +480,15 @@ button.card.pf-carte { display: block; width: 100%; text-align: left; color: var
 .inv-legende { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; margin-bottom: 8px; }
 .inv-legende i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
 .inv .btn { width: 100%; margin-top: 6px; }
+
+/* PATCH 15 — fiches détaillées : libellés et valeurs ne se chevauchent plus sur un écran étroit */
+.inv-fiche .row, .pf-detail .row { flex-wrap: wrap; row-gap: 2px; }
+.inv-fiche .row > span:first-child, .pf-detail .row > span:first-child { flex: 1 1 55%; overflow-wrap: anywhere; }
+.inv-fiche .row > :last-child, .pf-detail .row > :last-child { flex: 0 1 auto; margin-left: auto; overflow-wrap: anywhere; }
+.inv-op .mute { overflow-wrap: anywhere; line-height: 1.35; }
+.pf-y span { max-width: 58px; overflow: hidden; text-overflow: ellipsis; }
+.inv-tete .amt { flex: none; white-space: nowrap; }
+.inv-tete .amt b { font-size: 15.5px; }
+.inv-tete .grow { flex: 1 1 auto; }
+.inv-l { flex-wrap: wrap; gap: 2px 12px; }
+.pf-archives summary { line-height: 1.4; padding: 6px 0; }

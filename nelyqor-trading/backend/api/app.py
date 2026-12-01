@@ -372,7 +372,10 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
             raise HTTPException(400, "période inconnue")
         first = database.one("SELECT MIN(ts) t FROM equity_snapshots WHERE mode=?", (mode,))
         start = now - dur if dur else int((first or {"t": None})["t"] or now)
-        bucket = max(60_000, (now - start) // COURBE_POINTS)
+        # PATCH 15 : résolution adaptée à la durée RÉELLE des données (un historique plus court que la période ne doit
+        # pas être affiché plus grossièrement en 24 h qu'en 1 h : mêmes instantanés réels, même précision)
+        depuis = max(start, int((first or {"t": None})["t"] or start))
+        bucket = max(60_000, (now - depuis) // COURBE_POINTS)
         rows = database.q("SELECT e.ts, e.equity_eur FROM equity_snapshots e JOIN (SELECT MAX(ts) m FROM equity_snapshots "
                           "WHERE mode=? AND ts>=? GROUP BY ts / ?) x ON e.ts = x.m WHERE e.mode=? ORDER BY e.ts",
                           (mode, start, bucket, mode))
@@ -631,8 +634,10 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
             "positions": [{"marche": m, "quantite": d.get("quantite"), "cout_moyen_eur": d.get("cout_moyen_eur")} for m, d in detail.items()],
             "transactions": fills, "valorisation_perimee": bool(pf.get("valorisation_perimee")),
             "points": [[p["t"], p["v"]] for p in cb["points"]], "frais_eur": pf["frais_eur"]}
-        hf = (database.kv_get("haute_frequence") or {}).get("adaptatif") or {}
-        cs = database.kv_get("adaptatif_courbes") or {}
+        # PATCH 15 : portefeuilles adaptatifs ARRÊTÉS et archivés — consultables à part, hors du total et du graphique
+        arch = database.kv_get("archive_adaptatifs") or {}
+        hf = (arch.get("derniere_publication") if arch else (database.kv_get("haute_frequence") or {}).get("adaptatif")) or {}
+        cs = (arch.get("courbes") if arch else database.kv_get("adaptatif_courbes")) or {}
         debut_c = (cs.get("courbes") or {})
         dur = COURBE_PERIODES[per]
         adapt: list[dict[str, Any]] = []
@@ -659,8 +664,10 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                 "strategie": "Trading adaptatif à court terme — OBSERVATION (portefeuille virtuel, aucun ordre)",
                 "positions": [{"marche": m, **q} for m, q in ((a or {}).get("positions") or {}).items()],
                 "transactions": list(reversed((a or {}).get("dernieres") or [])), "operations": (a or {}).get("operations"),
-                "frais_eur": None if a is None else str(a.get("frais_eur")), "points": pts, "valeur_ts": (a or {}).get("valeur_ts")})
-        tous = [principal, *adapt]
+                "frais_eur": None if a is None else str(a.get("frais_eur")), "points": pts, "valeur_ts": (a or {}).get("valeur_ts"),
+                "archive": True, "arrete_ms": arch.get("arrete_ms")})
+        tous = [principal]
+        archives, adapt = adapt, []
         # cumul AFFICHÉ (pas une comptabilité) : uniquement aux instants où les TROIS valeurs réelles sont connues
         # (dernière valeur relevée de chaque portefeuille, si elle a moins de 10 min) ; aucun point avant le démarrage
         cumul = []
@@ -680,14 +687,14 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         vals = [x["valeur_eur"] for x in tous]
         total = sum((D(str(v)) for v in vals), D(0)) if all(v is not None for v in vals) else None
         cap = sum((D(x["capital_initial_eur"]) for x in tous), D(0))
-        return {"periode": periode, "mode": mode, "maintenant_ms": now, "portefeuilles": tous,
+        return {"periode": periode, "mode": mode, "maintenant_ms": now, "portefeuilles": tous, "archives": archives,
                 "total": {"capital_initial_eur": str(cap), "valeur_eur": None if total is None else str(total.quantize(D("0.01"))),
                           "resultat_eur": None if total is None else str((total - cap).quantize(D("0.01"))),
                           "rendement": None if total is None or cap <= 0 else str(((total - cap) / cap).quantize(D("0.000001"))),
                           "points": cumul, "depuis_ms": cumul[0][0] if cumul else None},
-                "note": ("Portefeuille principal en argent RÉEL ; les deux portefeuilles adaptatifs restent virtuels (aucun ordre). "
-                         if mode == "real" else "Trois portefeuilles FICTIFS et INDÉPENDANTS. ")
-                        + "Le total est une simple somme affichée, leurs comptabilités restent séparées.",
+                "note": ("Portefeuille principal en argent RÉEL." if mode == "real" else "Portefeuille principal FICTIF (simulation).")
+                        + " Les portefeuilles adaptatifs (virtuels) sont arrêtés et archivés : leurs résultats restent consultables,"
+                          " aucun euro virtuel n'a été transféré.",
                 "source": "valeurs réellement enregistrées (instantanés du moteur, relevés par minute des portefeuilles virtuels) — aucun point inventé"}
 
     # ------------------------------------------------------------ PATCH 14.1 : historique des investissements

@@ -64,6 +64,7 @@ from .strategies.base import build_strategies
 
 log = get_logger("engine")
 INTERVAL = "1h"
+ADAPTATIFS_ACTIFS = False  # PATCH 15 : portefeuilles adaptatifs arrêtés (archivés, code conservé)
 INTERVAL_MS = 3_600_000
 # PATCH 1 (diagnostic de l'inactivité) : le moteur ne gardait en mémoire que les 500 dernières bougies (≈ 20 jours).
 # Or chaque stratégie exige au moins 20 signaux passés INDÉPENDANTS (espacés d'un horizon de 24 h) pour estimer son
@@ -1008,13 +1009,22 @@ class Engine:
         self.anticipation = ObservateurAnticipation(journal)  # aucun ordre, aucun portefeuille : exécutions virtuelles
         from .execution.sortie_dynamique import ObservateurSorties
         self.sorties_dynamiques = ObservateurSorties(journal)  # sorties dynamiques : OBSERVATION avant toute activation
-        from .strategies.adaptatif_direct import ObservateurAdaptatif
-        self.adaptatif = ObservateurAdaptatif(journal)  # trading adaptatif : OBSERVATION, aucun ordre
+        # PATCH 15 : portefeuilles adaptatifs 100 € et 500 € SUPPRIMÉS à la demande du propriétaire. L'observateur n'est
+        # plus démarré ; son code reste dans le dépôt (reproductible) et tout son état est ARCHIVÉ (kv archive_adaptatifs,
+        # journal des décisions, table apprentissage) : aucune connaissance perdue, aucun euro virtuel transféré.
+        self.adaptatif = None
+        if ADAPTATIFS_ACTIFS:
+            from .strategies.adaptatif_direct import ObservateurAdaptatif
+            self.adaptatif = ObservateurAdaptatif(journal)  # trading adaptatif : OBSERVATION, aucun ordre
+        else:
+            self._archiver_adaptatifs()
         try:  # apprentissage PERSISTANT : résultats (table apprentissage) et état (kv) restaurés après redémarrage
             from .strategies import persistance
             bilan = persistance.restaurer(self.db, self.adaptatif, self.sorties_dynamiques, self.anticipation)
-            self.adaptatif.apprentissage.enregistrer = lambda ident, cle, net, det: persistance.enregistrer(
-                self.db, "adaptatif", ident, cle, det.get("marche"), self.clock.now_ms(), net, det)
+            if self.adaptatif is not None:
+                ad = self.adaptatif
+                ad.apprentissage.enregistrer = lambda ident, cle, net, det: persistance.enregistrer(
+                    self.db, "adaptatif", ident, cle, det.get("marche"), self.clock.now_ms(), net, det)
             log.info("apprentissage restauré", extra={"data": bilan})
         except Exception:  # noqa: BLE001 — jamais bloquant : l'observation repart alors de zéro
             log.warning("apprentissage non restauré")
@@ -1026,6 +1036,31 @@ class Engine:
             self.evenementiel.surveillance = dict(e.get("surveillance") or {})
         except Exception:  # noqa: BLE001
             log.warning("état de la stratégie événementielle non restauré")
+
+    def _archiver_adaptatifs(self) -> None:
+        """PATCH 15 : archive UNIQUE (jamais réécrite) des portefeuilles adaptatifs arrêtés : état complet (journal,
+        positions virtuelles figées, espèces), dernières valeurs, historique des valeurs et résumé de l'apprentissage.
+        Ne touche ni au portefeuille principal ni à ses données."""
+        try:
+            if self.db.kv_get("archive_adaptatifs"):
+                return
+            etat = (self.db.kv_get("observateurs_etat") or {}).get("adaptatif")
+            hf = (self.db.kv_get("haute_frequence") or {}).get("adaptatif")
+            if not etat and not hf:
+                return
+            now = self.clock.now_ms()
+            app = [dict(r) for r in self.db.q(
+                "SELECT cle, COUNT(*) n, AVG(resultat) moyenne_nette, SUM(resultat > 0) gagnants, MIN(ts) premier_ms, "
+                "MAX(ts) dernier_ms FROM apprentissage WHERE source='adaptatif' GROUP BY cle ORDER BY n DESC")]
+            self.db.kv_set("archive_adaptatifs", {
+                "arrete_ms": now, "raison": "PATCH 15 : portefeuilles adaptatifs supprimés à la demande du propriétaire",
+                "etat": etat, "derniere_publication": hf, "courbes": self.db.kv_get("adaptatif_courbes"),
+                "apprentissage": app,
+                "note": "portefeuilles VIRTUELS : positions figées à l'arrêt (jamais vendues ni transférées) ; aucun "
+                        "euro virtuel n'a été versé au portefeuille principal"}, now)
+            log.info("portefeuilles adaptatifs archivés", extra={"data": {"cles_apprentissage": len(app)}})
+        except Exception:  # noqa: BLE001 — l'archivage ne doit jamais empêcher le démarrage ; réessayé au suivant
+            log.warning("archivage des portefeuilles adaptatifs différé", exc_info=True)
 
     def sauver_apprentissage(self) -> None:
         """Instantané des observateurs (portefeuilles virtuels, positions suivies) + résultats terminés, dédupliqués."""

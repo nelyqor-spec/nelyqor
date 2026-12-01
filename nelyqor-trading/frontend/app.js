@@ -1,12 +1,12 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261214-3";
-import { ICON, LOGO } from "./icons.js?v=20261214-3";
-import { signCommand } from "./sig.js?v=20261214-3";
-import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261214-3";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, nbBougies, nomStrategie, periodePossible, prixFmt, scenarios } from "./position.js?v=20261214-3";
-import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261214-3";
-import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261214-3";
+import { DEMO } from "./demo.js?v=20261215-1";
+import { ICON, LOGO } from "./icons.js?v=20261215-1";
+import { signCommand } from "./sig.js?v=20261215-1";
+import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261215-1";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, nbBougies, nomStrategie, periodePossible, prixFmt, scenarios } from "./position.js?v=20261215-1";
+import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261215-1";
+import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261215-1";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -575,13 +575,15 @@ function labCard(suivi) {
 }
 
 // ---------------------------------------------------------------- PATCH 14 (accueil) : portefeuilles
-// Trois portefeuilles indépendants ; /api/portefeuilles alimente la vue d'ensemble et la page de détail.
+// PATCH 15 : portefeuille principal seul ; les portefeuilles adaptatifs arrêtés sont consultables dans leurs archives.
 // Courbes : points réels seulement (interpolation monotone, sans dépassement), dégradé, couleur par portefeuille,
 // lecture tactile (valeur + date). Les géométries sont gardées en mémoire pour la lecture tactile, sans recalcul.
 const GEO = new Map();
 let geoSeq = 0;
 function periodePf() { try { const p = localStorage.getItem("periodePf"); return PERIODES_PF.some(([k]) => k === p) ? p : "24h"; } catch (_) { return "24h"; } }
-const eur0 = (v) => Number(v).toLocaleString("fr-FR", { style: "currency", currency: "EUR", maximumFractionDigits: Math.abs(v) >= 100 ? 0 : 2 });
+// PATCH 15 : graduations à la précision de leur PAS (jamais deux graduations identiques à cause d'un arrondi)
+const eur0 = (v, pas) => { const d = pas ? Math.min(6, Math.max(0, -Math.floor(Math.log10(pas) + 1e-9))) : (Math.abs(v) >= 100 ? 0 : 2);
+  return Number(v).toLocaleString("fr-FR", { style: "currency", currency: "EUR", minimumFractionDigits: d, maximumFractionDigits: d }); };
 const heureAxe = (t, span) => new Date(t).toLocaleString("fr-FR", span > 2 * 86_400_000 ? { day: "2-digit", month: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
 const periodesPf = () => { const per = periodePf(); return `<div class="pf-periodes" role="tablist" aria-label="Période">${PERIODES_PF.map(([k, l]) => `<button type="button" role="tab" class="${k === per ? "on" : ""}" data-periode-pf="${k}" aria-selected="${k === per}">${l}</button>`).join("")}</div>`; };
 function graphePf(points, couleur, { grand = false, cible = "", label = "évolution" } = {}) {
@@ -598,7 +600,7 @@ function graphePf(points, couleur, { grand = false, cible = "", label = "évolut
       <path d="${line}" fill="none" stroke="${couleur}" stroke-width="${grand ? 2.4 : 2}" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
       <line id="${id}-x" class="curseur" x1="0" x2="0" y1="0" y2="${H}" vector-effect="non-scaling-stroke" visibility="hidden"/></svg>
       <span class="pf-point" id="${id}-p" style="left:calc((100% - 58px) * ${last[0] / W});top:${(last[1] / H) * 100}%;background:${couleur}"></span>
-      <div class="pf-y">${g.ticks.map((t) => `<span style="top:${(t.y / H) * 100}%">${esc(eur0(t.v))}</span>`).join("")}</div></div>
+      <div class="pf-y">${g.ticks.map((t) => `<span style="top:${(t.y / H) * 100}%">${esc(eur0(t.v, g.pas))}</span>`).join("")}</div></div>
     <div class="pf-x">${g.xt.map((t) => `<span>${esc(heureAxe(t, g.t1 - g.t0))}</span>`).join("")}</div></div>`;
 }
 function bindGraphes() {
@@ -642,15 +644,14 @@ function vueEnsemble(r, reel) {
   const t = r.total || {};
   return `<div class="card hero pf-hero" id="pf-ensemble">
     <div class="pf-tete"><span class="mute">Vue d'ensemble</span><span class="pill ${reel ? "real" : "ok"}">${reel ? "RÉEL" : "Simulation"}</span></div>
-    <div class="cap-label">Valeur totale des portefeuilles ${q("capital")}</div>
+    <div class="cap-label">Valeur du portefeuille ${q("capital")}</div>
     <div class="big" id="pf-total">${eur(t.valeur_eur)}</div>
     <div class="pf-var ${cls(t.resultat_eur)}" id="pf-var">${varTxt(t.resultat_eur, t.rendement)}</div>
-    <div class="mute">Capital initial cumulé : ${eur(t.capital_initial_eur)}</div>
-    ${graphePf(t.points, COULEURS_PF.total, { grand: true, cible: "principal", label: "évolution cumulée des trois portefeuilles" })}
+    <div class="mute">Capital initial : ${eur(t.capital_initial_eur)}</div>
+    ${graphePf(t.points, COULEURS_PF.total, { grand: true, cible: "principal", label: "évolution du portefeuille principal" })}
     ${periodesPf()}
-    <button class="link" data-goto="portefeuilles" data-cible="principal" id="go-portefeuilles"><span>Détail des trois portefeuilles</span>${ICON.chevron}</button>
-    <p class="reason">${reel ? "Portefeuille principal en <b>argent RÉEL</b> ; les deux portefeuilles adaptatifs restent <b>virtuels</b> (aucun ordre). Portefeuilles <b>indépendants</b>"
-      : "Trois portefeuilles <b>fictifs et indépendants</b>"} : le total est une simple somme affichée, leurs comptabilités restent séparées.${t.depuis_ms ? ` Courbe cumulée depuis le ${esc(dateHeure(t.depuis_ms))} (premier instant où les trois valeurs réelles sont connues).` : ""}</p>
+    <button class="link" data-goto="portefeuilles" data-cible="principal" id="go-portefeuilles"><span>Détail du portefeuille et historique</span>${ICON.chevron}</button>
+    <p class="reason">${reel ? "Portefeuille principal en <b>argent RÉEL</b>." : "Portefeuille principal <b>fictif</b> (simulation, aucun ordre réel)."}</p>
   </div>`;
 }
 function lignePf(p) {
@@ -945,10 +946,10 @@ const views = {
     return `${pageHead(`<span class="logo">${LOGO}</span>`, "Nelyqor", "Tableau de bord", `${statePill(st.etat)}<a class="icon-btn" href="#alerts" aria-label="Alertes">${ICON.bell}${nAl ? `<span class="dot"></span>` : ""}</a>`)}
     ${alertsCard(st, pf, inc)}
     ${vueEnsemble(rp, reel)}
-    <h2 class="pf-h">Mes portefeuilles</h2>
+    <h2 class="pf-h">Mon portefeuille</h2>
     ${(rp.portefeuilles || []).map(lignePf).join("")}
     <div class="card pf-moteur"><div class="row"><span>${ICON.robot} <b>Moteur de trading</b></span><b class="${st.moteur_vivant !== false && !st.moteur_perime ? "good" : "bad"}">${st.moteur_vivant !== false && !st.moteur_perime ? "En ligne" : "Hors ligne"}</b></div>
-      <p class="mute">${(rp.portefeuilles || []).length} portefeuilles · ${reel ? "argent réel" : "trading réel désactivé"} · analyse du marché en continu</p></div>
+      <p class="mute">Portefeuille principal · ${reel ? "argent réel" : "trading réel désactivé"} · analyse du marché en continu</p></div>
     <div class="card ${reel ? "real" : "sim"}" id="capital-card">
       <div class="card-t">${ICON.wallet}<span class="grow">Portefeuille principal — ${reel ? "capital RÉEL" : "capital FICTIF"}</span>${q(reel ? "mode" : "capital")}</div>
       ${reel ? `<p class="reason bad">Argent réel : il peut être perdu en totalité.</p>` : `<p class="reason">Ces euros n'existent pas : c'est un entraînement, aucun ordre réel n'est envoyé.</p>`}
@@ -974,6 +975,8 @@ const views = {
     <p class="reason">${esc(r.note || "")}</p>
     ${periodesPf()}
     ${(r.portefeuilles || []).map(detailPf).join("")}
+    ${(r.archives || []).length ? `<h2>Archives</h2><div class="card pf-archives"><p class="reason">Portefeuilles adaptatifs <b>virtuels</b> arrêtés${r.archives[0].arrete_ms ? ` le ${esc(dateHeure(r.archives[0].arrete_ms))}` : ""} (PATCH 15). Leurs résultats et leur apprentissage sont conservés ; aucun euro virtuel n'a été transféré au portefeuille principal.</p>
+      ${r.archives.map((a) => `<details><summary>${esc(a.nom)} — ${eur(a.valeur_eur)} (${varTxt(a.resultat_eur, a.rendement)}) · ${esc(a.operations ?? 0)} opération(s)</summary>${detailPf(a)}</details>`).join("")}</div>` : ""}
     <p class="mute">${esc(r.source || "")}</p>`;
   },
   async marches() {

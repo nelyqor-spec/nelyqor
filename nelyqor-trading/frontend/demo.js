@@ -91,11 +91,12 @@ const pfDemo = (cle, nom, sous, cap, amp, k) => {
     suivi_depuis_ms: pts[0][0], strategie: cle === "principal" ? "Stratégie actuelle (démo)" : "Trading adaptatif — observation (démo)", positions: [], transactions: [], operations: 0, points: pts };
 };
 const pfs = [pfDemo("principal", "Principal", "Stratégie actuelle", 500, 0.006, 7), pfDemo("500", "Adaptatif 500", "Trading court terme", 500, 0.008, 5), pfDemo("100", "Adaptatif 100", "Petit capital", 100, 0.009, 6)];
-const totPts = pfs[0].points.map((x, i) => [x[0], +(pfs.reduce((a, p) => a + p.points[i][1], 0)).toFixed(2)]);
+const totPts = pfs[0].points;   // PATCH 15 : portefeuille principal seul ; adaptatifs archivés
 const totV = totPts.at(-1)[1];
-data["/api/portefeuilles"] = { periode: "24h", mode: "simulation", portefeuilles: pfs,
-  total: { capital_initial_eur: "1100", valeur_eur: String(totV), resultat_eur: (totV - 1100).toFixed(2), rendement: (totV / 1100 - 1).toFixed(6), points: totPts, depuis_ms: totPts[0][0] },
-  note: "DÉMO : trois portefeuilles fictifs et indépendants (chiffres inventés pour l'aperçu).", source: "démo : données fictives" };
+data["/api/portefeuilles"] = { periode: "24h", mode: "simulation", portefeuilles: pfs.slice(0, 1),
+  archives: pfs.slice(1).map((a) => ({ ...a, archive: true, arrete_ms: now - 3600e3 })),
+  total: { capital_initial_eur: "500", valeur_eur: String(totV), resultat_eur: (totV - 500).toFixed(2), rendement: (totV / 500 - 1).toFixed(6), points: totPts, depuis_ms: totPts[0][0] },
+  note: "DÉMO : portefeuille principal fictif ; portefeuilles adaptatifs archivés (chiffres inventés pour l'aperçu).", source: "démo : données fictives" };
 
 
 // PATCH 14.1 — historique de DÉMONSTRATION (fictif, étiqueté) : une position vendue, une en cours

@@ -116,17 +116,28 @@ def test_signaux_en_cours_non_reconstitues(tmp_path):
 
 
 async def test_moteur_sauve_et_restaure_l_apprentissage_au_redemarrage(tmp_path):
+    """PATCH 15 : les portefeuilles adaptatifs sont ARRÊTÉS. Leur état et leur apprentissage, écrits par une version
+    précédente, sont archivés une seule fois et conservés tels quels ; aucun euro virtuel n'atteint le principal."""
     from backend.runner import Engine
     from tests.test_patch13_petites_positions import _position
     eng, db, clock, _ = await _position(tmp_path, "6")
-    eng.adaptatif.apprentissage.ajouter("cassure_resistance|lateral", -0.004, "SOL-EUR|cassure_resistance|1",
-                                        {"marche": "SOL-EUR"})
-    eng.adaptatif.portefeuilles["100"].acheter("SOL-EUR", 150.0, 20.0, FRAIS_TAKER, 1, {"configuration": "c", "regime": "r"})
-    clock.advance(61_000)
-    await eng.step()                                         # le cycle du moteur écrit l'instantané
+    assert eng.adaptatif is None
+    ancien = ObservateurAdaptatif(lambda o: None)                        # état laissé par la version précédente
+    ancien.portefeuilles["100"].acheter("SOL-EUR", 150.0, 20.0, FRAIS_TAKER, 1, {"configuration": "c", "regime": "r"})
+    db.kv_set("observateurs_etat", persistance.instantane(ancien, None, None))
+    db.kv_set("haute_frequence", {"adaptatif": ancien.etat()})
+    persistance.enregistrer(db, "adaptatif", "SOL-EUR|cassure_resistance|1", "cassure_resistance|lateral", "SOL-EUR", 1,
+                            -0.004, {"marche": "SOL-EUR"})
+    fills_avant = db.q("SELECT * FROM fills")
     eng2 = Engine(eng.s, db, eng.rest, clock, state_key=getattr(eng, "state_key", None))
-    assert eng2.adaptatif.apprentissage.esperance("cassure_resistance|lateral")["n"] == 1
-    assert "SOL-EUR" in eng2.adaptatif.portefeuilles["100"].positions
-    eng2.adaptatif.apprentissage.ajouter("cassure_resistance|lateral", -0.004, "SOL-EUR|cassure_resistance|1")
-    assert eng2.adaptatif.apprentissage.esperance("cassure_resistance|lateral")["n"] == 1   # doublon refusé
+    assert eng2.adaptatif is None
+    arch = db.kv_get("archive_adaptatifs")
+    assert arch["etat"]["portefeuilles"]["100"]["positions"]["SOL-EUR"] and arch["apprentissage"][0]["n"] == 1
+    clock.advance(61_000)
+    await eng2.step()                                        # le cycle écrit l'instantané : l'état archivé reste
+    assert "SOL-EUR" in db.kv_get("observateurs_etat")["adaptatif"]["portefeuilles"]["100"]["positions"]
+    assert db.one("SELECT COUNT(*) n FROM apprentissage WHERE source='adaptatif'")["n"] == 1
+    Engine(eng.s, db, eng.rest, clock, state_key=getattr(eng, "state_key", None))
+    assert db.kv_get("archive_adaptatifs")["arrete_ms"] == arch["arrete_ms"]   # archive écrite une seule fois
+    assert [dict(r) for r in db.q("SELECT * FROM fills")] == [dict(r) for r in fills_avant]
     assert eng2.real_exec is None                            # trading réel toujours désactivé
