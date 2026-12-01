@@ -129,8 +129,30 @@ async def test_moteur_sauve_et_restaure_l_apprentissage_au_redemarrage(tmp_path)
     persistance.enregistrer(db, "adaptatif", "SOL-EUR|cassure_resistance|1", "cassure_resistance|lateral", "SOL-EUR", 1,
                             -0.004, {"marche": "SOL-EUR"})
     fills_avant = db.q("SELECT * FROM fills")
+    # 1) échec d'archivage simulé : rien n'est annoncé, les données d'origine restent, alerte et nouvelle tentative
+    vrai_kv_set = db.kv_set
+
+    def kv_set_en_panne(k, v, now_ms=0):
+        if k == "archive_adaptatifs":
+            raise OSError("disque indisponible")
+        return vrai_kv_set(k, v, now_ms)
+
+    db.kv_set = kv_set_en_panne
+    eng_ko = Engine(eng.s, db, eng.rest, clock, state_key=getattr(eng, "state_key", None))
+    db.kv_set = vrai_kv_set
+    assert eng_ko.adaptatif is None and db.kv_get("archive_adaptatifs") is None
+    assert db.kv_get("archive_adaptatifs_statut")["statut"] == "echec"
+    assert "SOL-EUR" in db.kv_get("observateurs_etat")["adaptatif"]["portefeuilles"]["100"]["positions"]
+    assert db.one("SELECT COUNT(*) n FROM notifications WHERE dedup_key='archive-adaptatifs-echec'")["n"] == 1
+    eng_ko.publier_haute_frequence()
+    assert db.kv_get("haute_frequence")["adaptatif"]["portefeuilles"]["100"]     # dernière publication conservée
+    eng_ko.sauver_apprentissage()                            # nouvelle tentative automatique : réussie
+    assert db.kv_get("archive_adaptatifs_statut")["statut"] == "reussi"
+    db.exec("DELETE FROM kv WHERE k IN ('archive_adaptatifs', 'archive_adaptatifs_statut')")
+    # 2) archivage normal
     eng2 = Engine(eng.s, db, eng.rest, clock, state_key=getattr(eng, "state_key", None))
     assert eng2.adaptatif is None
+    assert db.kv_get("archive_adaptatifs_statut")["statut"] == "reussi"
     arch = db.kv_get("archive_adaptatifs")
     assert arch["etat"]["portefeuilles"]["100"]["positions"]["SOL-EUR"] and arch["apprentissage"][0]["n"] == 1
     clock.advance(61_000)

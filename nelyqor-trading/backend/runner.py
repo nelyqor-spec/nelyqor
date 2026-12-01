@@ -1037,30 +1037,57 @@ class Engine:
         except Exception:  # noqa: BLE001
             log.warning("état de la stratégie événementielle non restauré")
 
-    def _archiver_adaptatifs(self) -> None:
-        """PATCH 15 : archive UNIQUE (jamais réécrite) des portefeuilles adaptatifs arrêtés : état complet (journal,
-        positions virtuelles figées, espèces), dernières valeurs, historique des valeurs et résumé de l'apprentissage.
-        Ne touche ni au portefeuille principal ni à ses données."""
+    def _archiver_adaptatifs(self) -> bool:
+        """PATCH 15 : archive UNIQUE des portefeuilles adaptatifs arrêtés (état complet, journal, positions virtuelles
+        figées, dernières valeurs, historique des valeurs, résumé de l'apprentissage). L'archive n'est déclarée réussie
+        qu'après RELECTURE et comparaison ; les données d'origine ne sont jamais effacées. En cas d'échec : statut
+        « echec » publié, alerte, nouvelle tentative au cycle suivant. Ne touche jamais au portefeuille principal."""
+        statut = self.db.kv_get("archive_adaptatifs_statut") or {}
+        if statut.get("statut") == "reussi":
+            return True
+        now = self.clock.now_ms()
         try:
-            if self.db.kv_get("archive_adaptatifs"):
-                return
             etat = (self.db.kv_get("observateurs_etat") or {}).get("adaptatif")
-            hf = (self.db.kv_get("haute_frequence") or {}).get("adaptatif")
+            hf = getattr(self, "_hf_adaptatif_conserve", None) or (self.db.kv_get("haute_frequence") or {}).get("adaptatif")
+            self._hf_adaptatif_conserve = hf          # republié tel quel tant que l'archive n'est pas confirmée
             if not etat and not hf:
-                return
-            now = self.clock.now_ms()
-            app = [dict(r) for r in self.db.q(
-                "SELECT cle, COUNT(*) n, AVG(resultat) moyenne_nette, SUM(resultat > 0) gagnants, MIN(ts) premier_ms, "
-                "MAX(ts) dernier_ms FROM apprentissage WHERE source='adaptatif' GROUP BY cle ORDER BY n DESC")]
-            self.db.kv_set("archive_adaptatifs", {
-                "arrete_ms": now, "raison": "PATCH 15 : portefeuilles adaptatifs supprimés à la demande du propriétaire",
-                "etat": etat, "derniere_publication": hf, "courbes": self.db.kv_get("adaptatif_courbes"),
-                "apprentissage": app,
-                "note": "portefeuilles VIRTUELS : positions figées à l'arrêt (jamais vendues ni transférées) ; aucun "
-                        "euro virtuel n'a été versé au portefeuille principal"}, now)
-            log.info("portefeuilles adaptatifs archivés", extra={"data": {"cles_apprentissage": len(app)}})
-        except Exception:  # noqa: BLE001 — l'archivage ne doit jamais empêcher le démarrage ; réessayé au suivant
-            log.warning("archivage des portefeuilles adaptatifs différé", exc_info=True)
+                self.db.kv_set("archive_adaptatifs_statut", {"statut": "sans_objet", "ts": now,
+                                                              "note": "aucune donnée des portefeuilles adaptatifs"}, now)
+                return True
+            existante = self.db.kv_get("archive_adaptatifs")
+            if not existante:
+                app = [dict(r) for r in self.db.q(
+                    "SELECT cle, COUNT(*) n, AVG(resultat) moyenne_nette, SUM(resultat > 0) gagnants, MIN(ts) premier_ms, "
+                    "MAX(ts) dernier_ms FROM apprentissage WHERE source='adaptatif' GROUP BY cle ORDER BY n DESC")]
+                self.db.kv_set("archive_adaptatifs", {
+                    "arrete_ms": now, "raison": "PATCH 15 : portefeuilles adaptatifs supprimés à la demande du propriétaire",
+                    "etat": etat, "derniere_publication": hf, "courbes": self.db.kv_get("adaptatif_courbes"),
+                    "apprentissage": app, "resultats_apprentissage": sum(int(x["n"]) for x in app),
+                    "note": "portefeuilles VIRTUELS : positions figées à l'arrêt (jamais vendues ni transférées) ; aucun "
+                            "euro virtuel n'a été versé au portefeuille principal"}, now)
+            relu = self.db.kv_get("archive_adaptatifs") or {}
+            ligne = self.db.one("SELECT COUNT(*) n FROM apprentissage WHERE source='adaptatif'")
+            n_app = int(ligne["n"]) if ligne else 0
+            if (relu.get("etat") != etat and etat is not None) or (hf is not None and relu.get("derniere_publication") != hf) \
+                    or int(relu.get("resultats_apprentissage", n_app)) > n_app:
+                raise RuntimeError("relecture de l'archive différente des données d'origine")
+            self.db.kv_set("archive_adaptatifs_statut", {"statut": "reussi", "ts": now, "arrete_ms": relu.get("arrete_ms"),
+                                                          "resultats_apprentissage": n_app}, now)
+            self._hf_adaptatif_conserve = None
+            log.info("portefeuilles adaptatifs archivés et vérifiés", extra={"data": {"apprentissage": n_app}})
+            return True
+        except Exception as e:  # noqa: BLE001 — jamais bloquant ; données d'origine conservées, nouvelle tentative
+            n = int(statut.get("tentatives", 0)) + 1
+            try:
+                self.db.kv_set("archive_adaptatifs_statut", {"statut": "echec", "ts": now, "tentatives": n,
+                                                              "erreur": f"{type(e).__name__} : {str(e)[:160]}"}, now)
+                if n == 1 and getattr(self, "notifier", None) is not None:
+                    self.notifier.notify("incident", "Archivage des portefeuilles adaptatifs en échec : données d'origine "
+                                         "conservées, nouvelle tentative automatique", dedup_key="archive-adaptatifs-echec")
+            except Exception:  # noqa: BLE001
+                pass
+            log.warning("archivage des portefeuilles adaptatifs en échec (nouvelle tentative)", exc_info=True)
+            return False
 
     def sauver_apprentissage(self) -> None:
         """Instantané des observateurs (portefeuilles virtuels, positions suivies) + résultats terminés, dédupliqués."""
@@ -1069,6 +1096,8 @@ class Engine:
             persistance.sauver(self.db, self.clock.now_ms(), self.adaptatif, self.sorties_dynamiques, self.anticipation)
         except Exception:  # noqa: BLE001 — jamais bloquant
             log.warning("apprentissage non sauvegardé")
+        if self.adaptatif is None and (self.db.kv_get("archive_adaptatifs_statut") or {}).get("statut") == "echec":
+            self._archiver_adaptatifs()               # PATCH 15 : nouvelle tentative tant que l'archive n'est pas vérifiée
 
     def sauver_evenementiel(self) -> None:
         from dataclasses import asdict
@@ -1193,7 +1222,8 @@ class Engine:
             "evenementiel": self.evenementiel.etat() if self.evenementiel is not None else None,
             "anticipation": self.anticipation.etat() if self.anticipation is not None else None,
             "sorties_dynamiques": self.sorties_dynamiques.etat() if self.sorties_dynamiques is not None else None,
-            "adaptatif": self.adaptatif.etat() if self.adaptatif is not None else None,
+            # PATCH 15 : arrêtés ; tant que l'archive n'est pas vérifiée, la dernière publication d'origine est conservée
+            "adaptatif": self.adaptatif.etat() if self.adaptatif is not None else getattr(self, "_hf_adaptatif_conserve", None),
         }, self.clock.now_ms())
         try:  # PATCH 14 (accueil) : historique des valeurs des portefeuilles virtuels, écrit seulement s'il a changé
             from .strategies import persistance
@@ -1211,7 +1241,7 @@ class Engine:
             params = dict(getattr(strat, "p", {}) or {})
             garder = ("regime", "esperance_nette", "ecart_type", "n_signaux_independants", "cout_aller_retour",
                       "spread_bps", "t_statistique", "taille_reduite", "objectifs", "stop", "minimum_protegeable",
-                      "contrainte_liante", "profil", "fraction_retenue")
+                      "contrainte_liante", "profil", "fraction_retenue", "these", "horizon", "seuil_t", "methode")
             rec = {"mode": mode, "marche": mk, "ts": now, "strategie": p.strategy, "action": p.action,
                    "montant_eur": str(p.amount_quote), "type_ordre": p.order_type, "raisons": list(p.reasons)[-8:],
                    "risque": p.risk, "confiance": p.confidence, "avantage_prudent": p.edge,
@@ -1219,6 +1249,14 @@ class Engine:
                    "sortie": {"max_bougies_1h": params.get("max_bars"), "stop_atr": 2.5, "take_profit_fixe": None}}
             arch = list(self.db.kv_get("positions_ouvertures", []) or [])
             self.db.kv_set("positions_ouvertures", (arch + [json.loads(json.dumps(rec, default=str))])[-300:], now)
+            if p.details.get("these"):   # PATCH 15 : thèse d'investissement conservée DURABLEMENT (comparée après clôture)
+                theses = dict(self.db.kv_get(f"theses_{mode}", {}) or {})
+                theses[f"{mk}|{now}"] = json.loads(json.dumps({**p.details["these"], "ts": now, "montant_eur": str(p.amount_quote)},
+                                                              default=str))
+                self.db.kv_set(f"theses_{mode}", dict(list(theses.items())[-5000:]), now)
+            achats = dict(self.db.kv_get(f"derniers_achats_{mode}", {}) or {})
+            achats[mk] = {"ts": now, "strategie": p.strategy}   # PATCH 15 : règle de renouvellement avant tout rachat
+            self.db.kv_set(f"derniers_achats_{mode}", achats, now)
         except Exception:  # noqa: BLE001
             log.exception("archivage de la décision d'ouverture impossible", extra={"data": {"market": mk}})
 
@@ -1872,6 +1910,10 @@ class Engine:
         scanner = []
         entrees: list[dict[str, Any]] = []
         rt_cost = float(2 * self.fee_taker)
+        # PATCH 15 : seuil statistique corrigé des tests multiples (stratégies × marchés examinés à chaque cycle)
+        from .strategies.cycle import seuil_tests_multiples
+        seuil_t = seuil_tests_multiples(max(1, len(self.decider.strategies) * len(self.states)))
+        derniers_achats = dict(self.db.kv_get(f"derniers_achats_{mode}", {}) or {})
         for mk, st in self.states.items():
             el = check_eligibility(st, self.limits, now, self.s.quote_currency, self.clock_skew_ms)
             ws = self.ws_feed.status(mk, st.best_bid, st.best_ask, now) if self.ws_feed is not None else None
@@ -1890,7 +1932,8 @@ class Engine:
                 # (phase 6 ; l'exécuteur refait ce calcul de façon atomique au contrôle)
                 committed = self._exposure(mode, px) + ex.pending_buy_quote()
                 props = self.decider.evaluate_entry(st.info, st, df, equity, cash, committed, held.get(mk), depth,
-                                                    held_returns=held_rets, profil=profil, filtres=filtres)
+                                                    held_returns=held_rets, profil=profil, filtres=filtres,
+                                                    seuil_t=seuil_t, dernier_achat=derniers_achats.get(mk))
                 pil = self._piliers(mk, df, rt_cost)
                 if pil.get("disponible"):
                     row["piliers"] = {k: pil[k]["lecture"] for k in ("technique", "statistique", "historique")}

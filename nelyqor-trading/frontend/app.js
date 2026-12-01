@@ -975,7 +975,8 @@ const views = {
     <p class="reason">${esc(r.note || "")}</p>
     ${periodesPf()}
     ${(r.portefeuilles || []).map(detailPf).join("")}
-    ${(r.archives || []).length ? `<h2>Archives</h2><div class="card pf-archives"><p class="reason">Portefeuilles adaptatifs <b>virtuels</b> arrêtés${r.archives[0].arrete_ms ? ` le ${esc(dateHeure(r.archives[0].arrete_ms))}` : ""} (PATCH 15). Leurs résultats et leur apprentissage sont conservés ; aucun euro virtuel n'a été transféré au portefeuille principal.</p>
+    ${r.archive_statut && r.archive_statut.statut === "echec" ? `<div class="card"><p class="warn">⚠ Archivage des portefeuilles adaptatifs en échec (${esc(r.archive_statut.erreur || "")}) : leurs données d'origine sont conservées, nouvelle tentative automatique.</p></div>` : ""}
+    ${(r.archives || []).length ? `<h2>Archives</h2><div class="card pf-archives"><p class="reason">Portefeuilles adaptatifs <b>virtuels</b> ${r.archive_statut && r.archive_statut.statut === "reussi" ? "arrêtés et archivés (archive vérifiée)" : "arrêtés"}${r.archives[0].arrete_ms ? ` le ${esc(dateHeure(r.archives[0].arrete_ms))}` : ""} (PATCH 15). Leurs résultats et leur apprentissage sont conservés ; aucun euro virtuel n'a été transféré au portefeuille principal.</p>
       ${r.archives.map((a) => `<details><summary>${esc(a.nom)} — ${eur(a.valeur_eur)} (${varTxt(a.resultat_eur, a.rendement)}) · ${esc(a.operations ?? 0)} opération(s)</summary>${detailPf(a)}</details>`).join("")}</div>` : ""}
     <p class="mute">${esc(r.source || "")}</p>`;
   },

@@ -635,7 +635,8 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
             "transactions": fills, "valorisation_perimee": bool(pf.get("valorisation_perimee")),
             "points": [[p["t"], p["v"]] for p in cb["points"]], "frais_eur": pf["frais_eur"]}
         # PATCH 15 : portefeuilles adaptatifs ARRÊTÉS et archivés — consultables à part, hors du total et du graphique
-        arch = database.kv_get("archive_adaptatifs") or {}
+        arch_statut = database.kv_get("archive_adaptatifs_statut") or {}
+        arch = (database.kv_get("archive_adaptatifs") or {}) if arch_statut.get("statut") == "reussi" else {}
         hf = (arch.get("derniere_publication") if arch else (database.kv_get("haute_frequence") or {}).get("adaptatif")) or {}
         cs = (arch.get("courbes") if arch else database.kv_get("adaptatif_courbes")) or {}
         debut_c = (cs.get("courbes") or {})
@@ -688,6 +689,7 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         total = sum((D(str(v)) for v in vals), D(0)) if all(v is not None for v in vals) else None
         cap = sum((D(x["capital_initial_eur"]) for x in tous), D(0))
         return {"periode": periode, "mode": mode, "maintenant_ms": now, "portefeuilles": tous, "archives": archives,
+                "archive_statut": {k: arch_statut.get(k) for k in ("statut", "ts", "tentatives", "erreur")} if arch_statut else None,
                 "total": {"capital_initial_eur": str(cap), "valeur_eur": None if total is None else str(total.quantize(D("0.01"))),
                           "resultat_eur": None if total is None else str((total - cap).quantize(D("0.01"))),
                           "rendement": None if total is None or cap <= 0 else str(((total - cap) / cap).quantize(D("0.000001"))),
