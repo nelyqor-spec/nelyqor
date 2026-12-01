@@ -347,7 +347,7 @@ def test_api_inscription_defi_unique_et_relais(tmp_path, monkeypatch):
     assert _commandes(s)[-1][0] == "passkey_enroll" and _commandes(s)[-1][1]["password_ok"] is True
     # le moteur a inscrit la clé : la copie d'affichage la publie (simulée ici)
     from backend.storage.db import Database
-    Database(s.db_path).kv_set("passkeys", [au.entree(CMD_KEY)])
+    Database(s.display_file).kv_set("passkeys", [au.entree(CMD_KEY)])
     d = c.get("/api/passkeys/defi").json()
     assert d["cles"] == [au.id]
     a = {**autorisation("installer", defi_api=d["defi"], commit="c" * 40), "ts": int(time.time() * 1000)}
