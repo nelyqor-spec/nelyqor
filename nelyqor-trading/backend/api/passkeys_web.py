@@ -54,9 +54,13 @@ class PasskeysWeb:
 
         from webauthn import generate_registration_options, options_to_json
         from webauthn.helpers.cose import COSEAlgorithmIdentifier
-        from webauthn.helpers.structs import (AttestationConveyancePreference, AuthenticatorSelectionCriteria,
-                                              PublicKeyCredentialDescriptor, ResidentKeyRequirement,
-                                              UserVerificationRequirement)
+        from webauthn.helpers.structs import (
+            AttestationConveyancePreference,
+            AuthenticatorSelectionCriteria,
+            PublicKeyCredentialDescriptor,
+            ResidentKeyRequirement,
+            UserVerificationRequirement,
+        )
         rp, _ = config()
         if not rp:
             raise ValueError("domaine non configuré (NELYQOR_DOMAIN) : clés d'accès indisponibles")

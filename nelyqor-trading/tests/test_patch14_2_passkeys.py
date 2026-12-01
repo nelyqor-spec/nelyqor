@@ -266,8 +266,8 @@ def test_recuperation_serveur_revocation_moteur_et_hote(tmp_path):
     cx.execute("INSERT INTO kv VALUES('passkeys', ?, 0)", (json.dumps([au.entree(CMD_KEY)]),))
     cx.commit()
     cx.close()
-    env = {**os.environ, "NELYQOR_DB_PATH": str(db), "NELYQOR_MAJ_DIR": str(tmp_path / "maj")}
-    run = lambda *a: subprocess.run(["python3", "scripts/passkeys_admin.py", *a], env=env, capture_output=True, text=True,  # noqa: E731
+    envir = {**os.environ, "NELYQOR_DB_PATH": str(db), "NELYQOR_MAJ_DIR": str(tmp_path / "maj")}
+    run = lambda *a: subprocess.run(["python3", "scripts/passkeys_admin.py", *a], env=envir, capture_output=True, text=True,  # noqa: E731
                                     cwd=P.__file__.rsplit("/backend/", 1)[0], timeout=60)
     assert au.id in run("lister").stdout
     assert "1 clé(s) révoquée(s)" in run("revoquer", "tout").stdout

@@ -845,9 +845,8 @@ class Engine:
     def _verify_passkey(self, payload: dict[str, Any], actions: set[str]) -> tuple[str | None, dict[str, Any]]:
         """Vérification INDÉPENDANTE (moteur) d'une autorisation Face ID : clé inscrite par la phrase du propriétaire,
         défi lié à l'action et au commit, origine, RP ID, vérification de l'utilisateur, signature, anti-rejeu."""
-        from .core.passkey import verifier_assertion
+        from .core.passkey import _d, verifier_assertion
 
-        from .core.passkey import _d
         pk = _d(payload.get("passkey"))
         rp, origine = self._passkey_cfg()
         reg = list(self.db.kv_get("passkeys", []) or [])
