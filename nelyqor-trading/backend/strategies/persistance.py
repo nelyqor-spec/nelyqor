@@ -133,7 +133,12 @@ def publier_courbes(db: Any, now: int, adaptatif: Any, deja: int) -> int:
 
 def sauver(db: Any, now: int, adaptatif: Any, sorties: Any, anticipation: Any) -> None:
     """Instantané de l'état + résultats terminés des sorties dynamiques et de l'anticipation (dédupliqués)."""
-    db.kv_set(CLE_KV, instantane(adaptatif, sorties, anticipation), now)
+    snap = instantane(adaptatif, sorties, anticipation)
+    if adaptatif is None:   # PATCH 15 : portefeuilles adaptatifs ARRÊTÉS — leur dernier état est conservé tel quel
+        prec = db.kv_get(CLE_KV) or {}
+        if isinstance(prec, dict) and prec.get("adaptatif") is not None:
+            snap["adaptatif"] = prec["adaptatif"]
+    db.kv_set(CLE_KV, snap, now)
     if sorties is not None:
         for c in sorties.comparaisons:
             enregistrer(db, "sorties_dynamiques", f"{c['cle']}|{c['ts']}", c.get("strategie") or "?", c["cle"].split("|")[-1],

@@ -43,7 +43,10 @@ def _json(x: Any, defaut: Any) -> Any:
 
 
 def _cumuls(p: dict[str, Any]) -> None:
-    """Totaux d'une position à partir de ses exécutions (Decimal)."""
+    """Totaux d'une position à partir de ses exécutions (Decimal), au COÛT MOYEN COURANT — exactement la méthode du
+    journal comptable (backend/accounting/ledger.py) : chaque vente sort au coût moyen du moment (frais d'achat
+    compris) ; un achat ultérieur ne modifie JAMAIS rétroactivement le coût des quantités déjà vendues (PATCH 15).
+    Le résultat de chaque vente est inscrit sur l'exécution (`resultat_realise_eur`)."""
     a = [e for e in p["executions"] if e["sens"] == "achat"]
     v = [e for e in p["executions"] if e["sens"] == "vente"]
     qa = sum((D(e["quantite"]) for e in a if e["quantite"] is not None), Decimal(0))
@@ -52,29 +55,51 @@ def _cumuls(p: dict[str, Any]) -> None:
     rec = sum((D(e["montant_eur"]) for e in v if e["montant_eur"] is not None), Decimal(0))
     fa = sum((D(e["frais_eur"]) for e in a if e["frais_eur"] is not None), Decimal(0))
     fv = sum((D(e["frais_eur"]) for e in v if e["frais_eur"] is not None), Decimal(0))
-    complet = all(e["montant_eur"] is not None and e["frais_eur"] is not None for e in p["executions"])
+    complet = all(e["montant_eur"] is not None and e["frais_eur"] is not None and e["quantite"] is not None
+                  for e in p["executions"])
+    qte, cout, realise, coherent = Decimal(0), Decimal(0), Decimal(0), True
+    if complet:
+        for e in p["executions"]:
+            fq = D(e.get("frais_quantite_base") or 0)                # commission prélevée en jetons (rare)
+            if e["sens"] == "achat":
+                qte += D(e["quantite"]) - fq
+                cout += D(e["montant_eur"]) + (D(e["frais_eur"]) if not fq else 0)
+                continue
+            sortant = D(e["quantite"]) + fq
+            if qte <= 0 or sortant > qte + EPS:
+                coherent = False                                   # vente supérieure à la quantité : jamais complétée
+                break
+            cout_sortant = cout * sortant / qte
+            r = D(e["montant_eur"]) - (D(e["frais_eur"]) if not fq else 0) - cout_sortant
+            e["cout_sortant_eur"], e["resultat_realise_eur"] = _s(cout_sortant), _s(r)
+            realise += r
+            cout -= cout_sortant
+            qte -= sortant
+    ok = complet and coherent
     p.update({"quantite_achetee": _s(qa, "0.00000001"), "quantite_vendue": _s(qv, "0.00000001"),
               "quantite_restante": _s(max(qa - qv, Decimal(0)), "0.00000001"),
               "investi_eur": _s(inv), "recupere_eur": _s(rec), "frais_achat_eur": _s(fa), "frais_vente_eur": _s(fv),
               "frais_eur": _s(fa + fv), "ventes_partielles": sum(1 for e in v if e["nature"] == "vente_partielle"),
-              "achats": len(a), "donnees_completes": complet,
+              "achats": len(a), "donnees_completes": ok,
+              "cout_restant_eur": _s(cout) if ok else None,
               "prix_achat_moyen": _s(inv / qa, "0.00000001") if qa > 0 else None,
               "prix_vente_moyen": _s(rec / qv, "0.00000001") if qv > 0 else None})
+    if not coherent:
+        avant = str(p.get("note") or "")
+        p["note"] = (avant + " ; " if avant else "") + "vente supérieure à la quantité détenue dans le journal : résultat non calculable"
     if p["statut"] == "vendu":
-        res = rec - inv - fa - fv if complet else None
+        res = realise if ok else None
         p["resultat_net_eur"] = _s(res)
-        p["rendement"] = _s(res / inv, "0.000001") if res is not None and inv > 0 else None
+        p["rendement"] = _s(res / (inv + fa), "0.000001") if res is not None and inv + fa > 0 else None
         p["duree_ms"] = (p["cloture_ms"] - p["ouverture_ms"]) if p.get("cloture_ms") and p.get("ouverture_ms") else None
     else:
-        # réalisé des ventes partielles (coût moyen, frais d'achat au prorata) ; latent sur la quantité restante
-        cout_u = (inv + fa) / qa if qa > 0 else None
-        p["resultat_realise_eur"] = _s(rec - fv - cout_u * qv) if cout_u is not None and qv > 0 else ("0.0000" if qv == 0 else None)
-        px, reste = p.get("prix_actuel"), max(qa - qv, Decimal(0))
-        if px is not None and cout_u is not None:
-            val = reste * D(px)
-            lat = val - cout_u * reste
+        p["resultat_realise_eur"] = _s(realise) if ok else None
+        px = p.get("prix_actuel")
+        if px is not None and ok and qte > 0:
+            val = qte * D(px)
+            lat = val - cout
             p["valeur_actuelle_eur"], p["resultat_latent_eur"] = _s(val), _s(lat)
-            p["rendement_latent"] = _s(lat / (cout_u * reste), "0.000001") if reste > 0 and cout_u > 0 else None
+            p["rendement_latent"] = _s(lat / cout, "0.000001") if cout > 0 else None
         else:
             p["valeur_actuelle_eur"] = p["resultat_latent_eur"] = p["rendement_latent"] = None
 
@@ -98,7 +123,8 @@ def _raison_vente(decisions: list[Any], intent: Any, mk: str, ts: int) -> list[s
 
 
 def principal(db: Any, mode: str) -> list[dict[str, Any]]:
-    fills = db.q("SELECT id, intent_id, ts, market, side, amount, price, fee_eur FROM fills WHERE mode=? ORDER BY ts, id", (mode,))
+    fills = db.q("SELECT id, intent_id, ts, market, side, amount, price, fee, fee_currency, fee_eur FROM fills "
+                 "WHERE mode=? ORDER BY ts, id", (mode,))
     intents = {r["id"]: r for r in db.q("SELECT id, order_type, strategy FROM intents WHERE mode=?", (mode,))}
     decisions = db.q("SELECT ts, market, strategy, action, reasons FROM decisions WHERE mode=? AND accepted=1 AND "
                      "hypothetical=0 AND action IN ('acheter','vendre') ORDER BY ts", (mode,))
@@ -131,9 +157,11 @@ def principal(db: Any, mode: str) -> list[dict[str, Any]]:
             r, strat = _raison_achat(ouvertures, decisions, mk, int(f["ts"]))
             p = cur[mk] = {"id": f"p-{f['id']}", "portefeuille": "principal", "marche": mk, "statut": "en_cours",
                            "ouverture_ms": int(f["ts"]), "cloture_ms": None, "qte": Decimal(0), "executions": [],
+                           "intent_ouverture": f["intent_id"],
                            "strategie": strat or (it["strategy"] if it else None)}
         avant = p["qte"]
-        p["qte"] = avant + a if f["side"] == "buy" else avant - a
+        fq = D(f["fee"]) if f["fee_currency"] == mk.split("-")[0] and f["fee"] else Decimal(0)   # commission en jetons
+        p["qte"] = avant + a - fq if f["side"] == "buy" else avant - a - fq
         if f["side"] == "buy":
             nature = "ouverture" if avant <= EPS else "renfort"
             raisons = _raison_achat(ouvertures, decisions, mk, int(f["ts"]))[0]
@@ -142,7 +170,8 @@ def principal(db: Any, mode: str) -> list[dict[str, Any]]:
             raisons = _raison_vente(decisions, it, mk, int(f["ts"]))
         p["executions"].append({"id": f["id"], "ts": int(f["ts"]), "sens": "achat" if f["side"] == "buy" else "vente",
                                 "nature": nature, "quantite": str(a), "prix": str(px), "montant_eur": _s(a * px),
-                                "frais_eur": None if f["fee_eur"] in (None, "") else str(D(f["fee_eur"])), "raisons": raisons})
+                                "frais_eur": None if f["fee_eur"] in (None, "") else str(D(f["fee_eur"])), "raisons": raisons,
+                                "frais_quantite_base": str(D(f["fee"])) if f["fee_currency"] == mk.split("-")[0] and f["fee"] else None})
         if p["qte"] <= EPS:
             p["statut"], p["cloture_ms"] = "vendu", int(f["ts"])
             p.pop("qte")
@@ -155,7 +184,34 @@ def principal(db: Any, mode: str) -> list[dict[str, Any]]:
         p["prix_actuel"], p["prix_actuel_ms"] = x.get("prix"), x.get("ms")
         _cumuls(p)
         out.append(p)
+    _theses(db, mode, out)
     return out
+
+
+def _theses(db: Any, mode: str, positions: list[dict[str, Any]]) -> None:
+    """PATCH 15 : thèse enregistrée avant l'achat, comparée au résultat réel après la clôture."""
+    from ..portfolio import these as T
+
+    theses = db.kv_get(f"theses_{mode}", {}) or {}
+    if not theses:
+        return
+    for p in positions:
+        t = T.trouver(theses, p["marche"], p.get("ouverture_ms"), p.get("intent_ouverture"))
+        if t is None:
+            continue
+        if p.get("statut") == "vendu":
+            r = p.get("rendement")
+            duree = (p["cloture_ms"] - p["ouverture_ms"]) if p.get("cloture_ms") and p.get("ouverture_ms") else None
+            p["these"] = T.comparer(t, None if r is None else float(r), duree)
+        else:
+            p["these"] = {"prevision": T.comparer(t, None, None)["prevision"],
+                          "note": "position en cours : comparaison après la clôture"}
+
+
+def bilan_theses(positions: list[dict[str, Any]]) -> dict[str, Any]:
+    from ..portfolio import these as T
+
+    return T.bilan([p["these"] for p in positions if p.get("statut") == "vendu" and p.get("these")])
 
 
 # ------------------------------------------------------------------ portefeuilles adaptatifs (virtuels)
@@ -169,7 +225,10 @@ def adaptatif(db: Any, nom: str) -> list[dict[str, Any]]:
                 "('decision_acheter','decision_racheter','decision_vendre') ORDER BY ts, id", (f"adaptatif/{nom}",))
     etat = ((db.kv_get("observateurs_etat") or {}).get("adaptatif") or {}).get("portefeuilles", {}).get(nom) or {}
     journal = {(r.get("marche"), int(r.get("t_vente") or 0)): r for r in etat.get("journal") or []}
-    hf = (((db.kv_get("haute_frequence") or {}).get("adaptatif") or {}).get("portefeuilles") or {}).get(nom) or {}
+    ok = (db.kv_get("archive_adaptatifs_statut") or {}).get("statut") == "reussi"
+    arch = (db.kv_get("archive_adaptatifs") or {}) if ok else {}   # PATCH 15 : arrêtés -> dernier état archivé ET vérifié
+    src = arch.get("derniere_publication") if arch else (db.kv_get("haute_frequence") or {}).get("adaptatif")
+    hf = ((src or {}).get("portefeuilles") or {}).get(nom) or {}
     strat = "Trading adaptatif à court terme — OBSERVATION (portefeuille virtuel, aucun ordre)"
     from ..strategies.adaptative import FRAIS_TAKER as C  # taux de frais de l'observateur (constant)
     c = Decimal(str(C))
@@ -258,6 +317,8 @@ def adaptatif(db: Any, nom: str) -> list[dict[str, Any]]:
                              "quantite": None if qte is None else str(qte), "prix": None if q.get("entree") is None else str(q["entree"]),
                              "montant_eur": _s(D(montant) - fa) if fa is not None else None,
                              "frais_eur": _s(fa) if fa is not None else None, "raisons": b.get("raisons")}]}
+        if arch:
+            p["note"] = "position virtuelle figée à l'arrêt du portefeuille (PATCH 15) : jamais vendue ni transférée"
         _cumuls(p)
         out.append(p)
     return out

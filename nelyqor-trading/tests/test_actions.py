@@ -6,6 +6,8 @@ import numpy as np
 import pandas as pd
 
 from backend.portfolio.actions import ActionEstimate, best_action, compare_entry, compare_exit, realloc_gain
+from backend.strategies.base import Signals
+from backend.strategies.cycle import Regles
 
 H = 3_600_000
 
@@ -23,13 +25,14 @@ def test_limit_requires_trade_through_and_captures_adverse_selection():
     blocks = []
     for k in range(60):
         if k % 2 == 0:
-            blocks += [100, 101, 102, 103, 104, 105]  # hausse : seul le marché en profite
+            blocks += [100, 102, 104, 106, 108, 110]  # hausse : seul le marché en profite (PATCH 15 : amplitude > coûts du cycle complet)
         else:
             blocks += [100, 99.0, 98.0, 97.5, 97.0, 96.5]  # baisse : le limité se remplit... dans une baisse
     df = frame(blocks)
     entry = np.zeros(len(df), bool)
     entry[::6] = True
-    acts = {a.action: a for a in compare_entry(df, entry, horizon=4, limit_offset=0.001, ttl=2)}
+    sg = Signals(entry, np.zeros(len(df), bool), np.ones(len(df)), 4)
+    acts = {a.action: a for a in compare_entry(df, sg, Regles(decalage_limite=0.001, ttl=2, stop_atr=50))}
     lim, mkt = acts["acheter_limite"], acts["acheter_marche"]
     assert 0.3 < lim.details["taux_remplissage"] < 0.7  # rempli seulement sur les baisses
     assert lim.details["esperance_si_rempli"] < 0 < mkt.esperance  # sélection adverse visible
@@ -39,7 +42,8 @@ def test_no_edge_means_stay_in_euros():
     rng = np.random.default_rng(0)
     df = frame(100 * np.exp(np.cumsum(rng.normal(0, 0.01, 3000))))
     entry = rng.random(3000) < 0.05
-    assert best_action(compare_entry(df, entry, horizon=6)).action == "attendre_en_euros"
+    sg = Signals(entry, np.zeros(len(df), bool), np.ones(len(df)), 6)
+    assert best_action(compare_entry(df, sg, Regles())).action == "attendre_en_euros"
 
 
 def test_exit_and_partial():

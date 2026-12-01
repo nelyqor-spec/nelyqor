@@ -114,25 +114,19 @@ def test_api_portefeuilles_une_requete_cumul_reel_et_comptabilites_separees(tmp_
     for per in ("1h", "24h", "7j", "1m", "max"):
         assert c.get(f"/api/portefeuilles?periode={per}").status_code == 200
     d = c.get("/api/portefeuilles?periode=24h").json()
-    p, a5, a1 = d["portefeuilles"]
-    assert [x["cle"] for x in d["portefeuilles"]] == ["principal", "500", "100"]
-    assert d["total"]["capital_initial_eur"] == "1100.0" or Decimal(d["total"]["capital_initial_eur"]) == 1100
+    # PATCH 15 : portefeuille principal SEUL ; les adaptatifs (virtuels) sont archivés, hors du total et du graphique
+    (p,) = d["portefeuilles"]
+    a5, a1 = d["archives"]
+    assert p["cle"] == "principal" and [a5["cle"], a1["cle"]] == ["500", "100"] and a5["archive"]
+    assert Decimal(d["total"]["capital_initial_eur"]) == Decimal(p["capital_initial_eur"]) == 500
     assert d["mode"] == "simulation" and "portfolio" not in d                 # pas de doublon de /api/portfolio
     assert p["disponible_eur"] == "400" and p["investi_eur"] == "100"
-    assert Decimal(d["total"]["valeur_eur"]) == Decimal(p["valeur_eur"]) + Decimal(a5["valeur_eur"]) + Decimal(a1["valeur_eur"])
-    # cumul : seulement là où les trois valeurs réelles existent (pas avant le démarrage des virtuels)
-    cum = d["total"]["points"]
-    debut_virtuels = min(x[0] for x in a5["points"])
-    assert cum and cum[0][0] >= debut_virtuels and d["total"]["depuis_ms"] == cum[0][0]
-    vp = {t: Decimal(str(v)) for t, v in p["points"]}
-    def der(pts, t):
-        return Decimal(str([x for x in pts if x[0] <= t][-1][1]))
-
-    for t, v in cum:
-        assert Decimal(v) == (vp[t] + der(a5["points"], t) + der(a1["points"], t)).quantize(Decimal("0.01"))
+    assert Decimal(d["total"]["valeur_eur"]) == Decimal(p["valeur_eur"]).quantize(Decimal("0.01"))   # aucun transfert
+    assert [[t, Decimal(v)] for t, v in d["total"]["points"]] == [[t, Decimal(str(v)).quantize(Decimal("0.01"))]
+                                                                  for t, v in p["points"]]
     reels = {float(x) + k for x in ("500", "100") for k in range(3)}
-    assert {x[1] for x in a5["points"] + a1["points"]} <= reels               # aucune valeur inventée
-    assert a5["debut_ms"] and a5["debut_note"] and "fictifs" in d["note"].lower()
+    assert {x[1] for x in a5["points"] + a1["points"]} <= reels               # archives : valeurs réelles seulement
+    assert a5["debut_ms"] and a5["debut_note"] and "archivés" in d["note"]
 
 
 @pytest.mark.skipif(NODE is None, reason="node absent")
@@ -154,7 +148,7 @@ console.log(JSON.stringify({ n: g.pts.length, min: Math.min(...ys), max: Math.ma
 def test_frontend_accueil_portefeuilles():
     js = (FE / "app.js").read_text()
     assert "api(`/api/portefeuilles?periode=" in js and "api(`/api/portfolio/courbe" not in js.split("async accueil()")[1].split("async ")[0]
-    assert "fictifs et indépendants" in js and "Capital initial cumulé" in js and "async portefeuilles()" in js
+    assert "Archives" in js and "Capital initial" in js and "async portefeuilles()" in js
     for k in ("Capital disponible", "Montant investi", "Gains et pertes", "Cryptomonnaies détenues", "Historique des transactions", "Stratégie", "Démarrage"):
         assert k in js, k
     ui = (FE / "ui.js").read_text()

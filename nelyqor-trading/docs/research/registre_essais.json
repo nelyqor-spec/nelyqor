@@ -1,0 +1,13 @@
+{
+  "note": "Registre des essais de stratégies et des périodes déjà CONSULTÉES (PATCH 15). Une période consultée n'est plus jamais présentée comme inédite ; le nombre cumulé d'essais sert au ratio de Sharpe dégonflé.",
+  "essais_cumules": 15,
+  "etudes": [
+    {"nom": "etude_patch15 (15c)", "commit": "127460e", "date": "2026-12-01", "essais": 15,
+     "marches": ["BTC-EUR", "ETH-EUR", "SOL-EUR", "XRP-EUR", "ADA-EUR", "DOGE-EUR", "LTC-EUR", "DOT-EUR", "LINK-EUR", "AVAX-EUR"]}
+  ],
+  "periodes_consultees": [
+    {"debut": "historique complet disponible", "fin": "2026-12-01", "unites": ["15m", "1h", "1d"],
+     "detail": "construction, validation ET période finale de l'étude 15c ont été examinées : toutes sont désormais consultées"}
+  ],
+  "prospectif_depuis": "2026-12-02T00:00:00Z"
+}

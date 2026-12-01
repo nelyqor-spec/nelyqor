@@ -91,11 +91,12 @@ const pfDemo = (cle, nom, sous, cap, amp, k) => {
     suivi_depuis_ms: pts[0][0], strategie: cle === "principal" ? "Stratégie actuelle (démo)" : "Trading adaptatif — observation (démo)", positions: [], transactions: [], operations: 0, points: pts };
 };
 const pfs = [pfDemo("principal", "Principal", "Stratégie actuelle", 500, 0.006, 7), pfDemo("500", "Adaptatif 500", "Trading court terme", 500, 0.008, 5), pfDemo("100", "Adaptatif 100", "Petit capital", 100, 0.009, 6)];
-const totPts = pfs[0].points.map((x, i) => [x[0], +(pfs.reduce((a, p) => a + p.points[i][1], 0)).toFixed(2)]);
+const totPts = pfs[0].points;   // PATCH 15 : portefeuille principal seul ; adaptatifs archivés
 const totV = totPts.at(-1)[1];
-data["/api/portefeuilles"] = { periode: "24h", mode: "simulation", portefeuilles: pfs,
-  total: { capital_initial_eur: "1100", valeur_eur: String(totV), resultat_eur: (totV - 1100).toFixed(2), rendement: (totV / 1100 - 1).toFixed(6), points: totPts, depuis_ms: totPts[0][0] },
-  note: "DÉMO : trois portefeuilles fictifs et indépendants (chiffres inventés pour l'aperçu).", source: "démo : données fictives" };
+data["/api/portefeuilles"] = { periode: "24h", mode: "simulation", portefeuilles: pfs.slice(0, 1),
+  archives: pfs.slice(1).map((a) => ({ ...a, archive: true, arrete_ms: now - 3600e3 })),
+  total: { capital_initial_eur: "500", valeur_eur: String(totV), resultat_eur: (totV - 500).toFixed(2), rendement: (totV / 500 - 1).toFixed(6), points: totPts, depuis_ms: totPts[0][0] },
+  note: "DÉMO : portefeuille principal fictif ; portefeuilles adaptatifs archivés (chiffres inventés pour l'aperçu).", source: "démo : données fictives" };
 
 
 // PATCH 14.1 — historique de DÉMONSTRATION (fictif, étiqueté) : une position vendue, une en cours
@@ -121,6 +122,14 @@ export function DEMO(path) {
     return Promise.resolve({ ...r, periode: q.get("periode") }); }
   if (path === "/api/positions/cloturees") return Promise.resolve({ positions: [] });
   if (path.startsWith("/api/positions/")) return Promise.resolve(structuredClone(POS));
+  if (path === "/api/ia/recherche") return Promise.resolve({ analyse: { marches: {} }, apprentissage: [], observations: { total: 0, avec_issue: 0, refusees: 0 }, strategies_autorisees: [], etudes: null, note: "Mode démonstration." });
+  if (path.startsWith("/api/graphique/")) { // PATCH 15b : courbe DÉMO explicitement étiquetée (aucune donnée de marché)
+    const q = new URLSearchParams(path.split("?")[1] || ""), u = q.get("unite") || "1d", pas = { "15m": 9e5, "1h": 36e5, "4h": 144e5, "1d": 864e5 }[u];
+    const t0 = Math.floor(Date.now() / pas) * pas - 400 * pas, bs = [];
+    for (let i = 0; i < 400; i++) { const p = 100 + 20 * Math.sin(i / 25) + i / 20; bs.push([t0 + i * pas, p, p * 1.012, p * 0.988, p * 1.004, 1000 + 400 * Math.abs(Math.sin(i / 7))]); }
+    return Promise.resolve({ marche: decodeURIComponent(path.split("/")[3].split("?")[0]), unite: u, devise: "EUR", disponible: true, bougies: bs,
+      source: "DÉMONSTRATION — données fictives, aucune valeur de marché", historique_complet: true, plus_ancien_disponible: false, niveaux: { supports: [], resistances: [], methode: "démo" }, note: "Mode démonstration." });
+  }
   if (path.startsWith("/api/robot/piliers/")) return Promise.resolve(structuredClone(PIL));
   if (path.startsWith("/api/control/")) return Promise.resolve({ ok: false, reasons: ["mode démo : aucune commande n'est envoyée"] });
   if (path.startsWith("/api/compte/")) return Promise.reject(new Error("mode démo : aucun réglage de sécurité n'est modifié"));

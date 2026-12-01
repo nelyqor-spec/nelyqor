@@ -372,7 +372,10 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
             raise HTTPException(400, "période inconnue")
         first = database.one("SELECT MIN(ts) t FROM equity_snapshots WHERE mode=?", (mode,))
         start = now - dur if dur else int((first or {"t": None})["t"] or now)
-        bucket = max(60_000, (now - start) // COURBE_POINTS)
+        # PATCH 15 : résolution adaptée à la durée RÉELLE des données (un historique plus court que la période ne doit
+        # pas être affiché plus grossièrement en 24 h qu'en 1 h : mêmes instantanés réels, même précision)
+        depuis = max(start, int((first or {"t": None})["t"] or start))
+        bucket = max(60_000, (now - depuis) // COURBE_POINTS)
         rows = database.q("SELECT e.ts, e.equity_eur FROM equity_snapshots e JOIN (SELECT MAX(ts) m FROM equity_snapshots "
                           "WHERE mode=? AND ts>=? GROUP BY ts / ?) x ON e.ts = x.m WHERE e.mode=? ORDER BY e.ts",
                           (mode, start, bucket, mode))
@@ -398,6 +401,45 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         sc = database.kv_get("scanner") or {"ts": None, "rows": []}
         return {"maj": paris_str(sc["ts"]) if sc.get("ts") else None, "rows": sc["rows"],
                 "note": "Scores et estimations non calibrés sauf mention contraire."}
+
+    @app.get("/api/graphique/{market}")
+    def graphique_marche(market: str, unite: str = "1d", fin: int | None = None, n: int = 300,
+                         _: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 15b — bougies longues de N'IMPORTE QUEL marché EUR, servies depuis le magasin du service `graphiques`
+        (volume en LECTURE SEULE) ; le moteur n'est jamais sollicité."""
+        from ..graphiques.lecture import servir
+        from ..graphiques.magasin import Magasin
+
+        if not re.fullmatch(r"[A-Z0-9]{1,15}-EUR", market) or unite not in ("15m", "1h", "4h", "1d"):
+            raise HTTPException(400, "paramètre invalide")
+        return servir(Magasin(os.environ.get("NELYQOR_GRAPHIQUES_DIR", "/graphiques")),
+                      Path(os.environ.get("NELYQOR_GRAPHIQUES_DEMANDES", "/graphiques_demandes")), market, unite, fin, n)
+
+    @app.get("/api/ia/recherche")
+    def ia_recherche(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 15 (contre-expertise) — onglet IA : ce que le robot analyse (chaîne en 12 étapes), ce qu'il apprend
+        (opportunités observées et leur issue), stratégies étudiées / rejetées et résultats RÉELLEMENT démontrés
+        (résumé versionné des études : config/recherche_resultats.json). Rien n'est présenté comme validé s'il ne l'est pas."""
+        etat = database.kv_get("observation_horizons") or {}
+        obs = etat.get("observees") or []
+        an = etat.get("derniere_analyse") or {}
+        try:
+            etudes = json.loads((ROOT / "config" / "recherche_resultats.json").read_text())
+        except (OSError, ValueError):
+            etudes = None
+        return {
+            "analyse": {"ts": an.get("ts"), "duree_s": an.get("duree_s"),
+                        "marches": {m: {"conclusion": x.get("conclusion"), "etapes": x.get("etapes", [])[:12],
+                                        "contexte_long": x.get("contexte_long")}
+                                    for m, x in list((an.get("marches") or {}).items())[:12]}},
+            "apprentissage": etat.get("synthese") or [],
+            "observations": {"total": len(obs), "avec_issue": sum(1 for o in obs if o.get("issue")),
+                             "refusees": sum(1 for o in obs if not o.get("achete"))},
+            "strategies_autorisees": etat.get("strategies_autorisees") or [],
+            "etudes": etudes,
+            "note": "Une stratégie programmée n'est ni opérationnelle ni validée : seules celles listées comme autorisées "
+                    "peuvent investir (aucune actuellement). L'apprentissage est une observation, sans capital engagé.",
+        }
 
     @app.get("/api/actualites")
     def actualites(_: Any = Depends(require_session)) -> dict[str, Any]:
@@ -631,8 +673,11 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
             "positions": [{"marche": m, "quantite": d.get("quantite"), "cout_moyen_eur": d.get("cout_moyen_eur")} for m, d in detail.items()],
             "transactions": fills, "valorisation_perimee": bool(pf.get("valorisation_perimee")),
             "points": [[p["t"], p["v"]] for p in cb["points"]], "frais_eur": pf["frais_eur"]}
-        hf = (database.kv_get("haute_frequence") or {}).get("adaptatif") or {}
-        cs = database.kv_get("adaptatif_courbes") or {}
+        # PATCH 15 : portefeuilles adaptatifs ARRÊTÉS et archivés — consultables à part, hors du total et du graphique
+        arch_statut = database.kv_get("archive_adaptatifs_statut") or {}
+        arch = (database.kv_get("archive_adaptatifs") or {}) if arch_statut.get("statut") == "reussi" else {}
+        hf = (arch.get("derniere_publication") if arch else (database.kv_get("haute_frequence") or {}).get("adaptatif")) or {}
+        cs = (arch.get("courbes") if arch else database.kv_get("adaptatif_courbes")) or {}
         debut_c = (cs.get("courbes") or {})
         dur = COURBE_PERIODES[per]
         adapt: list[dict[str, Any]] = []
@@ -659,8 +704,10 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                 "strategie": "Trading adaptatif à court terme — OBSERVATION (portefeuille virtuel, aucun ordre)",
                 "positions": [{"marche": m, **q} for m, q in ((a or {}).get("positions") or {}).items()],
                 "transactions": list(reversed((a or {}).get("dernieres") or [])), "operations": (a or {}).get("operations"),
-                "frais_eur": None if a is None else str(a.get("frais_eur")), "points": pts, "valeur_ts": (a or {}).get("valeur_ts")})
-        tous = [principal, *adapt]
+                "frais_eur": None if a is None else str(a.get("frais_eur")), "points": pts, "valeur_ts": (a or {}).get("valeur_ts"),
+                "archive": True, "arrete_ms": arch.get("arrete_ms")})
+        tous = [principal]
+        archives, adapt = adapt, []
         # cumul AFFICHÉ (pas une comptabilité) : uniquement aux instants où les TROIS valeurs réelles sont connues
         # (dernière valeur relevée de chaque portefeuille, si elle a moins de 10 min) ; aucun point avant le démarrage
         cumul = []
@@ -680,14 +727,15 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         vals = [x["valeur_eur"] for x in tous]
         total = sum((D(str(v)) for v in vals), D(0)) if all(v is not None for v in vals) else None
         cap = sum((D(x["capital_initial_eur"]) for x in tous), D(0))
-        return {"periode": periode, "mode": mode, "maintenant_ms": now, "portefeuilles": tous,
+        return {"periode": periode, "mode": mode, "maintenant_ms": now, "portefeuilles": tous, "archives": archives,
+                "archive_statut": {k: arch_statut.get(k) for k in ("statut", "ts", "tentatives", "erreur")} if arch_statut else None,
                 "total": {"capital_initial_eur": str(cap), "valeur_eur": None if total is None else str(total.quantize(D("0.01"))),
                           "resultat_eur": None if total is None else str((total - cap).quantize(D("0.01"))),
                           "rendement": None if total is None or cap <= 0 else str(((total - cap) / cap).quantize(D("0.000001"))),
                           "points": cumul, "depuis_ms": cumul[0][0] if cumul else None},
-                "note": ("Portefeuille principal en argent RÉEL ; les deux portefeuilles adaptatifs restent virtuels (aucun ordre). "
-                         if mode == "real" else "Trois portefeuilles FICTIFS et INDÉPENDANTS. ")
-                        + "Le total est une simple somme affichée, leurs comptabilités restent séparées.",
+                "note": ("Portefeuille principal en argent RÉEL." if mode == "real" else "Portefeuille principal FICTIF (simulation).")
+                        + " Les portefeuilles adaptatifs (virtuels) sont arrêtés et archivés : leurs résultats restent consultables,"
+                          " aucun euro virtuel n'a été transféré.",
                 "source": "valeurs réellement enregistrées (instantanés du moteur, relevés par minute des portefeuilles virtuels) — aucun point inventé"}
 
     # ------------------------------------------------------------ PATCH 14.1 : historique des investissements
@@ -725,6 +773,7 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                 "total": len(sel), "suivant": (page + 1) * H.PAGE < len(sel), "positions": [H.resume(p) for p in part],
                 "compteurs": {"en_cours": len(H.filtrer(xs, "en_cours", debut)), "vendus": len(vendus)},
                 "bilan": H.bilan(vendus), "maintenant_ms": now,
+                "bilan_theses": H.bilan_theses(xs) if portefeuille == "principal" else None,
                 "source": "journal enregistré du moteur (aucune valeur inventée ; « — » = non enregistré)"}
 
     @app.get("/api/historique/{portefeuille}/{pid}")

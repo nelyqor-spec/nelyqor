@@ -175,6 +175,7 @@ svg.courbe .mk.sell, .mk-l.sell, .courbe-tip .sell { fill: #f59e0b; color: #f59e
 .mk .px span { font-size: 13px; font-weight: 650; }
 .fav { border: 0; background: none; color: var(--mute); width: 36px; height: 36px; flex: none; display: grid; place-items: center; }
 .fav svg { width: 20px; height: 20px; } .fav.on { color: var(--warn); }
+.mk-graph { width: 34px; height: 34px; flex: none; color: var(--mute); } .mk-graph svg { width: 18px; height: 18px; }
 .details { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
 .tx { display: flex; align-items: center; gap: 12px; padding: 9px 0; }
 .tx + .tx { border-top: 1px solid var(--line); }
@@ -480,3 +481,15 @@ button.card.pf-carte { display: block; width: 100%; text-align: left; color: var
 .inv-legende { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; margin-bottom: 8px; }
 .inv-legende i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 5px; }
 .inv .btn { width: 100%; margin-top: 6px; }
+
+/* PATCH 15 — fiches détaillées : libellés et valeurs ne se chevauchent plus sur un écran étroit */
+.inv-fiche .row, .pf-detail .row { flex-wrap: wrap; row-gap: 2px; }
+.inv-fiche .row > span:first-child, .pf-detail .row > span:first-child { flex: 1 1 55%; overflow-wrap: anywhere; }
+.inv-fiche .row > :last-child, .pf-detail .row > :last-child { flex: 0 1 auto; margin-left: auto; overflow-wrap: anywhere; }
+.inv-op .mute { overflow-wrap: anywhere; line-height: 1.35; }
+.pf-y span { max-width: 58px; overflow: hidden; text-overflow: ellipsis; }
+.inv-tete .amt { flex: none; white-space: nowrap; }
+.inv-tete .amt b { font-size: 15.5px; }
+.inv-tete .grow { flex: 1 1 auto; }
+.inv-l { flex-wrap: wrap; gap: 2px 12px; }
+.pf-archives summary { line-height: 1.4; padding: 6px 0; }
