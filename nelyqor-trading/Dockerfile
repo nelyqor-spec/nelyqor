@@ -11,8 +11,9 @@ COPY frontend ./frontend
 COPY scripts ./scripts
 COPY pyproject.toml .
 # phase 5 : une base par volume (moteur, commandes, affichage, audit API) ; voir compose.yaml
-RUN mkdir -p /engine /commands /display /apidata /state /news /laboratoire \
-    && chown nelyqor /engine /commands /display /apidata /state /news /laboratoire
+# PATCH 15b : /graphiques (service « graphiques »), /graphiques_demandes (écrit par l'API), /demandes (lu par le service)
+RUN mkdir -p /engine /commands /display /apidata /state /news /laboratoire /graphiques /graphiques_demandes /demandes \
+    && chown nelyqor /engine /commands /display /apidata /state /news /laboratoire /graphiques /graphiques_demandes /demandes
 USER nelyqor
 ENV NELYQOR_DB=/engine/engine.db NELYQOR_COMMANDS_DB=/commands/commandes.db NELYQOR_DISPLAY_DB=/display/affichage.db \
     NELYQOR_API_DB=/apidata/api.db

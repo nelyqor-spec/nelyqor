@@ -1084,8 +1084,8 @@ class Engine:
                 if n == 1 and getattr(self, "notifier", None) is not None:
                     self.notifier.notify("incident", "Archivage des portefeuilles adaptatifs en échec : données d'origine "
                                          "conservées, nouvelle tentative automatique", dedup_key="archive-adaptatifs-echec")
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception:  # noqa: BLE001 — notification seulement : l'échec reste journalisé ci-dessous
+                log.warning("notification de l'échec d'archivage impossible", exc_info=True)
             log.warning("archivage des portefeuilles adaptatifs en échec (nouvelle tentative)", exc_info=True)
             return False
 

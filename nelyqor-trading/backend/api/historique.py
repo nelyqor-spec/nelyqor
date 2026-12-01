@@ -183,7 +183,34 @@ def principal(db: Any, mode: str) -> list[dict[str, Any]]:
         p["prix_actuel"], p["prix_actuel_ms"] = x.get("prix"), x.get("ms")
         _cumuls(p)
         out.append(p)
+    _theses(db, mode, out)
     return out
+
+
+def _theses(db: Any, mode: str, positions: list[dict[str, Any]]) -> None:
+    """PATCH 15 : thèse enregistrée avant l'achat, comparée au résultat réel après la clôture."""
+    from ..portfolio import these as T
+
+    theses = db.kv_get(f"theses_{mode}", {}) or {}
+    if not theses:
+        return
+    for p in positions:
+        t = T.trouver(theses, p["marche"], p.get("ouverture_ms"))
+        if t is None:
+            continue
+        if p.get("statut") == "vendu":
+            r = p.get("rendement")
+            duree = (p["cloture_ms"] - p["ouverture_ms"]) if p.get("cloture_ms") and p.get("ouverture_ms") else None
+            p["these"] = T.comparer(t, None if r is None else float(r), duree)
+        else:
+            p["these"] = {"prevision": T.comparer(t, None, None)["prevision"],
+                          "note": "position en cours : comparaison après la clôture"}
+
+
+def bilan_theses(positions: list[dict[str, Any]]) -> dict[str, Any]:
+    from ..portfolio import these as T
+
+    return T.bilan([p["these"] for p in positions if p.get("statut") == "vendu" and p.get("these")])
 
 
 # ------------------------------------------------------------------ portefeuilles adaptatifs (virtuels)

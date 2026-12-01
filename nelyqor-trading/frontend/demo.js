@@ -122,6 +122,13 @@ export function DEMO(path) {
     return Promise.resolve({ ...r, periode: q.get("periode") }); }
   if (path === "/api/positions/cloturees") return Promise.resolve({ positions: [] });
   if (path.startsWith("/api/positions/")) return Promise.resolve(structuredClone(POS));
+  if (path.startsWith("/api/graphique/")) { // PATCH 15b : courbe DÉMO explicitement étiquetée (aucune donnée de marché)
+    const q = new URLSearchParams(path.split("?")[1] || ""), u = q.get("unite") || "1d", pas = { "15m": 9e5, "1h": 36e5, "4h": 144e5, "1d": 864e5 }[u];
+    const t0 = Math.floor(Date.now() / pas) * pas - 400 * pas, bs = [];
+    for (let i = 0; i < 400; i++) { const p = 100 + 20 * Math.sin(i / 25) + i / 20; bs.push([t0 + i * pas, p, p * 1.012, p * 0.988, p * 1.004, 1000 + 400 * Math.abs(Math.sin(i / 7))]); }
+    return Promise.resolve({ marche: decodeURIComponent(path.split("/")[3].split("?")[0]), unite: u, devise: "EUR", disponible: true, bougies: bs,
+      source: "DÉMONSTRATION — données fictives, aucune valeur de marché", historique_complet: true, plus_ancien_disponible: false, niveaux: { supports: [], resistances: [], methode: "démo" }, note: "Mode démonstration." });
+  }
   if (path.startsWith("/api/robot/piliers/")) return Promise.resolve(structuredClone(PIL));
   if (path.startsWith("/api/control/")) return Promise.resolve({ ok: false, reasons: ["mode démo : aucune commande n'est envoyée"] });
   if (path.startsWith("/api/compte/")) return Promise.reject(new Error("mode démo : aucun réglage de sécurité n'est modifié"));

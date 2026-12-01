@@ -402,6 +402,19 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         return {"maj": paris_str(sc["ts"]) if sc.get("ts") else None, "rows": sc["rows"],
                 "note": "Scores et estimations non calibrés sauf mention contraire."}
 
+    @app.get("/api/graphique/{market}")
+    def graphique_marche(market: str, unite: str = "1d", fin: int | None = None, n: int = 300,
+                         _: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 15b — bougies longues de N'IMPORTE QUEL marché EUR, servies depuis le magasin du service `graphiques`
+        (volume en LECTURE SEULE) ; le moteur n'est jamais sollicité."""
+        from ..graphiques.lecture import servir
+        from ..graphiques.magasin import Magasin
+
+        if not re.fullmatch(r"[A-Z0-9]{1,15}-EUR", market) or unite not in ("15m", "1h", "4h", "1d"):
+            raise HTTPException(400, "paramètre invalide")
+        return servir(Magasin(os.environ.get("NELYQOR_GRAPHIQUES_DIR", "/graphiques")),
+                      Path(os.environ.get("NELYQOR_GRAPHIQUES_DEMANDES", "/graphiques_demandes")), market, unite, fin, n)
+
     @app.get("/api/actualites")
     def actualites(_: Any = Depends(require_session)) -> dict[str, Any]:
         """Actualités détectées par le service `news` (refonte graphique), lues sur son volume en LECTURE SEULE.
@@ -734,6 +747,7 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                 "total": len(sel), "suivant": (page + 1) * H.PAGE < len(sel), "positions": [H.resume(p) for p in part],
                 "compteurs": {"en_cours": len(H.filtrer(xs, "en_cours", debut)), "vendus": len(vendus)},
                 "bilan": H.bilan(vendus), "maintenant_ms": now,
+                "bilan_theses": H.bilan_theses(xs) if portefeuille == "principal" else None,
                 "source": "journal enregistré du moteur (aucune valeur inventée ; « — » = non enregistré)"}
 
     @app.get("/api/historique/{portefeuille}/{pid}")

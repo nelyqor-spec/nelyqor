@@ -116,3 +116,22 @@ def test_vente_superieure_a_la_quantite_jamais_completee(tmp_path):
             "VALUES('x',NULL,?, 'ETH-EUR','sell','0.5','110','0.1','EUR','0.1','simulation')", (T0 + 2,))
     xs = H.principal(db, "simulation")
     assert any(p.get("resultat_net_eur") is None and "non" in (p.get("note") or "") for p in xs)
+
+
+def test_these_enregistree_comparee_au_resultat_reel_apres_cloture(tmp_path):
+    db = Database(tmp_path / "t.db")
+    f = [(T0, "ETH-EUR", "buy", "1", "100", "0.25"), (T0 + 3_600_000, "ETH-EUR", "sell", "1", "110", "0.275"),
+         (T0 + 7_200_000, "ETH-EUR", "buy", "1", "100", "0.25")]
+    _ins(db, f)
+    db.kv_set("theses_simulation", {f"ETH-EUR|{T0 - 5_000}": {"ts": T0 - 5_000, "esperance_nette": 0.01,
+                                                              "scenario_defavorable": -0.03, "scenario_favorable": 0.05,
+                                                              "duree_estimee_h": 2, "horizon": "moyen terme"}})
+    xs = H.principal(db, "simulation")
+    vendu = next(x for x in xs if x["statut"] == "vendu")
+    ouvert = next(x for x in xs if x["statut"] == "en_cours")
+    t = vendu["these"]
+    assert t["resultat"]["rendement_net"] == float(vendu["rendement"])
+    assert t["dans_l_intervalle_10_90"] is False and t["lecture"].startswith("hors")   # ≈ +9,2 % > 5 %
+    assert t["ecart_duree_h"] == -1.0
+    assert "these" not in ouvert                    # aucune thèse enregistrée pour le second achat : rien d'inventé
+    assert H.bilan_theses(xs)["theses_cloturees"] == 1

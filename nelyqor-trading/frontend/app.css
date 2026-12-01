@@ -175,6 +175,7 @@ svg.courbe .mk.sell, .mk-l.sell, .courbe-tip .sell { fill: #f59e0b; color: #f59e
 .mk .px span { font-size: 13px; font-weight: 650; }
 .fav { border: 0; background: none; color: var(--mute); width: 36px; height: 36px; flex: none; display: grid; place-items: center; }
 .fav svg { width: 20px; height: 20px; } .fav.on { color: var(--warn); }
+.mk-graph { width: 34px; height: 34px; flex: none; color: var(--mute); } .mk-graph svg { width: 18px; height: 18px; }
 .details { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line); }
 .tx { display: flex; align-items: center; gap: 12px; padding: 9px 0; }
 .tx + .tx { border-top: 1px solid var(--line); }
