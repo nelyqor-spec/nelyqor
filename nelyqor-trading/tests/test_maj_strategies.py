@@ -31,6 +31,7 @@ from backend.market_data.universe import MarketState
 from backend.portfolio import profils as P
 from backend.portfolio.decision import DecisionEngine
 from backend.strategies.base import Signals, Strategy, build_strategies
+from backend.strategies.cycle import Regles, simuler
 from tests.conftest import BTC_RAW, post_command
 from tests.test_resilience import make_engine
 
@@ -241,10 +242,10 @@ def test_trois_piliers_lectures_et_constats():
 def test_filtres_strictement_causaux(nom):
     """Anti-fuite : le masque à la bougie t est identique, que l'on connaisse ou non les bougies suivantes."""
     df = trend_df(1500, drift=0.0, seed=4)
-    ent = EveryK(7).signals(df).entry
-    full = F.masque(nom, df, ent, 24, 0.006)
+    sg = EveryK(7).signals(df)
+    full = F.masque(nom, df, sg, Regles())
     for k in (400, 777, 1200):
-        part = F.masque(nom, df.iloc[:k], ent[:k], 24, 0.006)
+        part = F.masque(nom, df.iloc[:k], Signals(sg.entry[:k], sg.exit[:k], sg.strength[:k], sg.max_bars), Regles())
         assert np.array_equal(full[:k], part), (nom, k)
 
 
@@ -252,17 +253,19 @@ def test_un_filtre_ne_peut_que_retirer_des_entrees():
     df = trend_df(1500, drift=0.0, seed=5)
     for s in build_strategies(load_strategy_params()):
         for f in F.FILTRES:
-            a, b = s.signals(df), F.AvecFiltre(s, f, 0.006).signals(df)
+            a, b = s.signals(df), F.AvecFiltre(s, f).signals(df)
             assert not (b.entry & ~a.entry).any() and np.array_equal(a.exit, b.exit) and a.max_bars == b.max_bars
 
 
 def test_filtre_historique_exige_20_signaux_passes_gagnants():
     df = trend_df(1500, drift=0.001)
-    ent = EveryK(30).signals(df).entry
-    m = F.masque_historique(df, ent, 24, 0.006)
-    # 20e signal (bougie 570) terminé à la clôture 570 + 1 + 24 : rien avant, autorisé ensuite (gagnant)
-    assert not m[:595].any() and m[595] and m[-1]
-    assert not F.masque_historique(trend_df(1500, drift=-0.001), ent, 24, 0.006).any()
+    sg = EveryK(30).signals(df)
+    m = F.masque_historique(df, sg, Regles())
+    # PATCH 15 : issues des CYCLES COMPLETS (mêmes règles que le moteur) ; autorisé seulement à la sortie du 20e cycle
+    cyc = sorted(simuler(df, sg, Regles()), key=lambda x: x["sortie"])
+    x20 = cyc[19]["sortie"]
+    assert not m[:x20].any() and m[x20] and m[-1]
+    assert not F.masque_historique(trend_df(1500, drift=-0.001), sg, Regles()).any()
 
 
 def test_filtre_active_refuse_en_simulation():

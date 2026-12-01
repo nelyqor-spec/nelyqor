@@ -5,7 +5,7 @@ l'avantage net estimé (après frais, spread, probabilité de non-exécution) re
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any
 
@@ -60,29 +60,14 @@ class HeldPosition:
     bars_held: int = 0
 
 
-def forward_outcomes(df: pd.DataFrame, entry: np.ndarray, horizon: int) -> np.ndarray:
-    """Rendements bruts réalisés après les signaux PASSÉS de la règle : achat à l'ouverture t+1, revente à la
-    clôture t+1+horizon. Seuls des signaux NON CHEVAUCHANTS sont retenus (sinon les observations sont
-    dépendantes et l'incertitude est sous-estimée — défaut de la version initiale)."""
-    o = df["open"].to_numpy(dtype=float)
-    c = df["close"].to_numpy(dtype=float)
-    last = len(c) - horizon - 2
-    out = []
-    nxt = 0
-    for i in np.flatnonzero(entry[: max(0, last + 1)]):
-        if i < nxt:
-            continue
-        out.append(c[i + 1 + horizon] / o[i + 1] - 1)
-        nxt = int(i) + horizon + 1
-    return np.asarray(out, dtype=float)
+def nets_cycle(df: pd.DataFrame, sig: Any, regles: Any | None = None, fin: int | None = None) -> np.ndarray:
+    """PATCH 15 (contre-expertise) : UNIQUE méthode d'estimation des issues passées d'une règle — cycles complets
+    (`cycle.simuler`) avec les règles du moteur. Remplace `forward_outcomes` / `expected_edge` (détention fixe), supprimés :
+    deux méthodes contradictoires ne coexistent plus."""
+    from ..strategies.cycle import Regles, simuler
 
-
-def expected_edge(df: pd.DataFrame, signals_entry: np.ndarray, horizon: int) -> tuple[float, float, int]:
-    """Compatibilité : (moyenne, écart-type, n) des issues passées non chevauchantes."""
-    r = forward_outcomes(df, signals_entry, horizon)
-    if len(r) < 5:
-        return 0.0, 1.0, int(len(r))
-    return float(np.mean(r)), float(np.std(r, ddof=1)), int(len(r))
+    return np.asarray([p["net"] for p in simuler(df, sig, regles or Regles(), fin=len(df) - 1 if fin is None else fin)],
+                      dtype=float)
 
 
 # PATCH 2 — poids des scénarios de krach (défaut démontré par le rejeu sur 30 jours réels, 12 marchés, 44 141 fenêtres
@@ -160,7 +145,7 @@ def objectifs_prix(net: np.ndarray, last: float) -> dict[str, Any] | None:
     return {"n": int(len(net)), "pessimiste": round(q10, 5), "median": round(q50, 5), "favorable": round(q75, 5),
             "prix_pessimiste": round(last * (1 + q10), 8), "prix_median": round(last * (1 + q50), 8),
             "prix_favorable": round(last * (1 + q75), 8), "part_gagnante": round(float(np.mean(net > 0)), 3),
-            "note": "issues nettes de frais des signaux passés (horizon de la stratégie, 24 h au plus)"}
+            "note": "issues nettes de frais des cycles complets passés (entrée, stop, invalidation, durée)"}
 
 
 def correlation_haircut(rets: pd.Series, held_returns: dict[str, Any] | None, window: int = 500) -> tuple[float, float]:
@@ -221,7 +206,6 @@ class DecisionEngine:
             sig = s.signals(df)
             if not sig.entry[-1]:
                 continue
-            horizon = min(24, sig.max_bars)        # comparateur d'ordres (marché / limité) : inchangé
             cle = (m.market, s.name, int(df.index[-1]) if len(df.index) else 0, round(float(spread_frac), 5))
             cycles = self._cycles.get(cle)
             if cycles is None:
@@ -297,7 +281,7 @@ class DecisionEngine:
             if filtres:
                 from ..analyse.filtres import refus
 
-                bloques = refus(filtres, df, sig.entry, horizon, rt_cost)
+                bloques = refus(filtres, df, sig, regles)
                 if bloques:
                     p.reasons.append(f"filtre validé {', '.join(bloques)} : entrée refusée")
                     out.append(p)
@@ -353,8 +337,7 @@ class DecisionEngine:
                 out.append(p)
                 continue
             # Comparaison systématique : marché / limité / attendre / rester en euros (espérances nettes historiques)
-            acts = compare_entry(df, sig.entry, horizon, float(self.fee_taker), float(self.fee_maker),
-                                 half_spread=float(spread_frac) / 2, slip=0.001, limit_offset=0.001, ttl=2)
+            acts = compare_entry(df, sig, replace(regles, frais_maker=float(self.fee_maker)), fin=len(df) - 1)
             # PATCH 4 : coefficient de prudence du comparateur = celui du profil (taille pleine : k ; taille réduite :
             # seuil t_min_reduit) ; profil None (réel) : 2, inchangé
             k_cmp = k   # PATCH 15 : même exigence que l'entrée

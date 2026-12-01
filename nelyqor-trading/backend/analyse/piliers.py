@@ -23,7 +23,8 @@ import pandas as pd
 
 from ..features import indicators as ind
 from ..models.regime import classify_regime
-from ..portfolio.decision import forward_outcomes
+from ..portfolio.decision import nets_cycle
+from ..strategies.cycle import Regles
 from ..portfolio.risk import cvar
 
 FAV, NEU, DEF, IND = "favorable", "neutre", "défavorable", "indéterminée"
@@ -145,13 +146,14 @@ def statistique(df: pd.DataFrame) -> dict[str, Any]:
 
 def historique(df: pd.DataFrame, strategies: list[Any], rt_cost: float,
                trades: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-    """Historique PROPRE à la crypto : signaux passés de chaque stratégie (non chevauchants, frais déduits) et
+    """Historique PROPRE à la crypto : cycles complets passés de chaque stratégie (coûts déduits) et
     allers-retours de la simulation sur ce marché."""
     par: list[dict[str, Any]] = []
     actifs: list[str] = []
     for s in strategies:
         sig = s.signals(df)
-        r = forward_outcomes(df, sig.entry, min(24, sig.max_bars)) - rt_cost
+        # PATCH 15 : cycles complets (règles du moteur), coût aller-retour ramené à la même hypothèse que `rt_cost`
+        r = nets_cycle(df, sig, Regles(frais=max(0.0, rt_cost / 2 - 0.0015)))
         row: dict[str, Any] = {"strategie": s.name, "signaux": int(len(r)), "signal_actuel": bool(sig.entry[-1])}
         if len(r):
             row.update({"moyenne_nette": _f(np.mean(r), 5), "part_gagnante": _f(np.mean(r > 0), 3)})

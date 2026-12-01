@@ -2037,7 +2037,8 @@ class Engine:
         (après frais de changement, hystérésis et incertitude) est positif. La vente se fait au cycle suivant
         par manage_positions (stop natif annulé et confirmé d'abord)."""
         from .portfolio.actions import ActionEstimate, pick_reallocation
-        from .portfolio.decision import forward_outcomes
+        from .portfolio.decision import nets_cycle
+        from .strategies.cycle import Regles
 
         n = int(p.details.get("n_signaux_independants") or 0)
         if n < 20 or self.guardian.state not in (State.SIMULATION, State.REAL):
@@ -2051,11 +2052,15 @@ class Engine:
             if strat is None or df is None:
                 continue
             sig = strat.signals(df)
-            rt = float(2 * self.fee_taker)
-            r = forward_outcomes(df, sig.entry, min(24, sig.max_bars)) - rt
+            # PATCH 15 (contre-expertise) : même estimation que l'entrée — cycles complets, coûts déduits (avant : sortie
+            # fictive à 24 h et frais seuls, incomparable avec l'espérance du candidat)
+            r = nets_cycle(df, sig, Regles(frais=float(self.fee_taker)))
             if len(r) >= 20:
                 ests[mk] = ActionEstimate(mk, float(r.mean()), float(r.std(ddof=1) / len(r) ** 0.5), len(r))
-        victim, gain = pick_reallocation(ests, cand, switch_cost=float(4 * self.fee_taker))
+        # coût du changement : vente ANTICIPÉE de la position libérée (frais preneur + demi-écart + glissement) et
+        # rachat à venir de la position libérée si sa thèse reste valable — soit un aller-retour complet en plus
+        rt = Regles(frais=float(self.fee_taker))
+        victim, gain = pick_reallocation(ests, cand, switch_cost=2 * (rt.frais + rt.demi_ecart + rt.glissement))
         if victim:
             self._realloc[mode][victim] = {"au_profit_de": p.market, "gain_borne_basse": gain.borne_basse if gain else None,
                                            "ts": self.clock.now_ms()}
