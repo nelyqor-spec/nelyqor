@@ -96,3 +96,26 @@ def test_trois_parametres_distincts():
     assert (p.selection_min, p.surveillance_min, p.detention_max_min) == (240, 15, 720)
     with pytest.raises(ValueError):
         ParametresHorizon(selection_min=90, surveillance_min=15, detention_max_min=60)
+
+
+def test_tableau_borne_identique_au_calcul_complet():
+    s = source(3000)
+    t = T0 + 2999 * M
+    tab = tableau_horizons(s, 1, t)
+    for h in HORIZONS_MIN:
+        a = agreger(s, h, 1, t)
+        attendu = rendement_log(a, 1)
+        assert tab[h]["rendement"] == (pytest.approx(attendu) if attendu is not None else None)
+        assert tab[h]["trou"] == bool(len(a) and not a["complet"].iloc[-1])
+
+
+def test_tableau_trou_et_doublon_dans_le_dernier_seau():
+    t = T0 + 120 * M
+    trou = tableau_horizons(source(120).drop(index=T0 + 100 * M), 1, t)
+    assert trou[30]["trou"] is True and trou[30]["rendement"] is None
+    assert trou[60]["trou"] is True and trou[1]["rendement"] is not None
+    s = source(120)
+    dup = s.iloc[[115]].copy()
+    dup["close"] = 1.0
+    d = tableau_horizons(pd.concat([s, dup]), 1, t)
+    assert d[5]["trou"] is True and d[30]["trou"] is True    # doublon contradictoire : seau invalide

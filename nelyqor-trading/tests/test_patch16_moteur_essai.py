@@ -151,8 +151,9 @@ async def test_contexte_causal_ne_voit_ni_le_futur_ni_le_non_recu(tmp_path):
     meth = Elan()
     mo, h = _moteur(tmp_path, [meth], n=4, capitaux=(100,))
     await rejouer(mo, h, list(instantanes_historiques(d)))
-    assert meth.vus
-    for t, ts_max, recu_max in meth.vus:
+    vus = mo.bras["elan_100"].methode.vus                     # copie PROPRE au bras (isolation)
+    assert vus and not meth.vus
+    for t, ts_max, recu_max in vus:
         assert ts_max + B <= t and recu_max <= t
     mo.fermer()
 
@@ -226,7 +227,8 @@ def test_departage_deterministe_non_alphabetique():
 async def test_abstention_si_minimum_protegeable_non_atteint(tmp_path):
     insts = list(instantanes_historiques(bougies(4, 80)))
     meth = Elan("large", ecart_stop=0.5)                              # stop à −50 % : 10 € ne suffisent pas
-    mo, h = _moteur(tmp_path, [meth], n=4)
+    # plafond de perte de la protection indépendante élargi pour ce test (sinon il resserre le stop à −8 %)
+    mo, h = _moteur(tmp_path, [meth], n=4, params=ParametresBras(perte_max_protection=D("0.6")))
     await rejouer(mo, h, insts)
     b100, b500 = mo.bras["large_100"], mo.bras["large_500"]
     assert b100.bilan.achats == 0 and b100.bilan.abstentions.get("minimum protégeable non atteint", 0) > 0

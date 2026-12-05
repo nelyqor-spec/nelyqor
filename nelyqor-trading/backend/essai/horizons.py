@@ -99,14 +99,40 @@ def rendement_log(agg: pd.DataFrame, k: int = 1) -> float | None:
 
 def tableau_horizons(source: pd.DataFrame, cadence_source_min: int, t_decision_ms: int,
                      horizons: tuple[int, ...] = HORIZONS_MIN) -> dict[int, dict[str, float | bool | None]]:
-    """État des 21 horizons à l'instant de décision : rendement du dernier seau, disponibilité, trou."""
+    """État des horizons à l'instant de décision : rendement log entre les clôtures des DEUX DERNIERS seaux UTC
+    clôturés (None si l'un est incomplet), et ``trou`` = dernier seau clôturé incomplet. Mêmes règles qu'``agreger``
+    (clôturé ET reçu, doublons rejetés tous les deux, aucune interpolation) ; calcul direct en numpy (testé égal)."""
+    b = cadence_source_min * MINUTE_MS
     out: dict[int, dict[str, float | bool | None]] = {}
+    if source.empty:
+        ts = np.array([], dtype="int64")
+        cl = np.array([], dtype=float)
+    else:
+        idx = source.index.to_numpy().astype("int64")
+        ok = (idx + b <= t_decision_ms) & (source["recu_ms"].to_numpy() <= t_decision_ms)
+        ts, cl = idx[ok], source["close"].to_numpy(float)[ok]
+        u, n = np.unique(ts, return_counts=True)
+        if (n > 1).any():
+            garde = ~np.isin(ts, u[n > 1])
+            ts, cl = ts[garde], cl[garde]
+        ordre = np.argsort(ts, kind="stable")
+        ts, cl = ts[ordre], cl[ordre]
     for h in horizons:
         if not disponible(h, cadence_source_min):
             out[h] = {"disponible": False, "rendement": None, "trou": None}
             continue
-        agg = agreger(source, h, cadence_source_min, t_decision_ms)
-        r = rendement_log(agg, 1)
-        out[h] = {"disponible": True, "rendement": r,
-                  "trou": bool(len(agg) and not agg["complet"].iloc[-1])}
+        H = h * MINUTE_MS
+        attendu = h // cadence_source_min
+        dernier = (t_decision_ms // H) * H - H                  # dernier seau CLÔTURÉ
+
+        def cloture(debut: int, H: int = H, attendu: int = attendu) -> float | None:
+            a, z = np.searchsorted(ts, [debut, debut + H])
+            if z - a != attendu or ts[a] != debut or ts[z - 1] != debut + H - b:
+                return None
+            c = float(cl[z - 1])
+            return c if c > 0 and np.isfinite(c) else None
+
+        cz, ca = cloture(dernier), cloture(dernier - H)
+        r = float(np.log(cz / ca)) if cz is not None and ca is not None else None
+        out[h] = {"disponible": True, "rendement": r, "trou": cz is None}
     return out

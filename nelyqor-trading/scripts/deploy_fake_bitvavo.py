@@ -2,7 +2,7 @@
 """FAUX Bitvavo PUBLIC pour la vérification de déploiement (scripts/deploy_check.sh) — données SYNTHÉTIQUES.
 
 Aucun point d'accès privé : pas de clé, pas d'ordre, pas de solde. Sert /v2/time, /v2/markets, /v2/ticker/book,
-/v2/ticker/24h et /v2/{marché}/candles, comme le Bitvavo public, pour que le moteur tourne en SIMULATION dans
+/v2/ticker/24h, /v2/{marché}/candles et /v2/{marché}/book, comme le Bitvavo public, pour que le moteur tourne en SIMULATION dans
 une pile Docker isolée d'internet. Pilotage du test (réseau interne de la pile uniquement) :
     POST /control/mode/<normal|stale|error|hang|ratelimit|incoherent|fige>
     (fige : carnets strictement identiques à chaque lecture, comme un cache figé ; normal : la taille au meilleur
@@ -111,6 +111,12 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, [{"market": m["market"], "last": f"{_px(m['market']):.2f}", "volumeQuote": "5000000",
                                      "timestamp": ts} for m in MARKETS])
         parts = path.split("/")
+        if len(parts) == 4 and parts[3] == "book" and parts[2] in DF:   # PATCH 16 : carnet (moteur d'essai)
+            p = _px(parts[2])
+            lv = [(f"{p * (1 - 0.0002 * (i + 1)):.2f}", f"{p * (1 + 0.0002 * (i + 1)):.2f}") for i in range(25)]
+            return self._send(200, {"market": parts[2], "nonce": now, "timestamp": ts,
+                                    "bids": [[b, f"{1000 / p:.8f}"] for b, _ in lv],
+                                    "asks": [[a, f"{1000 / p:.8f}"] for _, a in lv]})
         if len(parts) == 4 and parts[3] == "candles" and parts[2] in DF:
             d = DF[parts[2]]
             return self._send(200, [[int(t), f"{r.open:.2f}", f"{r.high:.2f}", f"{r.low:.2f}", f"{r.close:.2f}",

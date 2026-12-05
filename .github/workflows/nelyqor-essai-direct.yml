@@ -1,0 +1,112 @@
+# Nelyqor Trading — PATCH 16 : moteur d'essai EN DIRECT sur les données PUBLIQUES réelles de Bitvavo.
+# Simulation isolée uniquement : aucune clé, aucun ordre réel, aucune base de production, aucune activation.
+# 1) les 14 portefeuilles expérimentaux tournent ~20 min, s'arrêtent, puis REPRENNENT ~8 min sur le même dossier ;
+# 2) en parallèle, un CONTRÔLE MÉCANIQUE (dossier séparé, témoin hasard q=1, sortie 5 min) vérifie achat, protection,
+#    vente et réentrée sur les vrais carnets, avec un arrêt BRUTAL (kill -9) puis une reprise ;
+# 3) vérification indépendante des bases (comptabilité, frais, chronologie, doublons, stops, isolation).
+name: nelyqor-essai-direct
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - "nelyqor-trading/backend/essai/**"
+      - "nelyqor-trading/scripts/verifier_essai.py"
+      - ".github/workflows/nelyqor-essai-direct.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nelyqor-essai-direct-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: nelyqor-trading
+
+env:
+  NELYQOR_REAL_TRADING_ALLOWED: "false"
+  NELYQOR_ROLE: lab
+  TZ: UTC
+
+jobs:
+  direct:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13", cache: pip, cache-dependency-path: nelyqor-trading/requirements.lock}
+      - run: pip install -r requirements.lock
+      - name: Essai en direct (14 bras) + contrôle mécanique, arrêts et reprises
+        run: |
+          set -u
+          python -m backend.essai.direct --dossier ../essai --duree-min 20 --cycle-s 60 > ../essai_1.txt 2> ../essai_1.err &
+          P1=$!
+          python -m backend.essai.direct --dossier ../controle --duree-min 60 --cycle-s 30 --controle-mecanique \
+            > ../controle_1.txt 2> ../controle_1.err &
+          PC=$!
+          sleep 840
+          kill -9 "$PC" || true                                       # arrêt BRUTAL du contrôle
+          wait "$PC" || true
+          echo "CONTROLE arrêt brutal après 14 min"
+          python scripts/verifier_essai.py ../controle > ../controle_avant.json || echo "ANOMALIE avant reprise"
+          python -m backend.essai.direct --dossier ../controle --duree-min 15 --cycle-s 30 --controle-mecanique \
+            > ../controle_2.txt 2> ../controle_2.err &
+          PC=$!
+          wait "$P1"
+          echo "ESSAI arrêt normal après 20 min"
+          python -m backend.essai.direct --dossier ../essai --duree-min 8 --cycle-s 60 > ../essai_2.txt 2> ../essai_2.err
+          wait "$PC"
+          for f in essai_1 essai_2 controle_1 controle_2; do
+            echo "== $f"; cat ../$f.txt
+            echo "-- erreurs/avertissements"; grep -E '"level": ?"(warning|error|critical)"' ../$f.err | tail -20 || true
+          done
+      - name: Vérification indépendante des portefeuilles
+        run: |
+          python scripts/verifier_essai.py ../essai > ../verif_essai.json; E=$?
+          python scripts/verifier_essai.py ../controle > ../verif_controle.json; C=$?
+          cat ../verif_essai.json ../verif_controle.json
+          exit $((E + C))
+      - name: Synthèse
+        if: always()
+        run: |
+          python - <<'EOF'
+          import json, sqlite3
+          from pathlib import Path
+          for nom in ("essai", "controle"):
+              e = json.loads((Path("..") / nom / "etat.json").read_text())
+              m = e["mesures"]
+              print(f"SYNTH {nom} cycles={m['cycles']} erreurs_source={m['erreurs_source']} revisions={m['revisions_bougies']} "
+                    f"livres_perimes={m['livres_perimes']} cycle_med={m['cycle_ms_mediane']}ms p95={m['cycle_ms_p95']}ms "
+                    f"decision_p95={m['decision_ms_p95']}ms mem={m['memoire_max_mo']}Mo cpu={m['cpu_s']}s/{m['duree_s']}s")
+              fr = e["fraicheur_livres_ms"]
+              print(f"SYNTH {nom} fraicheur_livres_ms max={max(fr.values()) if fr else None} marches={len(e['marches'])}")
+              h = e["horizons"].get("ETH-EUR", {})
+              print(f"SYNTH {nom} horizons ETH-EUR calcules={sum(v['rendement'] is not None for v in h.values())}/{len(h)}")
+              for b in e["bras"]:
+                  print(f"SYNTH {nom} {b['nom']} valeur={b['valeur']} resultat={b['resultat']} achats={b['achats']} "
+                        f"ventes={b['ventes']} partielles={b['ventes_partielles']} stops={b['stops_executes']} "
+                        f"relevements={b['relevements_stop']} frais={b['frais_eur']} erreurs={b['erreurs']} "
+                        f"pause={b['pause']} abst={json.dumps(b['abstentions'], ensure_ascii=False)}")
+              for db in sorted((Path("..") / nom / "bras").glob("*/essai.db")):
+                  c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+                  n = c.execute("SELECT COUNT(*) FROM fills").fetchone()[0]
+                  s = c.execute("SELECT COUNT(*) FROM intents WHERE order_type='stopLoss' AND status='awaitingTrigger'").fetchone()[0]
+                  u = c.execute("SELECT COUNT(*) FROM intents WHERE status='UNKNOWN'").fetchone()[0]
+                  print(f"SYNTH {nom} base {db.parent.name} executions={n} stops_actifs={s} unknown={u}")
+          EOF
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nelyqor-essai-direct
+          path: |
+            essai/etat.json
+            controle/etat.json
+            verif_*.json
+            controle_avant.json
+            *.txt
+          retention-days: 30

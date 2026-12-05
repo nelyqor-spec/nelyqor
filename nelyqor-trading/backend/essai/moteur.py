@@ -19,6 +19,7 @@ Le trading réel est hors de portée : ``ExecutionEngine`` est toujours construi
 ``SimulatedExchange`` ; aucun client réseau n'est créé ici."""
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import time
@@ -47,10 +48,20 @@ from ..storage.db import Database
 # =============================================================== observations publiques (communes à tous les bras)
 @dataclass(frozen=True)
 class Livre:
+    """Carnet tel que REÇU. ``niveaux_bid`` / ``niveaux_ask`` : niveaux réels (prix, quantité) quand la source les
+    fournit (direct) ; sinon un niveau unique de ``profondeur_eur`` euros au meilleur prix (rejeu historique)."""
     bid: Decimal
     ask: Decimal
-    profondeur_eur: Decimal  # profondeur affichée de chaque côté, en euros
+    profondeur_eur: Decimal  # profondeur affichée de chaque côté, en euros (si aucun niveau détaillé)
     recu_ms: int
+    niveaux_bid: tuple[tuple[Decimal, Decimal], ...] = ()
+    niveaux_ask: tuple[tuple[Decimal, Decimal], ...] = ()
+
+    def bids(self) -> list[tuple[Decimal, Decimal]]:
+        return list(self.niveaux_bid) or [(self.bid, self.profondeur_eur / self.bid)]
+
+    def asks(self) -> list[tuple[Decimal, Decimal]]:
+        return list(self.niveaux_ask) or [(self.ask, self.profondeur_eur / self.ask)]
 
 
 @dataclass(frozen=True)
@@ -61,6 +72,8 @@ class Instantane:
     livres: Mapping[str, Livre]
     bougies: Mapping[str, pd.DataFrame]
     cadence_min: int = 15
+    bougies_fines: Mapping[str, pd.DataFrame] = field(default_factory=lambda: MappingProxyType({}))
+    cadence_fine_min: int = 1
 
 
 @dataclass(frozen=True)
@@ -84,21 +97,52 @@ class ContexteCausal:
     positions: Mapping[str, PositionVue]
     tresorerie: Decimal
     valeur: Decimal
+    bougies_fines: Mapping[str, pd.DataFrame] = field(default_factory=lambda: MappingProxyType({}))
+    cadence_fine_min: int = 1
+    dernieres_sorties: Mapping[str, int] = field(default_factory=lambda: MappingProxyType({}))
+    _cache: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
 
     @staticmethod
-    def construire(inst: Instantane, positions: Mapping[str, PositionVue], tresorerie: Decimal,
-                   valeur: Decimal) -> ContexteCausal:
-        b = inst.cadence_min * 60_000
+    def _causal(bougies: Mapping[str, pd.DataFrame], cadence_min: int, t: int) -> dict[str, pd.DataFrame]:
+        b = cadence_min * 60_000
         vues: dict[str, pd.DataFrame] = {}
-        for m, df in inst.bougies.items():
+        for m, df in bougies.items():
             if df.empty:
                 vues[m] = df
                 continue
-            ok = (df.index.to_numpy() + b <= inst.t_ms) & (df["recu_ms"].to_numpy() <= inst.t_ms)
+            ok = (df.index.to_numpy() + b <= t) & (df["recu_ms"].to_numpy() <= t)
             vues[m] = df[ok]
+        return vues
+
+    @staticmethod
+    def construire(inst: Instantane, positions: Mapping[str, PositionVue], tresorerie: Decimal,
+                   valeur: Decimal, dernieres_sorties: Mapping[str, int] | None = None) -> ContexteCausal:
+        vues = ContexteCausal._causal(inst.bougies, inst.cadence_min, inst.t_ms)
+        fines = ContexteCausal._causal(inst.bougies_fines, inst.cadence_fine_min, inst.t_ms)
         livres = {m: lv for m, lv in inst.livres.items() if lv.recu_ms <= inst.t_ms}
         return ContexteCausal(inst.t_ms, inst.cadence_min, MappingProxyType(vues), MappingProxyType(livres),
-                              MappingProxyType(dict(positions)), tresorerie, valeur)
+                              MappingProxyType(dict(positions)), tresorerie, valeur, MappingProxyType(fines),
+                              inst.cadence_fine_min, MappingProxyType(dict(dernieres_sorties or {})))
+
+    def horizons(self, marche: str) -> dict[int, dict[str, Any]]:
+        """Tableau des 21 horizons (``horizons.tableau_horizons``) sur les bougies FINES causales du marché ;
+        horizons indisponibles signalés comme tels. Calculé une fois par contexte."""
+        from .horizons import HORIZONS_MIN, disponible, tableau_horizons
+        if marche not in self._cache:
+            # horizons multiples de la cadence principale : bougies principales (historique plus long) ; les autres :
+            # bougies fines. Un horizon sans source adaptée est INDISPONIBLE (jamais approché).
+            out: dict[int, dict[str, Any]] = {}
+            gros = self.bougies.get(marche)
+            fin = self.bougies_fines.get(marche)
+            for h in HORIZONS_MIN:
+                if gros is not None and not gros.empty and disponible(h, self.cadence_min):
+                    out.update(tableau_horizons(gros, self.cadence_min, self.t_ms, (h,)))
+                elif fin is not None and not fin.empty and disponible(h, self.cadence_fine_min):
+                    out.update(tableau_horizons(fin, self.cadence_fine_min, self.t_ms, (h,)))
+                else:
+                    out[h] = {"disponible": False, "rendement": None, "trou": None}
+            self._cache[marche] = out
+        return dict(self._cache[marche])
 
 
 # =============================================================== interfaces des méthodes
@@ -171,6 +215,15 @@ class ParametresBras:
     reserve: Decimal = D("0.02")
     glissement_protection: Decimal = D("0.005")
     frais_taker: Decimal = D("0.0025")
+    # PROTECTION INDÉPENDANTE DES MÉTHODES (identique pour tous les bras, témoins compris) : perte maximale admise
+    # par position (le stop de la méthode est gardé s'il est plus serré), puis SUIVI à distance constante : le stop
+    # monte avec le meilleur prix acheteur, jamais ne descend.
+    perte_max_protection: Decimal = D("0.08")
+    suivi_protection: bool = True
+    # fraîcheur exigée d'un carnet pour ACHETER (même borne que le Guardian, max_stale_ms) ; pour protéger / vendre,
+    # le Guardian tolère jusqu'à max_stale_ms_protective_exit
+    fraicheur_achat_ms: int = 15_000
+    fraicheur_protection_ms: int = 120_000
 
 
 @dataclass
@@ -186,13 +239,18 @@ class Bilan:
     baisse_max: float = 0.0
     erreurs: int = 0
     pause: bool = False
+    ventes_partielles: int = 0
+    relevements_stop: int = 0
+    stops_executes: int = 0
 
     def dict(self) -> dict[str, Any]:
         return {"nom": self.nom, "capital": str(self.capital), "valeur": str(self.valeur.quantize(D("0.01"))),
                 "resultat": str((self.valeur - self.capital).quantize(D("0.01"))),
                 "tresorerie": str(self.tresorerie.quantize(D("0.01"))), "achats": self.achats, "ventes": self.ventes,
                 "frais_eur": str(self.frais_eur.quantize(D("0.01"))), "abstentions": dict(self.abstentions),
-                "baisse_max": round(self.baisse_max, 6), "erreurs": self.erreurs, "pause": self.pause}
+                "baisse_max": round(self.baisse_max, 6), "erreurs": self.erreurs, "pause": self.pause,
+                "ventes_partielles": self.ventes_partielles, "relevements_stop": self.relevements_stop,
+                "stops_executes": self.stops_executes}
 
 
 # =============================================================== un bras = un espace isolé
@@ -301,23 +359,28 @@ class Bras:
     # ------------------------------------------------------------ cycle
     async def cycle(self, inst: Instantane) -> None:
         t = inst.t_ms
+        stops_avant = self._nb_stops_executes()
         for m, lv in inst.livres.items():
-            if m in self.marches and lv.recu_ms <= t:
-                prof = lv.profondeur_eur
-                self.sim.set_book(m, [(lv.bid, prof / lv.bid)], [(lv.ask, prof / lv.ask)])
+            if m in self.marches and lv.recu_ms <= t and t - lv.recu_ms <= self.p.fraicheur_protection_ms:
+                self.sim.set_book(m, lv.bids(), lv.asks())
                 self.sim.check_triggers(m)
         await self.ex.recover()
         await self.ex.refresh_open()
+        self.bilan.stops_executes += self._nb_stops_executes() - stops_avant
+        self._purger_meta(t)
+        self._reconstituer_meta(t)
         led = self._registre()
         px = self._prix(inst)
         valeur = led.value_eur(px)
         positions = self.positions(led)
-        ctx = ContexteCausal.construire(inst, positions, led.s.cash.get("EUR", ZERO), valeur)
+        ctx = ContexteCausal.construire(inst, positions, led.s.cash.get("EUR", ZERO), valeur, self._sorties())
         # 1. sorties d'abord (la trésorerie ne vient QUE des ventes exécutées : registre relu ensuite)
         meta = self.meta()
         for mk, pos in positions.items():
             if mk not in inst.livres:
                 continue
+            if self._poussiere(mk, pos.quantite, inst):
+                continue                                  # invendable : aucune tentative répétée
             so = self.sortie.evaluer(ctx, pos)
             if so.vendre:
                 await self._vendre(inst, mk, pos, led, valeur, so.raison)
@@ -326,20 +389,35 @@ class Bras:
                 self.db.kv_set("positions_meta", meta, t)
         led = self._registre()
         positions = self.positions(led)
+        meta = self.meta()
+        # suivi de la protection indépendante : relèvement à distance constante du meilleur prix acheteur
+        if self.p.suivi_protection:
+            for mk, pos in positions.items():
+                lvs = inst.livres.get(mk)
+                dist = D(str(meta.get(mk, {}).get("distance") or "0"))
+                if lvs is None or dist <= 0 or t - lvs.recu_ms > self.p.fraicheur_protection_ms:
+                    continue
+                cible = lvs.bid - dist
+                if cible > pos.stop:
+                    meta.setdefault(mk, {})["stop"] = str(cible)
+                    self.bilan.relevements_stop += 1
+            self.db.kv_set("positions_meta", meta, t)
+            positions = self.positions(led)
         # stops : posés / relevés, jamais abaissés
         for mk, pos in positions.items():
-            if mk in inst.livres and pos.stop > 0:
-                await self.protection.ensure(mk, pos.quantite, pos.stop, inst.livres[mk].bid)
+            lvp = inst.livres.get(mk)
+            if lvp is not None and pos.stop > 0 and t - lvp.recu_ms <= self.p.fraicheur_protection_ms:
+                await self.protection.ensure(mk, pos.quantite, pos.stop, lvp.bid)
         # 2. entrées
         valeur = led.value_eur(px)
-        ctx = ContexteCausal.construire(inst, positions, led.s.cash.get("EUR", ZERO), valeur)
+        ctx = ContexteCausal.construire(inst, positions, led.s.cash.get("EUR", ZERO), valeur, self._sorties())
         if self.g.state not in (State.SIMULATION,):
             self.bilan.pause = True
             self._abstenir(t, "*", f"Guardian : {self.g.state.value}")
-        elif len(positions) < self.p.max_positions:
+        elif self._occupees(positions, inst) < self.p.max_positions:
             signaux = self.classement.classer(ctx, self.methode.evaluer(ctx))
             for s in signaux:
-                if len(positions) >= self.p.max_positions:
+                if self._occupees(positions, inst) >= self.p.max_positions:
                     break
                 if s.marche in positions:
                     # le registre agrège les quantités par crypto : une deuxième position (horizon différent) serait
@@ -367,6 +445,12 @@ class Bras:
         if lv is None or mi is None or lv.recu_ms > t:
             self._abstenir(t, m, "carnet non reçu")
             return False
+        if t - lv.recu_ms > self.p.fraicheur_achat_ms:
+            self._abstenir(t, m, "carnet périmé")
+            return False
+        # protection indépendante : le stop final n'est jamais plus large que la perte maximale admise
+        plancher_stop = lv.ask * (1 - self.p.perte_max_protection)
+        s = Signal(s.marche, s.score, s.horizon_min, max(s.stop, plancher_stop), s.raison)
         tres = led.s.cash.get("EUR", ZERO)
         montant = min(valeur * self.p.fraction_nav, self.p.plafond_eur,
                       (tres - valeur * self.p.reserve) / (1 + self.p.frais_taker))
@@ -394,7 +478,7 @@ class Bras:
         self.bilan.achats += 1
         meta = self.meta()
         meta[m] = {"entree_ms": t, "stop": str(s.stop), "horizon_min": s.horizon_min, "methode": self.methode.nom,
-                   "intent_id": r.intent_id}
+                   "intent_id": r.intent_id, "distance": str(lv.ask - s.stop)}
         self.db.kv_set("positions_meta", meta, t)
         qty = self._registre().s.positions.get(mi.base)
         if qty is not None and qty.qty > 0:
@@ -421,13 +505,78 @@ class Bras:
                                               is_entry=False, is_protective=True, position_qty=pos.quantite,
                                               purpose="sortie", ref_price=lv.bid, check=chk), led.s.cash.get("EUR", ZERO))
         self._decision(t, m, "vendre", r.accepted, [raison, *r.reasons], {}, r.intent_id or None)
-        if r.accepted:
-            self.bilan.ventes += 1
-            meta = self.meta()
+        if not r.accepted:
+            if pos.stop > 0:
+                await self.protection.ensure(m, pos.quantite, pos.stop, lv.bid)  # repose immédiate
+            return
+        self.bilan.ventes += 1
+        reste = self._registre().s.positions.get(mi.base)
+        meta = self.meta()
+        if reste is not None and reste.qty > 0:
+            # VENTE PARTIELLE (profondeur insuffisante) : seule la quantité EXÉCUTÉE a été comptée ; le reliquat garde
+            # sa méta et son stop (reposé au cycle suivant sur la quantité restante), jamais oublié
+            self.bilan.ventes_partielles += 1
+            meta.setdefault(m, {})["reliquat_depuis_ms"] = t
+            self._decision(t, m, "vendre", True, [f"vente partielle : reliquat {reste.qty} conservé et protégé"],
+                           {"reliquat": str(reste.qty)}, r.intent_id or None)
+        else:
             meta.pop(m, None)
+            self._noter_sortie(m, t)
+        self.db.kv_set("positions_meta", meta, t)
+
+    def _sorties(self) -> dict[str, int]:
+        return dict(self.db.kv_get("dernieres_sorties", {}) or {})
+
+    def _noter_sortie(self, m: str, t: int) -> None:
+        d = self._sorties()
+        d[m] = t
+        self.db.kv_set("dernieres_sorties", d, t)
+
+    def _reconstituer_meta(self, t: int) -> None:
+        """Position présente au registre SANS méta (ordre UNKNOWN résolu plus tard, méta perdue lors d'un arrêt) :
+        protection indépendante appliquée aussitôt (stop = prix moyen × (1 − perte maximale)), jamais abaissée."""
+        meta = self.meta()
+        led = self._registre()
+        ajout = False
+        for sym, p in led.s.positions.items():
+            mk = f"{sym}-EUR"
+            if p.qty > 0 and mk in self.marches and not meta.get(mk, {}).get("stop"):
+                stop = p.avg_cost * (1 - self.p.perte_max_protection)
+                meta[mk] = {**meta.get(mk, {}), "entree_ms": meta.get(mk, {}).get("entree_ms") or t,
+                            "stop": str(stop), "distance": str(p.avg_cost - stop), "methode": self.methode.nom,
+                            "reconstituee": True}
+                ajout = True
+                self._decision(t, mk, "proteger", True, ["méta absente : protection indépendante reconstituée"], {})
+        if ajout:
             self.db.kv_set("positions_meta", meta, t)
-        elif pos.stop > 0:
-            await self.protection.ensure(m, pos.quantite, pos.stop, lv.bid)  # repose immédiate
+
+    def _purger_meta(self, t: int) -> None:
+        """Position soldée par son STOP (exécuté chez l'échange simulé) : méta retirée, sortie datée (carence)."""
+        meta = self.meta()
+        led = self._registre()
+        soldes = [m for m in meta if m in self.marches
+                  and (led.s.positions.get(self.marches[m].base) is None
+                       or led.s.positions[self.marches[m].base].qty <= 0)]
+        for m in soldes:
+            meta.pop(m)
+            self._noter_sortie(m, t)
+        if soldes:
+            self.db.kv_set("positions_meta", meta, t)
+
+    def _nb_stops_executes(self) -> int:
+        r = self.db.one("SELECT COUNT(*) n FROM intents WHERE order_type IN ('stopLoss','stopLossLimit') "
+                        "AND status IN ('filled','partiallyFilled') AND side='sell'")
+        return int(r["n"]) if r else 0
+
+    def _poussiere(self, m: str, qty: Decimal, inst: Instantane) -> bool:
+        """Reliquat invendable (sous les minimums Bitvavo) : ne compte pas comme position occupée, n'est jamais
+        renforcé ; il reste valorisé et visible dans le registre."""
+        mi, lv = self.marches[m], inst.livres.get(m)
+        q = mi.round_amount(qty)
+        return q < mi.min_order_base or (lv is not None and q * lv.bid < mi.min_order_quote)
+
+    def _occupees(self, positions: Mapping[str, PositionVue], inst: Instantane) -> int:
+        return sum(1 for m, p in positions.items() if not self._poussiere(m, p.quantite, inst))
 
     def fermer(self) -> None:
         self.db.close()
@@ -435,13 +584,18 @@ class Bras:
 
 # =============================================================== le moteur : N bras, isolés
 class MoteurEssai:
-    def __init__(self, racine: Path, methodes: Iterable[Methode], marches: list[MarketInfo], horloge: Any, *,
+    def __init__(self, racine: Path, methodes: Iterable[Any], marches: list[MarketInfo], horloge: Any, *,
                  capitaux: tuple[int, ...] = (100, 500), **options: Any) -> None:
+        """``methodes`` : objets ``Methode`` ou couples (méthode, politique de sortie). Chaque bras reçoit sa PROPRE
+        copie de la méthode et de la politique : aucun état partagé entre 100 € et 500 € (isolation)."""
         self.racine = Path(racine)
         self.bras: dict[str, Bras] = {}
-        for meth in methodes:
+        for item in methodes:
+            meth0, sortie0 = item if isinstance(item, tuple) else (item, options.get("sortie"))
             for c in capitaux:
-                b = Bras(self.racine, meth, D(c), marches, horloge, **options)
+                meth, sortie = copy.deepcopy((meth0, sortie0))
+                opts = {**options, "sortie": sortie}
+                b = Bras(self.racine, meth, D(c), marches, horloge, **opts)
                 if b.nom in self.bras:
                     raise ValueError(f"bras en double : {b.nom}")
                 self.bras[b.nom] = b

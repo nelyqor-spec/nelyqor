@@ -10,7 +10,8 @@ on:
     paths:
       - "nelyqor-trading/scripts/etude_momentum_selectif.py"
       - "nelyqor-trading/scripts/etude_momentum_relatif.py"
-      - "nelyqor-trading/backend/essai/**"
+      - "nelyqor-trading/backend/essai/momentum_selectif.py"
+      - "nelyqor-trading/backend/essai/momentum_relatif.py"
       - ".github/workflows/nelyqor-etude-momentum-selectif.yml"
 
 permissions:
