@@ -12,7 +12,9 @@ rien n'est acheté. L'apprentissage est une INFORMATION : il ne modifie jamais u
 """
 from __future__ import annotations
 
+import logging
 import time
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -22,6 +24,8 @@ from ..strategies.base import Signals
 from ..strategies.cycle import simuler
 from ..strategies.horizons import HORIZONS, STRATEGIES_AUTORISEES, Horizon, atr_de
 from . import chaine
+
+log = logging.getLogger(__name__)
 
 MAX_OBSERVEES = 3000
 MAX_MARCHES = 12
@@ -80,18 +84,68 @@ def evaluer_issues(etat: dict[str, Any], marche: str, donnees: dict[str, pd.Data
         df = donnees.get(o["unite"])
         if h is None or df is None or o["strategie"] not in h.strategies:
             continue
-        idx = np.flatnonzero(df.index.to_numpy(dtype="int64") == o["ts_signal"])
-        if not len(idx):
+        ouvertures = df.index.to_numpy(dtype="int64")
+        idx = np.flatnonzero(ouvertures == o["ts_signal"])
+        ts_obs = o.get("ts_obs")
+        if not len(idx) or ts_obs is None:
             continue
         i = int(idx[0])
+        # Une bougie déjà ouverte peut contenir des prix inaccessibles avant la décision.
+        # Une latence de 1 désigne la première ouverture admissible ; le surplus attend
+        # des intervalles complets, même si certaines bougies manquent dans les données.
+        decision_ms = max(int(ts_obs), int(o["ts_signal"]) + h.ms_barre)
+        eligible_ms = decision_ms + max(0, h.regles.latence - 1) * h.ms_barre
+        entree_min = int(np.searchsorted(ouvertures, eligible_ms, side="left"))
         base = h.strategies[o["strategie"]](df)
         seul = np.zeros(len(df), bool)
         seul[i] = True
-        cyc = simuler(df, Signals(seul, base.exit, base.strength, base.max_bars), h.regles, i, i + 1, atr_de(df))
+        cyc = simuler(df, Signals(seul, base.exit, base.strength, base.max_bars), h.regles, i, i + 1, atr_de(df),
+                      entree_min=entree_min)
+        limite = h.regles.ordre == "limite"
+        pas = h.ms_barre
+        signal_ms = int(o["ts_signal"])
+        premier_open = signal_ms + ((eligible_ms - signal_ms + pas - 1) // pas) * pas
+        raison_limite = "grille irrégulière pendant l'attente de l'ordre limité"
         if not cyc:
+            # Une fenêtre restaurée peut montrer qu'aucun remplissage (et donc
+            # aucune issue) ne doit être calculé.
+            if limite and o.get("issue_indeterminee", {}).get("raison") == raison_limite:
+                fenetre = ouvertures[entree_min:entree_min + h.regles.ttl]
+                attendu = premier_open + np.arange(h.regles.ttl, dtype="int64") * pas
+                if np.array_equal(fenetre, attendu):
+                    o.pop("issue_indeterminee", None)
             continue                                         # position fictive encore ouverte : plus tard
         c = cyc[0]
-        o["issue"] = {"net": c["net"], "brut": c["brut"], "raison": c["raison"], "barres": c["barres"]}
+        if limite:
+            attente = ouvertures[entree_min:c["entree"] + 1]
+            attendues = premier_open + np.arange(len(attente), dtype="int64") * pas
+            ecarts = np.flatnonzero(attente != attendues)
+            if len(ecarts):
+                k = int(ecarts[0])
+                # Un ordonnancement par lignes peut allonger le TTL ou supposer
+                # qu'aucun meilleur remplissage n'a été possible dans le trou.
+                o["issue_indeterminee"] = {
+                    "raison": raison_limite,
+                    "premiere_bougie_manquante": int(attendues[k]),
+                    "reprise_observee": int(attente[k]),
+                }
+                continue
+        # Le moteur ne connaît pas les extrêmes, le stop ni l'invalidation
+        # pendant une bougie absente. Ne pas agréger un résultat reconstitué.
+        trajet = ouvertures[c["entree"]:c["sortie"] + 1]
+        irregularites = np.flatnonzero(np.diff(trajet) != h.ms_barre)
+        if len(irregularites):
+            g = int(irregularites[0])
+            o["issue_indeterminee"] = {
+                "raison": "grille irrégulière pendant la position fictive",
+                "premiere_bougie_manquante": int(trajet[g]) + h.ms_barre,
+                "reprise_observee": int(trajet[g + 1]),
+            }
+            continue
+        # Une récupération ultérieure peut rendre l'issue à nouveau mesurable.
+        o.pop("issue_indeterminee", None)
+        o["issue"] = {"net": c["net"], "brut": c["brut"], "raison": c["raison"], "barres": c["barres"],
+                      "ts_bougie_entree": int(ouvertures[c["entree"]]), "ts_bougie_sortie": int(ouvertures[c["sortie"]])}
         cle = f"{o['strategie']}|{o.get('regime') or 'inconnu'}"
         a = appr.setdefault(cle, {"n": 0, "somme": 0.0, "somme_carres": 0.0, "gagnantes": 0, "refusees": 0,
                                   "gagnantes_sans_frais": 0})
@@ -155,7 +209,20 @@ class ObservateurHorizons:
 
     def mettre_en_cache(self, marche: str, iv: str, lignes: list[list[Any]], now_ms: int) -> None:
         pas = {"15m": 900_000, "1d": 86_400_000}[iv]
-        u = {int(r[0]): [float(x) for x in r[1:6]] for r in lignes if int(r[0]) + pas <= now_ms}  # clôturées seulement
+        u: dict[int, list[float]] = {}
+        for r in lignes:
+            t = int(r[0])
+            if t + pas > now_ms:
+                continue  # clôturées seulement
+            valeurs = [float(x) for x in r[1:6]]
+            if t in u and u[t] != valeurs:
+                # Rien ne permet de savoir quelle ligne du même lot est la correction.
+                # Ne pas réutiliser un cache potentiellement contredit ; retenter au cycle suivant.
+                self.cache.pop((marche, iv), None)
+                log.warning("observation : bougies contradictoires pour une même ouverture",
+                            extra={"data": {"market": marche, "iv": iv, "ts": t}})
+                return
+            u[t] = valeurs
         if not u:
             return
         ts = sorted(u)
@@ -164,7 +231,8 @@ class ObservateurHorizons:
         self.cache[(marche, iv)] = (now_ms, df)
 
     def observer(self, etat: dict[str, Any], marches: list[str], bougies_1h: dict[str, pd.DataFrame],
-                 spreads: dict[str, float | None], volumes: dict[str, float | None], now_ms: int) -> dict[str, Any]:
+                 spreads: dict[str, float | None], volumes: dict[str, float | None], now_ms: int, *,
+                 horloge_observation: Callable[[], int] | None = None) -> dict[str, Any]:
         heure = now_ms // 3_600_000
         if heure == self.derniere_heure:
             return {"execute": False}
@@ -172,21 +240,37 @@ class ObservateurHorizons:
         t0 = time.monotonic()
         res: dict[str, Any] = {}
         propositions = []
+        derniere_observation = now_ms
         for m in marches[:MAX_MARCHES]:
             if time.monotonic() - t0 > BUDGET_S:
                 res[m] = {"conclusion": "non analysé : budget de temps du cycle atteint (priorité aux positions)"}
                 continue
             d = self.donnees(m, bougies_1h.get(m))
+            # Le cache peut survivre à un recul d'horloge ou être réutilisé en rejeu.
+            # Toute la chaîne, y compris le journal et l'apprentissage, reçoit le même instantané.
+            for iv, pas in (("15m", 900_000), ("1h", 3_600_000), ("1d", 86_400_000)):
+                df = d.get(iv)
+                if df is not None:
+                    cloturees = df.index <= now_ms - pas
+                    if not cloturees.all():
+                        d[iv] = df.loc[cloturees]
             r = chaine.evaluer(m, d, spreads.get(m), volumes.get(m), now_ms, self.limites, self.autorisees,
                                self.horizons)
             r["contexte_long"] = contexte_long(d.get("1d"))
-            enregistrer(etat, m, r, self.horizons, d, now_ms)
+            # now_ms reste la référence du cycle et de son instantané ; le marché
+            # n'est effectivement observé qu'après réception et calcul de ses signaux.
+            observe_ms = (max(now_ms, horloge_observation()) if horloge_observation is not None else now_ms)
+            derniere_observation = max(derniere_observation, observe_ms)
+            enregistrer(etat, m, r, self.horizons, d, observe_ms)
             evaluer_issues(etat, m, d, self.horizons)
             res[m] = {"conclusion": r["conclusion"], "etapes": r["etapes"], "contexte_long": r["contexte_long"],
-                      "candidat": r.get("candidat")}
+                      "candidat": r.get("candidat"), "observation_ms": observe_ms}
             if r.get("achat"):
                 propositions.append(r)
-        etat["derniere_analyse"] = {"ts": now_ms, "marches": res, "duree_s": round(time.monotonic() - t0, 3)}
+        fin_ms = (max(derniere_observation, horloge_observation())
+                  if horloge_observation is not None else derniere_observation)
+        etat["derniere_analyse"] = {"ts": now_ms, "terminee_ms": fin_ms, "marches": res,
+                                   "duree_s": round(time.monotonic() - t0, 3)}
         return {"execute": True, "propositions": propositions, "resultats": res}
 
 

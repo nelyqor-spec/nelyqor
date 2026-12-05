@@ -29,7 +29,7 @@ import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
 
 from backend.core.config import ROOT, load_strategy_params  # noqa: E402
-from backend.data.resample import resample_ohlc  # noqa: E402,F401
+from backend.data.resample_strict import resample_ohlc_strict  # noqa: E402,F401
 from backend.data.store import CandleStore  # noqa: E402
 from backend.models.predict import fit_and_evaluate, walk_forward_brier  # noqa: E402
 from backend.research.backtest import BTConfig  # noqa: E402
@@ -103,7 +103,8 @@ def main() -> None:
         n = len(next(iter(data.values())))
         tag = "bitvavo"
         if a.resample:
-            data = {m: resample_ohlc(df, a.resample) for m, df in data.items()}
+            pas = pd.Timedelta(a.interval) // pd.Timedelta(milliseconds=1)
+            data = {m: resample_ohlc_strict(df, a.resample, pas_source_ms=pas) for m, df in data.items()}
             n = len(next(iter(data.values())))
             tag = f"bitvavo_{a.resample}"
         source = (f"RÉEL — API publique Bitvavo, {a.interval}{' agrégé ' + a.resample if a.resample else ''}, "

@@ -428,9 +428,10 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         except (OSError, ValueError):
             etudes = None
         return {
-            "analyse": {"ts": an.get("ts"), "duree_s": an.get("duree_s"),
+            "analyse": {"ts": an.get("ts"), "terminee_ms": an.get("terminee_ms"), "duree_s": an.get("duree_s"),
                         "marches": {m: {"conclusion": x.get("conclusion"), "etapes": x.get("etapes", [])[:12],
-                                        "contexte_long": x.get("contexte_long")}
+                                        "contexte_long": x.get("contexte_long"),
+                                        "observation_ms": x.get("observation_ms")}
                                     for m, x in list((an.get("marches") or {}).items())[:12]}},
             "apprentissage": etat.get("synthese") or [],
             "observations": {"total": len(obs), "avec_issue": sum(1 for o in obs if o.get("issue")),

@@ -83,7 +83,9 @@ def court_volume_soutenu(df: pd.DataFrame) -> Signals:
         vw = pd.Series(c * v).rolling(96, min_periods=96).sum().to_numpy() / pd.Series(v).rolling(96, min_periods=96).sum().to_numpy()
         trois[:2] = False
         entry = trois & vcroit & (c > vw) & (rel_volume(v, 96) >= 1.5)
-        exit_ = (c < vw) | (c < o) & (v > np.roll(v, 1))
+        # À la première bougie, aucun volume précédent : np.roll relirait la fin.
+        volume_precedent = pd.Series(v).shift(1).to_numpy()
+        exit_ = (c < vw) | ((c < o) & (v > volume_precedent))
         return _sig(entry, exit_, rel_volume(v, 96) / 4, 12)
 
 

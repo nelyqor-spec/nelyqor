@@ -92,6 +92,7 @@ class OrderRequest:
     position_qty: Decimal | None = None  # requis pour toute vente (anti-vente dupliquée)
     purpose: str = ""  # entree | sortie | stop | take_profit | liquidation
     ref_price: Decimal | None = None  # prix de référence (meilleur bid/ask) pour valoriser un ordre au marché
+    stop_papier: Decimal | None = None  # option laboratoire, jamais dans la requête Bitvavo
 
 
 @dataclass
@@ -167,6 +168,10 @@ class ExecutionEngine:
             req.trigger_amount = m.round_price(req.trigger_amount, up=req.order_type.startswith("stopLoss"))
 
     async def submit(self, req: OrderRequest, available_quote: Decimal) -> SubmitResult:
+        if req.stop_papier is not None:
+            from .simulator import SimulatedExchange
+            if self.mode != "simulation" or not isinstance(self.ex, SimulatedExchange):
+                return SubmitResult("", "REFUSED", False, ["précontrôle réservé au simulateur local"])
         m = self.markets.get(req.market)
         if m is None:
             return SubmitResult("", "REFUSED", False, ["marché inconnu"])
@@ -230,7 +235,11 @@ class ExecutionEngine:
         body = self._build_body(req, cid, m)
         self._set(intent_id, status="SUBMITTING")
         try:
-            resp = await self.ex.create_order(body)
+            if req.stop_papier is None:
+                resp = await self.ex.create_order(body)
+            else:
+                # Ne transmet jamais de champ supplémentaire à un client distant.
+                resp = await self.ex.create_order(body, stop_papier=req.stop_papier)  # type: ignore[call-arg]
         except OrderStatusUnknown as e:
             self._set(intent_id, status="UNKNOWN", last_error=str(e))
             log.error("statut d'ordre inconnu", extra={"data": {"intent": intent_id, "err": str(e)}})

@@ -55,6 +55,7 @@ KV_SOUS_CLES = {"haute_frequence": ("adaptatif",)}  # seulement la partie utile 
 CLES_INTERDITES = re.compile(r"(secret|token|password|passe|signature|sig_|nonce|credential|assertion|autorisation|session|"
                              r"csrf|cookie|^ip$|_ip$|iban|api_?key|private|privee|client_order|exchange_order|operator)",
                              re.IGNORECASE)
+MOTIFS_VENTE_PAPIER = ("sortie", "stop", "take_profit", "liquidation", "recuperation")
 JETON = re.compile(r"^[A-Za-z0-9+/=_\-]{40,}$")    # longue chaîne d'aspect cryptographique
 
 
@@ -82,9 +83,18 @@ def main() -> int:
             sel = [c for c in cols if c in exist]
             if not sel:
                 return []
+            if table == "intents" and {"details", "mode", "side"} <= exist:
+                # Ne lire que le code structuré du motif, pas le JSON ni les erreurs ou signatures.
+                sel.append(
+                    "CASE WHEN mode='simulation' AND side='sell' AND json_valid(details)"
+                    " THEN json_extract(details,'$.purpose') ELSE NULL END AS _purpose"
+                )
             out = []
             for r in cx.execute(f"SELECT {','.join(sel)} FROM {table} {where}", a):  # noqa: S608
                 d = dict(r)
+                purpose = d.pop("_purpose", None)
+                if purpose in MOTIFS_VENTE_PAPIER:
+                    d["motif_intention"] = purpose
                 for c in js:
                     if d.get(c) is not None:
                         try:

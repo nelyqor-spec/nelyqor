@@ -105,6 +105,28 @@ def profit_factor(gains: list[float], pertes: list[float]) -> dict[str, Any]:
     return {"valeur": round(g / p, 3), "note": "aucun gain" if not gains else None}
 
 
+MOTIFS_DOCUMENTES = {
+    "sortie": "sortie au marché (sous-motif non documenté)",
+    "recuperation": "sortie de récupération",
+    "liquidation": "liquidation",
+    "take_profit": "objectif de gain",
+}
+
+
+def motif_intention(fill: Any, intent: Any, motifs: dict[str, Any]) -> tuple[str, str]:
+    """La proximité dans le temps d'une décision n'est pas une preuve de rattachement."""
+    if (fill is None or intent is None or fill["intent_id"] != intent["id"]
+            or fill["mode"] != intent["mode"] or fill["market"] != intent["market"]
+            or fill["side"] != "sell" or intent["side"] != "sell"):
+        return "non documentée", "intention de vente non confirmée"
+    if intent["order_type"] in ("stopLoss", "stopLossLimit"):
+        return "ordre stop exécuté", "type de l’intention rattachée au fill"
+    code = motifs.get(intent["id"])
+    if fill["mode"] == "simulation" and isinstance(code, str) and code in MOTIFS_DOCUMENTES:
+        return MOTIFS_DOCUMENTES[code], "code de l’intention rattachée au fill"
+    return "non documentée", "intention rattachée sans motif précis"
+
+
 def analyser(d: dict[str, Any], db: Database, mode: str | None = None, depuis: int | None = None,
              jusqua: int | None = None) -> dict[str, Any]:
     mode = mode or (d.get("kv", {}).get("engine_heartbeat", {}).get("v") or {}).get("mode") or "simulation"
@@ -121,8 +143,14 @@ def analyser(d: dict[str, Any], db: Database, mode: str | None = None, depuis: i
     ser = _series(d, db)
     strat_intent = {r["id"]: r["strategy"] for r in db.q("SELECT id, strategy FROM intents")}
     fill_strat = {f["id"]: strat_intent.get(f["intent_id"]) for f in db.q("SELECT id, intent_id FROM fills")}
+    ventes_fills = {f["id"]: f for f in fills if f["side"] == "sell"}
+    intentions = {r["id"]: r for r in db.q("SELECT id, mode, market, side, order_type FROM intents WHERE mode=?", (mode,))}
+    motifs = {r.get("id"): r.get("motif_intention") for r in (d.get("intents") or []) if isinstance(r, dict)}
     lignes = []
     for p in vendus:
+        fill_dernier = ventes_fills.get(p["executions"][-1]["id"])
+        intention = intentions.get(fill_dernier["intent_id"]) if fill_dernier is not None else None
+        raison, preuve = motif_intention(fill_dernier, intention, motifs)
         net, frais = float(p["resultat_net_eur"]), float(p["frais_eur"] or 0)
         cout = float(p["investi_eur"] or 0) + float(p["frais_achat_eur"] or 0)
         seuil = frais / cout if cout else None                  # frais RÉELS aller-retour de CETTE position
@@ -133,7 +161,7 @@ def analyser(d: dict[str, Any], db: Database, mode: str | None = None, depuis: i
                               "cout": cout, "seuil_frais": seuil, "duree_h": (a1 - a0) / 3_600_000 if a0 else None,
                               "achats": p["achats"], "ventes_partielles": p["ventes_partielles"],
                               "strategie": p.get("strategie") or fill_strat.get(p["executions"][0]["id"]) or "inconnue",
-                              "raison_vente": "; ".join(p["executions"][-1].get("raisons") or ["non enregistrée"])}
+                              "raison_vente": raison, "preuve_raison_vente": preuve}
         if a0 and pa:
             av = apres(s, a0 - 6 * 3_600_000, 6 * 3_600_000)   # 6 h AVANT l'achat (connues au moment de la décision)
             if av:

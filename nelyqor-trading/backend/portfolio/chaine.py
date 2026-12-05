@@ -28,11 +28,17 @@ def qualite(df: pd.DataFrame | None, pas_ms: int, now_ms: int) -> tuple[bool, st
     if df is None or len(df) < MIN_BOUGIES:
         return False, f"historique insuffisant ({0 if df is None else len(df)} bougies < {MIN_BOUGIES})"
     q = df.iloc[-50:]
+    # Le cache conserve les bougies présentes sans insérer de lignes NaN.
+    # Valider la grille évite de traiter deux lignes non consécutives comme deux bougies de suite.
+    if np.any(np.diff(q.index.to_numpy(dtype="int64")) != pas_ms):
+        return False, "grille irrégulière sur les 50 dernières bougies : trou, doublon ou ordre incorrect"
     if q[["open", "high", "low", "close"]].isna().any().any():
         return False, "trou dans les 50 dernières bougies : aucune décision sur une donnée absente"
     if ((q["high"] < q[["open", "close"]].max(axis=1)) | (q["low"] > q[["open", "close"]].min(axis=1))).any():
         return False, "bougies incohérentes récentes"
     age = now_ms - (int(df.index[-1]) + pas_ms)
+    if age < 0:
+        return False, "bougie non clôturée à l’instant de décision"
     if age > 2 * pas_ms:
         return False, f"dernière bougie trop ancienne ({age // 60_000} min) : un ancien cours n'est pas le cours actuel"
     return True, "complet, cohérent et à jour"

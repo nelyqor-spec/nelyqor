@@ -168,8 +168,10 @@ class Engine:
     def __init__(self, settings: Settings, db: Database, rest: Any, clock: Clock | None = None,
                  limits: HardLimits | None = None, state_key: bytes | None = None,
                  command_key: bytes | None = None, store_path: Path | None = None,
-                 commands_path: Path | None = None, display_path: Path | None = None) -> None:
+                 commands_path: Path | None = None, display_path: Path | None = None, *,
+                 precontrole_papier: bool = False) -> None:
         self.s, self.db, self.rest = settings, db, rest
+        self.precontrole_papier = precontrole_papier  # activable explicitement par le labo, pas par l'API
         self.clock = clock or Clock()
         # canal d'ENTRÉE (lecture seule, contenu non fiable) et canal de SORTIE (écriture seule, jamais relu) :
         # aucun des deux n'est la base du moteur
@@ -1151,8 +1153,6 @@ class Engine:
         self.db.kv_set("radar_mode", {"mode": mode, "depuis_ms": now, "par": actor}, now)
         if self.evenementiel is not None:
             self.evenementiel.mode = mode
-            if mode == "simulation":
-                self.evenementiel.regles.partiel_gain = float("inf")  # comptabilité identique à celle du moteur
         self.db.exec("INSERT INTO audit(ts,actor,action,details) VALUES(?,?,?,?)",
                      (now, actor, "mode stratégie événementielle", json.dumps({"mode": mode})))
         return {"ok": True, "note": f"stratégie événementielle : mode {mode}"}
@@ -1196,29 +1196,89 @@ class Engine:
         led = self._ledger("simulation")
         px = self.prices_eur()
         equity, cash = led.value_eur(px), led.s.cash.get("EUR", ZERO)
-        for o in ordres:
-            mk = o["marche"]
-            st = self.states.get(mk)
-            if st is None:
-                continue
-            if o["cote"] == "buy":
-                montant = D(str(o["montant_eur"]))
-                chk = self._check(st, "buy", montant, True, equity, cash, self._exposure("simulation", px) + montant,
-                                  "simulation")
-                r = await ex.submit(OrderRequest(mk, "buy", "market", amount_quote=montant, strategy="evenementiel",
-                                                 check=chk, purpose="entree"), cash)
-                if r.accepted:
-                    meta = self._kv_get("position_meta_simulation", {}, "simulation")
+        achats_en_soumission = {o["marche"]: o["projet"] for o in ordres if o["cote"] == "buy"}
+        ev.achats_en_soumission.update(achats_en_soumission)
+        nouvelles_sorties = {o["marche"] for o in ordres if o["cote"] == "sell"} - ev.sorties_en_soumission
+        ev.sorties_en_soumission.update(nouvelles_sorties)
+        try:
+            for o in ordres:
+                mk = o["marche"]
+                st = self.states.get(mk)
+                if st is None or st.info.quote != "EUR":
+                    continue
+                if o["cote"] == "buy":
+                    montant = D(str(o["montant_eur"]))
+                    chk = self._check(st, "buy", montant, True, equity, cash, self._exposure("simulation", px) + montant,
+                                      "simulation")
+                    stop_papier = D(str(o["projet"].stop)) if self.precontrole_papier else None
+                    r = await ex.submit(OrderRequest(mk, "buy", "market", amount_quote=montant, strategy="evenementiel",
+                                                     check=chk, purpose="entree", stop_papier=stop_papier), cash)
+                    fills = self.db.q("SELECT amount, price, fee FROM fills WHERE intent_id=? AND mode='simulation' "
+                                      "AND side='buy'", (r.intent_id,))
+                    qte = sum((D(f["amount"]) for f in fills), ZERO)
+                    notionnel = sum((D(f["amount"]) * D(f["price"]) for f in fills), ZERO)
+                    # En papier, SimulatedExchange ne prélève que la devise de cotation (EUR ici).
+                    frais = sum((D(f["fee"]) for f in fills), ZERO)
+                    pos = ev.confirmer_achat_papier(o, r.status, self.clock.now_ms(), float(qte), float(notionnel), float(frais))
+                    ev.achats_en_soumission.pop(mk, None)
+                    if pos is not None:
+                        meta = self._kv_get("position_meta_simulation", {}, "simulation")
+                        meta[mk] = {"entry_ts": pos.t, "strategy": "evenementiel", "stop": str(pos.stop)}
+                        self._kv_set("position_meta_simulation", meta, "simulation")
+                        cash -= notionnel + frais
+                elif o["cote"] == "sell":
+                    # Ne jamais convertir une demande partielle en liquidation de toute la position.
+                    if o.get("part") != 1.0:
+                        log.warning("sortie événementielle papier partielle ou sans fraction ignorée")
+                        continue
                     pos = ev.positions.get(mk)
-                    meta[mk] = {"entry_ts": self.clock.now_ms(), "strategy": "evenementiel",
-                                "stop": str(pos.stop if pos else 0)}
-                    self._kv_set("position_meta_simulation", meta, "simulation")
-                    cash -= montant
-                else:
-                    ev.positions.pop(mk, None)  # refusé (Guardian, minimum…) : pas de position fantôme
-            elif mk in self.held_positions("simulation"):
-                await self._protective_exit(ex, mk, st, "evenementiel", "sortie", equity, cash, ZERO)
+                    if (mk not in nouvelles_sorties or pos is None or pos.id != o.get("id")
+                            or pos.sortie_a_reconcilier):
+                        continue
+                    nouvelles_sorties.remove(mk)  # une intention max par lot et par marché
+                    try:
+                        await self._sortie_evenementielle_papier(ex, ev, pos, st, equity, cash, o["raison"])
+                    finally:
+                        ev.sorties_en_soumission.discard(mk)
+        finally:
+            ev.sorties_en_soumission.difference_update(nouvelles_sorties)
+            for mk, projet in achats_en_soumission.items():
+                if ev.achats_en_soumission.get(mk) is projet:
+                    ev.achats_en_soumission.pop(mk)
         self._remplis_hors_cycle = True
+
+    async def _sortie_evenementielle_papier(self, ex: ExecutionEngine, ev: Any, pos: Any, st: MarketState,
+                                           equity: Decimal, cash: Decimal, raison: str) -> None:
+        mk = pos.marche
+        avant = self.held_positions("simulation").get(mk)
+        if avant is None or avant.qty != D(str(pos.qte)):
+            ev.constater_sortie_papier(pos, self.clock.now_ms(), raison, "quantité non rapprochée", verifier=True)
+            self.sauver_evenementiel()
+            return
+        meta = (self._kv_get("position_meta_simulation", {}, "simulation").get(mk) or {})
+        protection = self.protect["simulation"]
+        stop_existant = await protection.status(mk, avant.qty)
+        stop = max(D(str(meta.get("stop") or 0)), stop_existant.trigger or ZERO)
+        traces: list[SubmitResult] = []
+        status, _, _ = await self._protective_exit(ex, mk, st, "evenementiel", "sortie", equity, cash, ZERO,
+                                                   traces_papier=traces)
+        intention = traces[-1].intent_id if traces else ""
+        fills = self.db.q("SELECT amount, price, fee FROM fills WHERE intent_id=? AND mode='simulation' "
+                          "AND side='sell'", (intention,)) if intention else []
+        vendu = sum((D(f["amount"]) for f in fills), ZERO)
+        notionnel = sum((D(f["amount"]) * D(f["price"]) for f in fills), ZERO)
+        frais = sum((D(f["fee"]) for f in fills), ZERO)
+        apres = self.held_positions("simulation").get(mk)
+        reste = apres.qty if apres is not None else ZERO
+        final = status in {"filled", "canceled", "canceledMarketProtection", "rejected", "VETOED", "NOT_PLACED"}
+        verifier = (avant.qty - vendu != reste or status in {"UNKNOWN", "ERREUR"}
+                    or (bool(intention) and not final))
+        ev.constater_sortie_papier(pos, self.clock.now_ms(), raison, status, qte=float(vendu), reste=float(reste),
+                                  notionnel=float(notionnel), frais=float(frais), verifier=verifier)
+        self.sauver_evenementiel()
+        if final and not verifier and apres is not None and stop > 0:
+            # Un fill partiel terminal ou zéro fill n'efface pas la position ni son besoin de protection.
+            await protection.ensure(mk, reste, stop, st.best_bid)
 
     async def boucle_haute_frequence(self) -> None:  # pragma: no cover - boucle de production
         """Chaque seconde : analyse ; historique 1 min chargé progressivement (une requête REST par seconde au plus) ;
@@ -2119,7 +2179,8 @@ class Engine:
                 b = spread_bps(st.best_bid, st.best_ask)
                 sp[m] = float(b) if b is not None else None
             vol = {m: float(st.quote_volume_24h) for m, st in self.states.items()}
-            r = obs.observer(etat, marches, self.candles, sp, vol, now)
+            r = obs.observer(etat, marches, self.candles, sp, vol, now,
+                             horloge_observation=self.clock.now_ms)
             if not r.get("execute"):
                 return
             from .portfolio.observation import synthese
@@ -2165,7 +2226,8 @@ class Engine:
                                         "statut": "estimation non calibrée : cycles complets passés de la stratégie"}})
         chk = self._check(st, "buy", montant, True, equity, cash, expo + montant, "simulation")
         res = await ex.submit(OrderRequest(mk, "buy", "market", amount_quote=montant, strategy=p.strategy, check=chk,
-                                           purpose="entree"), cash)
+                                           purpose="entree",
+                                           stop_papier=D(str(c["stop"])) if self.precontrole_papier else None), cash)
         self._record_decision("simulation", p, res.accepted, p.reasons + res.reasons, False)
         if res.accepted:
             meta = self._kv_get("position_meta_simulation", {}, "simulation")
@@ -2268,7 +2330,8 @@ class Engine:
                            exposure_after=exposure_after, position_after=pos_after, mode=mode)
 
     async def _protective_exit(self, ex: ExecutionEngine, mk: str, st: MarketState, strategy: str, purpose: str,
-                               equity: Decimal, cash: Decimal, stop: Decimal) -> tuple[str, bool, list[str]]:
+                               equity: Decimal, cash: Decimal, stop: Decimal, *,
+                               traces_papier: list[SubmitResult] | None = None) -> tuple[str, bool, list[str]]:
         """Vente de protection au marché SANS jamais laisser la position nue (contre-expertise phase 6, D1) :
         1. la vente est évaluée par le Guardian AVANT d'annuler le stop hébergé : refusée => stop conservé ;
         2. le stop est annulé (annulation confirmée), puis la vente est soumise ;
@@ -2308,6 +2371,8 @@ class Engine:
         except Exception as e:  # noqa: BLE001 — P1 : vente en échec réseau APRÈS l'annulation du stop
             # (intention restée SUBMITTING/UNKNOWN : reprise par `recover` au cycle suivant, jamais resoumise)
             r = SubmitResult("", "ERREUR", False, [f"vente en échec ({type(e).__name__}) : {str(e)[:150]}"])
+        if traces_papier is not None and mode == "simulation":
+            traces_papier.append(r)
         if r.accepted:
             return r.status, True, r.reasons
         h3 = self.held_positions(mode).get(mk)

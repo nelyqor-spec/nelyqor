@@ -69,10 +69,10 @@ def test_etude_segments_chronologiques_et_selection_corrigee():
 
 
 def test_verdict_exige_validation_periode_finale_et_robustesse():
-    ok = {"n": 40, "esperance": 0.004, "incertitude": {"p_negative": 0.02}}
+    ok = {"n": 40, "esperance": 0.004, "incertitude": {"p_negative": 0.02, "blocs": E.MIN_BLOCS_VERDICT}}
     assert E.verdict(ok, {"esperance": 0.001}, False).startswith("non retenue")
     assert E.verdict(ok, {"esperance": 0.001}, True).startswith("avantage ROBUSTE")
-    assert "NON établi" in E.verdict({**ok, "incertitude": {"p_negative": 0.2}}, {"esperance": 0.001}, True)
+    assert "NON établi" in E.verdict({**ok, "incertitude": {"p_negative": 0.2, "blocs": E.MIN_BLOCS_VERDICT}}, {"esperance": 0.001}, True)
     assert "dégradée" in E.verdict(ok, {"esperance": -0.001}, True)
     assert "trop peu" in E.verdict({**ok, "n": 5}, {"esperance": 0.001}, True)
 

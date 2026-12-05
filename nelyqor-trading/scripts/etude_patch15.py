@@ -71,7 +71,9 @@ def main() -> int:
         familles.append((k, h.unite, h.source, h.regles, h.strategies))
     m_total = sum(len(f[4]) for f in familles)
     rapport: dict[str, Any] = {
-        "version": "etude-patch15-1", "genere_ms": int(time.time() * 1000),
+        "version": "etude-patch15-4", "genere_ms": int(time.time() * 1000),
+        "hypothese_drawdown": ("Résultats réalisés agrégés par bougie de sortie, sans valorisation des "
+                               "positions ouvertes ni ordre intra-bougie : pas un drawdown de portefeuille."),
         "source": ("SYNTHÉTIQUE — contrôle du programme, AUCUNE valeur probante" if a.synthetique
                    else "RÉEL — API publique Bitvavo (bougies), aucune donnée reconstituée"),
         "protocole": E.__doc__, "strategies_examinees": m_total, "familles": {}}
@@ -82,18 +84,28 @@ def main() -> int:
         if not data:
             rapport["familles"][nom] = {"disponible": False, "note": f"aucune donnée {src} suffisante"}
             continue
-        res = E.evaluer(data, strats, regles)
-        deg = E.evaluer(data, strats, regles, degrade=True)
+        pas_ms = {"15m": 900_000, "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000}[unite]
+        segments = E.bornes_communes(data, pas_ms)
+        if not segments:
+            rapport["familles"][nom] = {"disponible": False, "note": "pas de plage commune suffisante"}
+            continue
+        diag: dict[str, dict[str, dict[str, int]]] = {}
+        diag_stress: dict[str, dict[str, dict[str, int]]] = {}
+        res = E.evaluer(data, strats, regles, pas_ms=pas_ms, diagnostics=diag)
+        deg = E.evaluer(data, strats, regles, degrade=True, pas_ms=pas_ms, diagnostics=diag_stress)
         sel = E.selection(res, m_total)
         n_m = len(data)
         bornes = {m: [int(d.index[0]), int(d.index[-1])] for m, d in data.items()}
+        seg_bars = {seg: sum(int(((d.index >= lo) & (d.index < hi)).sum()) for d in data.values())
+                    for seg, (lo, hi) in segments.items()}
         fam: dict[str, Any] = {"disponible": True, "unite": unite, "marches": bornes, "regles": regles.__dict__,
-                               "references": E.references(data, regles), "selection": sel, "strategies": {}}
+                               "segments_communs_ms": segments, "barres_observees": seg_bars,
+                               "references": E.references(data, regles, pas_ms=pas_ms), "selection": sel, "strategies": {}}
         for s in strats:
-            seg_bars = {seg: sum(int(len(d) * (d1 - d0)) for d in data.values()) for seg, d0, d1 in E.SEGMENTS}
             m = {seg: E.metriques(res[s][seg], regles, seg_bars[seg], n_m) for seg, _, _ in E.SEGMENTS}
             md = E.metriques(deg[s]["finale"], regles.degradees(), seg_bars["finale"], n_m)
             fam["strategies"][s] = {**m, "finale_degradee": md,
+                                    "qualite_horloge": {"normal": diag[s], "stress": diag_stress[s]},
                                     "verdict": E.verdict(m["finale"], md, sel["strategies"][s]["validation"])}
         rapport["familles"][nom] = fam
     rapport["duree_s"] = round(time.time() - t0, 1)

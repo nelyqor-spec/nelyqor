@@ -108,8 +108,11 @@ def evaluer(nom: str, data: dict[str, pd.DataFrame], sigs: dict[str, Signals], r
             par_reg.setdefault(lab, []).append(float(x))
         out[f"{int(cap)}_eur"] = {
             "valeur_finale": res["valeur_finale"], "resultat_eur": res["resultat_eur"], "rendement": res["rendement"],
-            "baisse_max": res["baisse_max"], "frais_eur": res["frais_eur"], "transactions": len(tr),
+            "baisse_max": res["baisse_max"], "baisse_max_liquidation": res["baisse_max_liquidation"],
+            "frais_eur": res["frais_eur"], "transactions": len(tr),
             "positions_ouvertes_fin": res["positions_ouvertes_fin"], "refus": res["refus"],
+            "ventes_partielles": len(res["ventes_partielles"]),
+            "produit_partiel_positions_ouvertes_fin": res["produit_partiel_positions_ouvertes_fin"],
             "exposition": res["exposition_moyenne"], "bilan_economique": res["bilan_economique"],
             "rendement_brut_moyen": float(brut.mean()) if len(brut) else None,
             "rendement_net_moyen": float(net.mean()) if len(net) else None,
@@ -123,7 +126,8 @@ def evaluer(nom: str, data: dict[str, pd.DataFrame], sigs: dict[str, Signals], r
             "p_esperance_negative": float((bs <= 0).mean()) if bs is not None else None,
             "sharpe_deflate": R.sharpe_deflate(dj, essais),
             "par_regime": {k: {"n": len(v), "moyenne": float(np.mean(v))} for k, v in sorted(par_reg.items())},
-            "degrade": {"resultat_eur": deg.get("resultat_eur"), "baisse_max": deg.get("baisse_max")},
+            "degrade": {"resultat_eur": deg.get("resultat_eur"), "baisse_max": deg.get("baisse_max"),
+                        "baisse_max_liquidation": deg.get("baisse_max_liquidation")},
         }
         if cap == 100.0:
             out["_jours"] = dj
@@ -346,14 +350,15 @@ def resume(r: dict[str, Any]) -> str:
     li = [f"# Recherche PATCH 15 — {r['source']}", "",
           f"Essais cumulés (toutes études) : {r['essais']['cumules']} ; Reality Check global : p = "
           f"{r['reality_check'].get('p_valeur')} (meilleure : {r['reality_check'].get('meilleure')}).", "",
-          "| stratégie | unité | 100 € → | 500 € → | baisse max | transactions | brut moy. | net moy. | réussite | "
+          "| stratégie | unité | 100 € → | 500 € → | baisse max cours / liquidation | transactions | brut moy. | net moy. | réussite | "
           "PF | P(≤0) | DSR | plis + | dégradé 100 € | verdict |", "|" + "---|" * 15]
     for k, v in r["resultats"].items():
         a, b = v.get("100_eur") or {}, v.get("500_eur") or {}
         dsr = (a.get("sharpe_deflate") or {}).get("dsr")
         pf = a.get("profit_factor")
         li.append(f"| {k} | {v.get('unite', '')} | {a.get('valeur_finale', 0):.2f} € | {b.get('valeur_finale', 0):.2f} € | "
-                  f"{_p(a.get('baisse_max'), 1)} | {a.get('transactions', '—')} | {_p(a.get('rendement_brut_moyen'))} | "
+                  f"{_p(a.get('baisse_max'), 1)} / {_p(a.get('baisse_max_liquidation'), 1)} | "
+                  f"{a.get('transactions', '—')} | {_p(a.get('rendement_brut_moyen'))} | "
                   f"{_p(a.get('rendement_net_moyen'))} | {_p(a.get('taux_reussite'), 0)} | "
                   f"{'—' if pf is None else f'{pf:.2f}'} | {a.get('p_esperance_negative', '—')} | "
                   f"{'—' if dsr is None else f'{dsr:.3f}'} | {sum(1 for x in v.get('plis', []) if x > 0)}/{len(v.get('plis', []))} | "
