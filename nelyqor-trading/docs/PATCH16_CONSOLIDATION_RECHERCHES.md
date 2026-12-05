@@ -201,3 +201,44 @@ Verdict figé :
 - au moins 55 % des blocs positifs.
 
 Le résultat net est publié séparément. Un avantage brut n'est pas une rentabilité.
+
+### 6.1 Résultat de l'étude réelle MS (CI, run 47562279211)
+
+Données :
+- bougies 15 min publiques Bitvavo, 420 jours, soit 40 320 barres ;
+- calibration sur les 210 premiers jours, validation sur les 210 suivants.
+
+Les chiffres ci-dessous sont mesurés sur la validation, **avant frais**. Ce sont des moyennes par transaction. Le témoin
+« univers » donne l'espérance du hasard apparié aux mêmes dates.
+
+| Bras | Variante choisie en calibration | Transactions | MS brut | Univers | Avantage | p (hasard) | Blocs > 0 | Net à 35 pb |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| large sans XLM (verdict) | s0.5, 1 h–24 h, 48 h | 286 | −0,03 % | −0,09 % | +0,05 % | 0,27 | 47 % | −0,73 % |
+| large avec XLM | s0.5, 1 h–24 h, 48 h | 292 | −0,00 % | −0,09 % | +0,07 % | 0,16 | 47 % | −0,70 % |
+| ADA/ETH/SOL/XRP | s1, 1 h–24 h, 48 h | 83 | −0,03 % | −0,02 % | −0,03 % | 0,61 | 22 % | −0,73 % |
+
+Les références M1 et M2 (R16, 0 pb, 100 €) sont mesurées sur la même validation. Toutes perdent, même sans frais :
+
+| Référence | Large sans XLM | Large avec XLM | Univers R11 |
+|---|---:|---:|---:|
+| M1 | −4,48 € (2 994 achats) | −3,33 € (3 076 achats) | −25,35 € (2 425 achats) |
+| M2 | −15,13 € (3 003 achats) | −28,82 € (3 069 achats) | −32,01 € (2 425 achats) |
+
+Lecture :
+- **Verdict figé : « avantage de sélection NON démontré avant frais ».** Les conditions p < 0,05 et « au moins 55 % des
+  blocs positifs » ne sont pas remplies.
+- La rotation baisse fortement : 3 à 20 transactions par 14 jours, contre 120 à 200 pour R11/R16, avec une détention
+  médiane de 4 à 12 h. Le défaut de rotation est donc corrigé, mais l'avantage reste trop faible pour être distingué du
+  hasard.
+- Sur le bras large, 11 variantes sur 12 ont un avantage moyen positif. Ces avantages sont faibles (t ≤ 1,1) et non
+  significatifs.
+- La seule valeur p < 0,05 est celle de la variante s1.5, 4 h–24 h, 24 h max : 44 transactions, avantage +0,62 %,
+  p = 0,031.
+  - Elle n'a **pas** été choisie sur la calibration.
+  - Elle est 1 parmi 12 : le seuil corrigé de Bonferroni serait 0,004.
+  - Elle n'a que 44 transactions.
+  - **Elle n'est donc pas retenue** : la retenir serait une sélection a posteriori.
+  - Elle peut seulement servir d'hypothèse pré-enregistrée pour une prochaine fenêtre jamais consultée, avec ses
+    paramètres figés dès maintenant.
+- Net : toutes les variantes sont négatives à 35 pb par exécution. Aucune n'est présentée comme rentable.
+- XLM : l'écart est faible (+0,02 % d'avantage avec XLM). XLM n'explique pas les résultats.
