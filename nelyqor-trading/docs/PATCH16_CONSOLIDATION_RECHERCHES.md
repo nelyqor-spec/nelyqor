@@ -9,14 +9,29 @@ Aucune stratégie n'est validée comme rentable ; ce document ne change pas cett
 | Élément | État dans cette session |
 |---|---|
 | PDF cumulatif 76 pages | **reçu et lu en entier** |
-| `Nelyqor_Transmission_Claude_Patch16.zip` (TRANSMISSION_PATCH_16.md, `labo-final.diff`, correctifs Dote, scripts R01–R16, preuves) | **non reçu** : seul le PDF est arrivé. Introuvable dans le conteneur et sur GitHub. |
-| Arbre Dote `6fed3e2be983ce894151096eaa1fea3c82afdcea` (1 315 réussis / 2 ignorés) | absent du dépôt (`git cat-file` : objet inconnu) |
-| Correctif Codex `041bbb0` (branche `codex/c8b-causalite`) | absent du dépôt |
-| `PATCH15_RESULTATS_CONTRE_EXPERTISE.md` et le code « momentum relatif / Ridge » (+200,20 €) | **absents de toutes les branches** (recherche `git grep` sur les 13 branches distantes) : le script public `recherche_patch15.py` ne contient ni « momentum relatif » ni Ridge. Le résultat +200,20 € reste donc **non reproductible** ici aussi. |
+| `Nelyqor_Transmission_Claude_Patch16.zip` (87 fichiers) | **reçu** (second envoi) ; `TRANSMISSION_PATCH_16.md` lu (13 sections) ; archives contrôlées, rien exécuté hors copie jetable |
+| `labo-final.diff` (SHA256 `0558ae30…` conforme) | appliqué sur `c8b1a70` en copie jetable : **arbre `6fed3e2be983…` identique**, `git diff --cached --check` propre |
+| Suite Dote (annoncée 1 315 réussis / 2 ignorés) | **reproduite : 1 316 réussis / 1 ignoré** (Python 3.13.18, TZ=UTC). Écart = test « absence de rclone », exécuté ici (rclone absent) au lieu d'être ignoré. Même total, 0 échec. |
+| Correctif Codex `041bbb0` (branche `codex/c8b-causalite`) | **toujours absent** : seul le rapport `AUDIT_CAUSALITE_C8B1_CORRECTIF.md` est fourni. Non comparé, non revendiqué. À demander à sa session d'origine. |
+| Code du « momentum relatif / Ridge » du rapport Patch 15 (+200,20 €) | le rapport est fourni ; **le code et les artefacts qu'il cite (`reports/patch15/experiences_patch15*.json`) n'existent sur aucune branche ni dans la recherche de code GitHub** : la session qui les a produits ne les a pas poussés. Résultat **non reproductible** ; aucune reconstruction n'est présentée comme reproduction. |
 | Données de marché | API Bitvavo inaccessible depuis ce conteneur ; l'étude réelle passe par la CI (bougies publiques). |
 
-Conséquence : les correctifs de Dote (Labo37, cache, réception) ne peuvent pas être comparés ligne à ligne. Ils sont
-consignés ci-dessous comme **contrats à respecter**, confrontés à l'état actuel du code, sans être superposés à l'aveugle.
+### 0.1 Intégration Dote sur `claude/new-session-cv44ga` (commit 7ab5049)
+
+Diff appliqué en trois voies sur la tête de branche (Patch 15 + P0 du Patch 16 + laboratoire momentum) : **aucun
+conflit**. Matrice des chevauchements :
+
+| Fichier | Dote | Patch 16 (Claude) | Décision |
+|---|---|---|---|
+| `backend/runner.py` | pré-contrôle papier (stop avant entrée, désactivé par défaut), sorties événementielles rapprochées sur les fills (quantité vendue, reliquat protégé, UNKNOWN/ERREUR à vérifier, une intention par marché et par lot), horloge d'observation | classement des opportunités, coût exact, stop figé, rachat par stratégie, bougies en retard | **les deux conservés** : fonctions disjointes, fusion ligne à ligne sans conflit |
+| `scripts/recherche_patch15.py` | baisse max en liquidation, ventes partielles, produit partiel ouvert | témoins corrigés (N08) | **les deux conservés** : complémentaires |
+| `backend/research/signals.py` | `aggregate_daily(base_ms=…)` via `resample_ohlc_strict` | — | **rejeté** : fichier de recherche **figé** (phase 5). Défaut réel (pas estimé sur des bougies futures) consigné ; le test correspondant est un `xfail(strict=True)` qui échouera si le fichier figé change. `resample_strict.py` (nouveau) est conservé et utilisé par `etude15.preparer`. |
+| `backend/research/etude15.py`, `portefeuille.py` (Patch 15, non figés) | horloge, cash causal, drawdown NAV/simultané, départage explicite, partiels, minimum net, fin de simulation, stop minimum | — | **retenus** |
+| `backend/execution/simulator.py`, `engine.py` | stop papier, refus avant entrée | — | **retenus** (pas de chevauchement) |
+| `backend/strategies/cycle.py`, `evenementiel.py`, `portfolio/observation.py`, `chaine.py` | limites calendaires, objectif limite causal, reprise et clôture événementielles, timing d'observation | — | **retenus** |
+
+Suite combinée (Patch 15 + P0 + laboratoire momentum + Dote) : **1 347 réussis, 1 ignoré, 1 xfail attendu, 0 échec** ;
+ruff et mypy (134 fichiers) propres.
 
 ## 1. Défauts techniques (section 3) : état du code contre recherches
 
@@ -105,3 +120,28 @@ consignés ci-dessous comme **contrats à respecter**, confrontés à l'état ac
    isolé** (100 €/500 € séparés, une position, ≤ 10 % NAV, plafond 50 €, stop indépendant). Sinon elle est consignée
    comme négative.
 4. Moyen terme (4 h–7 j) : étude séparée, secondaire.
+
+## 5. Résultat de l'étude réelle du momentum relatif (CI, runs 47558660966 et 47559419847)
+
+Bougies 15 min publiques Bitvavo, 420 jours, 30 blocs de 14 jours par bras, protocole figé avant calcul. Les fenêtres
+consommées et les blocs incomplets sont exclus. 100 € fictifs ; 500 € donnent les mêmes signes.
+
+| Bras | Méthode / politique | Coût 0 pb : médiane par bloc | Blocs > 0 | Coût 35 pb : médiane | Achats par bloc |
+|---|---|---:|---:|---:|---:|
+| ADA/ETH/SOL/XRP | M1/A | −7,03 € | 33 % | −69,40 € | 158 |
+| ADA/ETH/SOL/XRP | M3/B (meilleure) | −5,56 € | 38 % | −60,29 € | 122 |
+| large sans XLM | M1/A | −5,42 € | 35 % | −76,41 € | 195 |
+| large sans XLM | M1/B | −5,42 € | 35 % | −71,10 € | 166 |
+| large avec XLM | M2/A | −2,78 € | 30 % | −76,61 € | 200 |
+
+Lecture :
+- **Verdict figé : « non retenue » pour les 8 variantes.**
+- Négatif **même sans frais** : le signal 15 min, sous cette forme, n'apporte aucun avantage avant coûts.
+- À 35 pb, la rotation (130 à 200 achats par bloc de 14 jours) détruit 60 à 77 % du capital : ceci confirme R11.
+- Le hasard apparié fait au moins aussi bien dans 71 à 100 % des blocs.
+- La politique B (maintien) réduit les pertes d'environ 5 € par bloc sans les rendre positives : ceci confirme R12.
+- XLM : −18,17 € cumulés sur 30 blocs (M1/A, 35 pb). XLM n'explique aucun gain ici.
+- Décision : la **forme mécanique R11/R16 à 15 min est écartée** ; le module reste au laboratoire comme base de
+  comparaison.
+- Toute nouvelle variante devra réduire drastiquement la rotation (horizon de détention long, sortie sur invalidation)
+  et battre le hasard apparié **avant** coûts.
