@@ -198,7 +198,7 @@ Anomalie : si la méta d'une position est perdue, le stop est **recalculé à ch
 
 ## 13. Tests réellement exécutés
 
-- `pytest -q tests/` (rôle `lab`) sur 4439d5e : voir le résultat en fin de document.
+- `pytest -q tests/` (rôle `lab`) sur 4439d5e : **1001 réussis, 1 ignoré**, 0 échec (4 min 07 s). Les commits fusionnés ensuite (dd722f1 et ses prédécesseurs) touchent seulement l'affichage des portefeuilles et ne changent aucun constat.
 - Sonde `scratchpad/sonde.py` (exécutée), résultats :
   - horizons calculés `(3, 5, 10, 30, 60)` ;
   - horizons absents `[1, 15, 20, 40, 50, 120 … 720, 1440]` ;
