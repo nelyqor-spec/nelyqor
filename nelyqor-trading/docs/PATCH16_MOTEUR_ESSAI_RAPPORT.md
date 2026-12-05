@@ -62,11 +62,30 @@ Le vérificateur indépendant (`scripts/verifier_essai.py`) relit les bases sans
 
 La réécriture numpy des horizons fait passer un cycle de ≈ 3,2 s à ≈ 0,16 s.
 
-En direct, le cycle comprend en plus le réseau (39 requêtes publiques par minute) : voir §5.
+**En direct sur le vrai Bitvavo** (CI, 14 portefeuilles, 13 marchés, un cycle par minute) :
 
-## 5. Résultats sur le vrai Bitvavo (CI)
+| Mesure | 1er passage (collecte séquentielle) | Après correction (collecte parallèle, carnets en dernier) |
+|---|---|---|
+| Collecte des données, médiane / p95 | ≈ 10,6 s / 16 s | **2,0 s / 2,5 s** |
+| Âge maximal des carnets à la décision, p95 | jusqu'à 9,5 s | **0,6 à 0,9 s** |
+| Carnets périmés (> 15 s) | 2 | **0** |
+| Décision des 14 portefeuilles, médiane / p95 / max | 55 / 93 / 111 ms | 83 / 104 / 126 ms |
+| Mémoire maximale | 193 Mo | 196 Mo |
+| CPU | 6,1 s pour 19 min, ≈ 0,5 % d'un cœur | 7,3 s pour 19 min, ≈ 0,6 % d'un cœur |
+| Erreurs de source | 0 | 0 |
 
-_(complété après le passage du workflow, voir §7)_
+## 5. Résultats sur le vrai Bitvavo (CI `nelyqor-essai-direct`, commit e565a96)
+
+Déroulé : 20 min d'essai, arrêt normal, puis 7 min de reprise sur le même dossier. En parallèle, le contrôle mécanique tourne 14 min, est tué brutalement (`kill -9`), puis reprend 15 min.
+
+- **Fonctionnement continu.** 28 cycles d'essai et 30 cycles de contrôle après reprise. 0 erreur de source, 0 carnet périmé, 0 erreur de portefeuille, aucun portefeuille en pause.
+- **Analyse permanente.** 21/21 horizons calculés en direct (ETH-EUR). Les méthodes MS, HASARD et CASH ont été évaluées à chaque cycle (8 évaluations sur les 8 cycles de la reprise).
+- **Achats réels simulés par les méthodes.** M1 et M2 ont chacune acheté (100 € et 500 €) sur leur propre décision, à la clôture d'une barre 15 min. Chaque achat a reçu un stop natif, relevé 5 fois pendant la hausse et jamais abaissé. La position a été conservée après l'arrêt et la reprise, sans doublon et avec une seule protection active.
+- **Aucune transaction des autres méthodes.** MS_court, MS_pre, MS_moyen et HASARD n'ont émis aucun signal (seuils non atteints ; probabilité de 10 % par barre pour HASARD). Aucune transaction n'a été forcée.
+- **Contrôle mécanique** (dossier séparé, hors catalogue). Achat sur le vrai carnet, protection relevée 4 fois, vente après 5 min, puis réentrée après la reprise suivant le `kill -9`. Frais de 0,25 % comptés : −0,03 € et −0,15 € sur ce cycle, ce qui n'est pas un résultat de méthode. Aucun stop ni UNKNOWN resté actif à la fin.
+- **Vérification indépendante.** 0 anomalie sur les 14 portefeuilles d'essai et sur le contrôle : avant la reprise, après la reprise et à la fin.
+
+**Docker (`nelyqor-deploy-check`, 126/126).** Service `essai` isolé, sans secret ni volume du moteur. API, moteur et Caddy injoignables. Cycles publiés, 14 portefeuilles, aucune erreur de source, vérification sans anomalie. Le premier passage a révélé que le volume `/essai` appartenait à root et faisait redémarrer le service en boucle ; c'est corrigé dans le Dockerfile.
 
 ## 6. Limites restantes
 
@@ -80,4 +99,13 @@ _(complété après le passage du workflow, voir §7)_
 
 ## 7. Commit et contrôles
 
-Voir la réponse de livraison : commit final, résultats de `nelyqor-trading`, `nelyqor-deploy-check`, `nelyqor-incident-check` et `nelyqor-essai-direct`.
+| Contrôle | Résultat |
+|---|---|
+| Suite complète locale | 1388 réussis, 1 ignoré, 1 échec attendu (xfail) |
+| ruff / mypy (`backend`) | Aucun problème |
+| `nelyqor-trading` (CI) | Réussi |
+| `nelyqor-deploy-check` (Docker, 126 contrôles) | Réussi |
+| `nelyqor-incident-check` | Réussi |
+| `nelyqor-essai-direct` (vrai Bitvavo) | Réussi |
+
+Branche `claude/new-session-cv44ga`. Rien n'est fusionné dans `main` et rien n'est déployé.
