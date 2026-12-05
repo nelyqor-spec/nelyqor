@@ -38,19 +38,19 @@ ruff et mypy (134 fichiers) propres.
 | Défaut | Recherche (source PDF) | État `claude/new-session-cv44ga` | Reste à faire |
 |---|---|---|---|
 | Données futures | Codex/Dote p. 4, 18 ; 8 640 comparaisons Dote | ✅ 13 tests d'invariance au préfixe (`test_patch16_causalite.py`) + 2 nouveaux (momentum) | rejouer l'arbre Labo37 quand il sera transmis |
-| Bougie clôturée mais non reçue (18 h 00 reçue 18 h 03) | p. 20, 33, 35 | 🟡 P0 refuse les bougies en retard de ≥ 2 h ; **pas encore** d'horodatage `received_ms` par bougie | ajouter `recu_ms` au cache, refuser `recu_ms > décision` (contrat Dote) |
+| Bougie clôturée mais non reçue (18 h 00 reçue 18 h 03) | p. 20, 33, 35 | ✅ Patch 16 : première réception conservée, révision comptée (`bougies_revisees`), lecture `received_ms ≤ décision` (`test_patch16_defauts.py`) | — |
 | Données manquantes / contradictoires | p. 26 (segmentation), p. 33 (lot inversé rejeté dans les deux ordres) | 🟡 laboratoire : trou = NaN, doublons rejetés tous les deux (nouveau module) ; moteur actif : à auditer | delta « doublons du cache » de Dote à recevoir puis comparer |
 | Achat financé par une vente non exécutée | p. 4, 18, 43 | 🟡 papier : la vente est remplie avant l'achat dans le même cycle ; à prouver par test dédié | test « vente refusée → achat non financé » |
 | Dimensionnement sur prix futur | p. 2, 18 | ✅ P0 : réévaluation sur trésorerie restante ; décision sur bougies closes | — |
-| Doublons d'achats / ventes (SENT ×3, ZEUS ×4) | p. 3, 23 | 🟡 renouvellement par stratégie (P0) ; identifiants intent/order/fill non liés de bout en bout | lien intent→order→fill + test SIGKILL (contrat Dote 18) |
+| Doublons d'achats / ventes (SENT ×3, ZEUS ×4) | p. 3, 23 | ✅ décision → intention → ordre → exécution (`intent_id` dans chaque décision d'achat et de vente ; test de bout en bout) | test SIGKILL réel (processus tué) |
 | Désynchronisation au redémarrage | p. 5, 23 | ✅ 2 tests de reprise (`test_patch16_reprise.py`) | cas Dote « vente appliquée deux fois » (0,0001 BTC) à reproduire |
-| Ordres UNKNOWN | p. 23 | 🟡 réconciliation Patch 15 ; NOT_PLACED / pause Guardian à vérifier | interdiction de resoumission UNKNOWN : test |
+| Ordres UNKNOWN | p. 23 | ✅ UNKNOWN survit au redémarrage, jamais resoumis, achats bloqués ; NOT_PLACED libère la réservation (tests) | — |
 | Ventes partielles / reliquats | p. 5, 6 | 🟡 | ne comptabiliser que les quantités exécutées : test partiel/intégral |
 | Valorisation / drawdown NAV | p. 4, 6 (+10/−10/−10 simultanés) | 🟡 `backend/research/portefeuille.py` est figé ; le nouveau labo valorise aux exécutions | drawdown NAV agrégé par instant dans `backend/essai` (pas de modification des fichiers figés) |
 | Départage alphabétique | p. 2, 4, 23, 24 | ✅ moteur actif : classement par avantage puis t (P0) ; ✅ labo : égalité en tête → abstention | égalités exactes du moteur actif : abstention ou RVOL24 causal (à décider, 100 permutations fixes) |
 | Frais, spread, glissement | p. 42, 46 | ✅ `cout_aller_retour` exact (frais + demi-écart + glissement à chaque ordre) | — |
 | Stop abaissé après perte de méta | p. 5 | ✅ P0 : stop reconstitué figé, jamais abaissé | — |
-| Minima Bitvavo | p. 5 (420 marchés : 0/420 protégeables à 5,02 €, 418/420 à 6 €) | 🟡 contrôles min/pas existants | refuser une entrée dont le stop protégé ne passerait pas le minimum (≥ 6 € indicatif, par marché) |
+| Minima Bitvavo | p. 5 (420 marchés : 0/420 protégeables à 5,02 €, 418/420 à 6 €) | ✅ minimum protégeable (Patch 6) distinct du minimum d'achat, testé ; plus d'arrondi vers le haut quand une position existe | — |
 | Alertes `arret_protection` VPS (05:12, 11:01, 11:13, 16:36) | p. 3, 29 | ⛔ cause inconnue ; pas d'accès aux journaux (VPS interdit) | export anonymisé en lecture seule par le propriétaire |
 
 ## 2. Registre des méthodes (gardées, écartées, à ne pas refaire)
@@ -145,3 +145,59 @@ Lecture :
   comparaison.
 - Toute nouvelle variante devra réduire drastiquement la rotation (horizon de détention long, sortie sur invalidation)
   et battre le hasard apparié **avant** coûts.
+
+## 6. Patch 16, suite : moteur d'essai, 21 horizons, momentum sélectif
+
+**Moteur d'essai indépendant** (`backend/essai/moteur.py`) :
+- un bras par méthode × capital (100 € et 500 €) ;
+- chaque bras a sa propre base SQLite, son échange simulé, son Guardian, sa trésorerie, ses intentions, ses exécutions
+  et son journal ;
+- mêmes composants que le moteur principal : `ExecutionEngine`, `Guardian`, `ProtectionManager`, `Ledger` ;
+- interfaces : `Methode.evaluer`, `MethodeClassement.classer`, `PolitiqueSortie.evaluer` et un `ContexteCausal` en
+  lecture seule (bougies clôturées ET reçues) ;
+- une seule implémentation pour l'historique et le direct (consommation d'`Instantane`) ;
+- reprise après arrêt brutal à partir de la base du bras : stops reposés au niveau mémorisé, jamais plus bas ;
+- départage déterministe non alphabétique (100 permutations testées) ;
+- abstention si le minimum ou la protection n'est pas atteignable ;
+- charge testée à 30, 60 et 100 marchés ;
+- aucune importation par `runner.py` ni par l'API, donc aucune promotion automatique.
+
+Paramètres R16 candidats appliqués par défaut :
+- une position ;
+- 10 % de la valeur ;
+- plafond 50 € ;
+- réserve 2 %.
+
+Une deuxième position sur la même crypto (horizon différent) est **refusée** tant que le registre agrège les quantités
+par crypto : elle reviendrait à un renforcement sous un seul stop. Le contrat l'autorise sans l'imposer.
+
+**21 horizons** (`backend/essai/horizons.py`) :
+- 1, 5, 10, 15, 20, 30, 40 et 50 min ; 1 à 12 h ; 24 h ;
+- seaux UTC, clôturés ET reçus ;
+- trou explicite (NaN) sans interpolation ; doublons contradictoires rejetés ;
+- un horizon non multiple de la cadence source est **indisponible**. Depuis des bougies 15 min : 1, 5, 10, 20, 40 et
+  50 min le sont ; il faut des bougies 1 min pour ces six horizons ;
+- horizon de sélection, cadence de surveillance et durée de détention sont trois paramètres distincts.
+
+**Momentum relatif sélectif multi-horizons « MS »** (`backend/essai/momentum_selectif.py`) :
+- z-scores de rendement relatifs, normalisés par la volatilité 7 j, sur 1 h / 4 h / 12 h / 24 h ;
+- entrée seulement au premier rang, avec seuil, accord sur la majorité des horizons (pas l'unanimité) et 24 h propre
+  positif ;
+- maintien tant que le score reste ≥ 0 (hystérésis), avec durée maximale ;
+- stop −3σ√16 ; carence d'une heure après une sortie ;
+- même code dans l'étude et dans le moteur d'essai (`MethodeMS` / `PolitiqueMS`).
+
+M1 et M2 restent publiés comme références sur la même validation.
+
+**Étude CI** (`scripts/etude_momentum_selectif.py`, workflow `nelyqor-etude-momentum-selectif`) :
+- calibration sur la première moitié de l'historique, validation sur la seconde ;
+- 12 variantes, une seule choisie sur la calibration ; les 12 sont publiées ;
+- témoin : hasard apparié avant frais (mêmes instants, 1000 tirages).
+
+Verdict figé :
+- au moins 30 transactions ;
+- avantage moyen > 0 ;
+- p < 0,05 ;
+- au moins 55 % des blocs positifs.
+
+Le résultat net est publié séparément. Un avantage brut n'est pas une rentabilité.

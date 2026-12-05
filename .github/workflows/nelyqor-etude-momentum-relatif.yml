@@ -9,7 +9,8 @@ on:
     branches: ["claude/**"]
     paths:
       - "nelyqor-trading/scripts/etude_momentum_relatif.py"
-      - "nelyqor-trading/backend/essai/**"
+      - "nelyqor-trading/backend/essai/momentum_relatif.py"
+      - "nelyqor-trading/backend/essai/temoins.py"
       - ".github/workflows/nelyqor-etude-momentum-relatif.yml"
 
 permissions:
