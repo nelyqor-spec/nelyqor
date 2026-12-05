@@ -258,8 +258,19 @@ def main() -> int:
     if len(ew):
         rj = ew.pct_change().mean(axis=1).fillna(0)
         v = (1 + rj).cumprod()
+        # PATCH 16 (N08) : clé historique conservée pour comparer aux rapports publiés, mais ce calcul est un
+        # RÉÉQUILIBRAGE QUOTIDIEN À POIDS ÉGAUX SANS FRAIS, pas un achat-conservation. Témoins corrects ajoutés.
         refs["achat_conservation_univers_egal"] = {"rendement": float(v.iloc[-1] - 1),
-                                                   "baisse_max": float((v / v.cummax() - 1).min())}
+                                                   "baisse_max": float((v / v.cummax() - 1).min()),
+                                                   "nature": "rééquilibrage quotidien à poids égaux, sans frais "
+                                                             "(nom historique trompeur)"}
+        from backend.essai.temoins import achat_conservation_quantites_fixes, reequilibre_poids_egaux
+        for nom_t, serie in (("achat_conservation_quantites_fixes",
+                              achat_conservation_quantites_fixes(ew, frais=0.0025)),
+                             ("reequilibrage_poids_egaux_avec_couts", reequilibre_poids_egaux(ew, cout=0.0035))):
+            if len(serie):
+                refs[nom_t] = {"rendement": float(serie.iloc[-1] - 1),
+                               "baisse_max": float((serie / serie.cummax() - 1).min())}
     rep["references"] = refs
     # ---------------------------------------------------------------- tests globaux
     rc = R.reality_check({k: v["_jours"] for k, v in res.items() if len(v.get("_jours", [])) > 60})

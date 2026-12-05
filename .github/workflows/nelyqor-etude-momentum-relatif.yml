@@ -1,0 +1,50 @@
+# Nelyqor Trading — PATCH 16 : étude du momentum relatif (R16) sur bougies 15 min RÉELLES publiques de Bitvavo.
+# Laboratoire uniquement : aucune clé, aucun ordre, aucune base de production, aucune activation. Protocole figé dans
+# nelyqor-trading/scripts/etude_momentum_relatif.py (tous les blocs de 14 jours, fenêtres consommées exclues du verdict).
+name: nelyqor-etude-momentum-relatif
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - "nelyqor-trading/scripts/etude_momentum_relatif.py"
+      - "nelyqor-trading/backend/essai/**"
+      - ".github/workflows/nelyqor-etude-momentum-relatif.yml"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: nelyqor-trading
+
+env:
+  NELYQOR_REAL_TRADING_ALLOWED: "false"
+  NELYQOR_ROLE: lab
+
+jobs:
+  etude:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13", cache: pip, cache-dependency-path: nelyqor-trading/requirements.lock}
+      - run: pip install -r requirements.lock
+      - name: Téléchargement des bougies 15 min publiques (420 jours, 14 marchés EUR)
+        run: |
+          python scripts/download_candles.py --interval 15m --days 420 --pause 0.05 --time-budget 2400 \
+            --markets BTC-EUR,ADA-EUR,ETH-EUR,SOL-EUR,XRP-EUR,DOGE-EUR,LTC-EUR,DOT-EUR,LINK-EUR,AVAX-EUR,NEAR-EUR,BCH-EUR,TRX-EUR,XLM-EUR
+          python scripts/download_candles.py --report --interval 15m > ../couverture_15m.json || true
+      - name: Étude (protocole figé)
+        run: python scripts/etude_momentum_relatif.py --out ../etude_momentum_relatif.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nelyqor-etude-momentum-relatif
+          path: |
+            etude_momentum_relatif.json
+            couverture_15m.json
+          retention-days: 30
