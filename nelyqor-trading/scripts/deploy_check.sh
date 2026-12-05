@@ -108,7 +108,7 @@ export PORT ROOT_DIR
 
 cleanup() {
   dc logs --no-color --timestamps > "$OUT/compose_logs.txt" 2>&1 || true
-  for s in engine api caddy fakebitvavo news laboratoire; do dc logs --no-color "$s" > "$OUT/log_$s.txt" 2>&1 || true; done
+  for s in engine api caddy fakebitvavo news laboratoire graphiques; do dc logs --no-color "$s" > "$OUT/log_$s.txt" 2>&1 || true; done
   if [ "$KEEP" = 0 ]; then dc down -v --remove-orphans > /dev/null 2>&1 || true; fi
   docker run --rm --user 0 -v "$WORK:/w" "$IMAGE" sh -c 'rm -rf /w/secrets' > /dev/null 2>&1 || true
   rm -rf "$WORK"
@@ -171,6 +171,9 @@ services:
   laboratoire:   # mise à jour « Stratégies » : un seul passage SANS téléchargement (aucun appel à Bitvavo en test)
     image: $IMAGE
     command: ["sh", "-c", "python -m backend.laboratoire.service --une-fois --sans-telechargement && exec sleep infinity"]
+  graphiques:   # PATCH 15b : service des graphiques au repos (aucun appel à Bitvavo en test)
+    image: $IMAGE
+    command: ["sh", "-c", "exec sleep infinity"]
   caddy:
     ports: !override ["127.0.0.1:${PORT}:80"]
     volumes:
@@ -346,6 +349,24 @@ for h,p in (('api',8000),('engine',8000),('caddy',80),('172.30.57.10',80)):
 sys.exit(1 if bad else 0)"; }
 check "laboratoire : réseau isolé (API, moteur et Caddy injoignables)" labo_cannot_reach_stack
 api_json() { curl -s -H "Cookie: nq_session=$SID_A" "http://localhost:$PORT$1"; }
+# PATCH 15b : service des graphiques ISOLÉ (aucun secret, aucune base du moteur, réseau propre), lu par l'API
+graph_isolated() { local c m; c=$(cid graphiques); [ -n "$c" ] && running graphiques || return 1
+  m=$(docker inspect -f '{{range .Mounts}}{{.Destination}}:{{.RW}} {{end}}' "$c")
+  ! echo "$m" | grep -qE '/run/secrets|/engine|/commands|/state|/display' && echo "$m" | grep -q '/demandes:false'; }
+check "graphiques : service isolé, sans secret ni base du moteur, demandes en lecture seule" graph_isolated
+graph_cannot_reach_stack() {
+  dc exec -T graphiques python -c "import socket,sys
+bad=[]
+for h,p in (('api',8000),('engine',8000),('caddy',80),('172.30.57.10',80)):
+    try:
+        socket.create_connection((h,p),timeout=3).close(); bad.append(h)
+    except OSError:
+        pass
+sys.exit(1 if bad else 0)"; }
+check "graphiques : réseau isolé (API, moteur et Caddy injoignables)" graph_cannot_reach_stack
+graph_api() { api_json "/api/graphique/BTC-EUR?unite=1d" | python3 -c "import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get('disponible') is False and d['bougies']==[] else 1)" \
+  && dc exec -T graphiques test -e /demandes/BTC-EUR; }
+check "graphiques : historique absent annoncé (jamais inventé), demande transmise au service" graph_api
 labo_api_ok() { api_json /api/laboratoire > "$WORK/labo.json"; python3 -c "import json,sys; d=json.load(open(sys.argv[1]))
 sys.exit(0 if d.get('laboratoire') and d['laboratoire'].get('version') and 'filtres' in d else 1)" "$WORK/labo.json"; }
 check "laboratoire : rapport lu par l'API en lecture seule (/api/laboratoire)" wait_for 90 labo_api_ok

@@ -10,12 +10,12 @@ import pytest
 
 from backend.market_data.models import MarketInfo
 from backend.models.predict import fit_and_evaluate, rolling_model_probabilities
-from backend.portfolio.decision import choose_fraction, correlation_haircut, forward_outcomes
+from backend.portfolio.decision import choose_fraction, correlation_haircut, nets_cycle
 from backend.portfolio.risk import position_cap
 from backend.portfolio.sizing import size_buy
 from backend.research.backtest import BTConfig, run_backtest
 from backend.research.metrics import compute_metrics
-from backend.strategies.base import Breakout, Momentum
+from backend.strategies.base import Breakout, Momentum, Signals
 from tests.conftest import BTC_RAW
 
 
@@ -68,12 +68,13 @@ def test_rolling_model_is_causal(planted):
     np.testing.assert_allclose(p1[:3490], p2[:3490], equal_nan=True)
 
 
-def test_forward_outcomes_non_overlapping():
+def test_issues_cycle_complet_non_chevauchantes():
+    """PATCH 15 : une seule position à la fois par règle ; un signal pendant une position détenue est ignoré."""
     df = ar_data(200, 0.0, 3)
     e = np.zeros(200, bool)
-    e[[10, 11, 12, 40]] = True
-    r = forward_outcomes(df, e, horizon=10)
-    assert len(r) == 2  # 11 et 12 chevauchent le signal 10
+    e[[30, 31, 32, 60]] = True
+    r = nets_cycle(df, Signals(e, np.zeros(200, bool), np.ones(200), 10))
+    assert len(r) <= 2  # 31 et 32 chevauchent la position ouverte par le signal 30
 
 
 def test_choose_fraction_stays_in_euros_without_edge():

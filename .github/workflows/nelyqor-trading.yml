@@ -43,7 +43,7 @@ jobs:
 
   donnees-et-laboratoire:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with: {persist-credentials: false}
@@ -55,10 +55,25 @@ jobs:
           python scripts/download_candles.py --markets BTC-EUR,ETH-EUR,SOL-EUR,XRP-EUR,ADA-EUR --interval 1h --days 1100 || echo "code=$?"
           if [ "${{ inputs.all_markets }}" = "true" ]; then python scripts/download_candles.py --all-eur --interval 1h --days 1100 || true; fi
           python scripts/download_candles.py --report --interval 1h
+      - name: PATCH 15 — bougies 15 min et 1 jour (API publique Bitvavo, aucune clé)
+        run: |
+          M=BTC-EUR,ETH-EUR,SOL-EUR,XRP-EUR,ADA-EUR,DOGE-EUR,LTC-EUR,DOT-EUR,LINK-EUR,AVAX-EUR
+          python scripts/download_candles.py --markets $M --interval 1h --days 1100 || echo "code=$?"
+          python scripts/download_candles.py --markets $M --interval 15m --days 1100 --time-budget 1200 || echo "code=$?"
+          python scripts/download_candles.py --markets $M --interval 1d --days 3000 || echo "code=$?"
+      - name: PATCH 15 (contre-expertise) — univers élargi à 30 marchés EUR (1 j depuis la cotation, 1 h sur 1100 jours)
+        run: |
+          U=BTC-EUR,ETH-EUR,SOL-EUR,XRP-EUR,ADA-EUR,DOGE-EUR,LTC-EUR,DOT-EUR,LINK-EUR,AVAX-EUR,TRX-EUR,BCH-EUR,XLM-EUR,ATOM-EUR,UNI-EUR,AAVE-EUR,NEAR-EUR,ETC-EUR,FIL-EUR,ALGO-EUR,HBAR-EUR,ICP-EUR,XTZ-EUR,SHIB-EUR,PEPE-EUR,SUI-EUR,APT-EUR,ARB-EUR,OP-EUR,INJ-EUR
+          python scripts/download_candles.py --markets $U --interval 1d --days 3000 || echo "code=$?"
+          python scripts/download_candles.py --markets $U --interval 1h --days 1100 --time-budget 1500 || echo "code=$?"
       - name: Laboratoire sur données réelles
         run: |
           python scripts/run_lab.py --source real --markets BTC-EUR,ETH-EUR,SOL-EUR,XRP-EUR,ADA-EUR --lab-db data/lab/lab.db --out reports-ci
           python scripts/run_lab.py --source real --resample 4h --min-bars 1500 --markets BTC-EUR,ETH-EUR,SOL-EUR,XRP-EUR,ADA-EUR --lab-db data/lab/lab.db --out reports-ci
+      - name: PATCH 15c — étude comparative (anciennes stratégies contre stratégies par horizon)
+        run: python scripts/etude_patch15.py --markets BTC-EUR,ETH-EUR,SOL-EUR,XRP-EUR,ADA-EUR,DOGE-EUR,LTC-EUR,DOT-EUR,LINK-EUR,AVAX-EUR --out reports-ci
+      - name: PATCH 15 (contre-expertise) — recherche (portefeuille 100 €/500 €, tests répétés, régimes, IA)
+        run: python scripts/recherche_patch15.py --out reports-ci
       - uses: actions/upload-artifact@v4
         if: always()
         with:

@@ -282,16 +282,35 @@ class AuthManager:
 
     def verify_reauth(self, pw: str, ip: str, code: str | None = None) -> bool:
         """Ré-authentification pour les actions sensibles (activation réel, liquidation, double authentification)."""
+        return self.reauth_reason(pw, ip, code) is None
+
+    def reauth_reason(self, pw: str, ip: str, code: str | None = None) -> str | None:
+        """PATCH 14.2 — comme `verify_reauth`, avec la cause PRÉCISE du refus, sans nouvel oracle : un mot de passe
+        faux et un code faux restent indiscernables. Les seules causes distinguées ne dépendent pas du mot de passe
+        (verrouillage, second facteur bloqué, code absent) ou exigent un code VALIDE déjà utilisé (rejeu), qu'un
+        attaquant sans le téléphone n'a pas. Aucun secret n'est journalisé."""
         now = time.time()
         if self.locked(ip, now):
-            return False
+            return "trop de tentatives : réessayez dans 15 minutes"
+        st = self._2fa()
+        if st.get("enabled") and len(self._recent_2fa_fails(now)) >= MAX_2FA_FAILS_24H:
+            return ("double authentification bloquée après trop de codes faux (24 h) : déblocage sur le serveur "
+                    "(scripts/compte_admin.py --debloquer-2fa)")
+        if st.get("enabled") and not (code or "").strip():
+            return "code à 6 chiffres requis (double authentification active)"
         ok = bool(self.password_hash) and verify_password(pw, self.password_hash or "")
         if not ok:
             self._dummy_second_factor(code)
-        ok = ok and self._check_second_factor(code, now)
-        if not ok:
             self._fail(ip, now)
-        return ok
+            return "mot de passe ou code incorrect"
+        if self._check_second_factor(code, now):
+            return None
+        self._fail(ip, now)
+        digits = "".join(ch for ch in (code or "") if ch.isdigit())
+        sec = st.get("secret")
+        if st.get("enabled") and sec and len(digits) == totp.DIGITS and totp.verify(sec, digits, now=now) is not None:
+            return "ce code à 6 chiffres a déjà servi (connexion récente ?) : attendez le code suivant (30 s au plus)"
+        return "mot de passe ou code incorrect (vérifiez aussi que l'heure de l'iPhone est automatique)"
 
     def get(self, sid: str | None) -> Session | None:
         if not sid:

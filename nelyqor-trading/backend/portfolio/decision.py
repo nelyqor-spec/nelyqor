@@ -5,7 +5,7 @@ l'avantage net estimé (après frais, spread, probabilité de non-exécution) re
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any
 
@@ -60,29 +60,14 @@ class HeldPosition:
     bars_held: int = 0
 
 
-def forward_outcomes(df: pd.DataFrame, entry: np.ndarray, horizon: int) -> np.ndarray:
-    """Rendements bruts réalisés après les signaux PASSÉS de la règle : achat à l'ouverture t+1, revente à la
-    clôture t+1+horizon. Seuls des signaux NON CHEVAUCHANTS sont retenus (sinon les observations sont
-    dépendantes et l'incertitude est sous-estimée — défaut de la version initiale)."""
-    o = df["open"].to_numpy(dtype=float)
-    c = df["close"].to_numpy(dtype=float)
-    last = len(c) - horizon - 2
-    out = []
-    nxt = 0
-    for i in np.flatnonzero(entry[: max(0, last + 1)]):
-        if i < nxt:
-            continue
-        out.append(c[i + 1 + horizon] / o[i + 1] - 1)
-        nxt = int(i) + horizon + 1
-    return np.asarray(out, dtype=float)
+def nets_cycle(df: pd.DataFrame, sig: Any, regles: Any | None = None, fin: int | None = None) -> np.ndarray:
+    """PATCH 15 (contre-expertise) : UNIQUE méthode d'estimation des issues passées d'une règle — cycles complets
+    (`cycle.simuler`) avec les règles du moteur. Remplace `forward_outcomes` / `expected_edge` (détention fixe), supprimés :
+    deux méthodes contradictoires ne coexistent plus."""
+    from ..strategies.cycle import Regles, simuler
 
-
-def expected_edge(df: pd.DataFrame, signals_entry: np.ndarray, horizon: int) -> tuple[float, float, int]:
-    """Compatibilité : (moyenne, écart-type, n) des issues passées non chevauchantes."""
-    r = forward_outcomes(df, signals_entry, horizon)
-    if len(r) < 5:
-        return 0.0, 1.0, int(len(r))
-    return float(np.mean(r)), float(np.std(r, ddof=1)), int(len(r))
+    return np.asarray([p["net"] for p in simuler(df, sig, regles or Regles(), fin=len(df) - 1 if fin is None else fin)],
+                      dtype=float)
 
 
 # PATCH 2 — poids des scénarios de krach (défaut démontré par le rejeu sur 30 jours réels, 12 marchés, 44 141 fenêtres
@@ -160,7 +145,7 @@ def objectifs_prix(net: np.ndarray, last: float) -> dict[str, Any] | None:
     return {"n": int(len(net)), "pessimiste": round(q10, 5), "median": round(q50, 5), "favorable": round(q75, 5),
             "prix_pessimiste": round(last * (1 + q10), 8), "prix_median": round(last * (1 + q50), 8),
             "prix_favorable": round(last * (1 + q75), 8), "part_gagnante": round(float(np.mean(net > 0)), 3),
-            "note": "issues nettes de frais des signaux passés (horizon de la stratégie, 24 h au plus)"}
+            "note": "issues nettes de frais des cycles complets passés (entrée, stop, invalidation, durée)"}
 
 
 def correlation_haircut(rets: pd.Series, held_returns: dict[str, Any] | None, window: int = 500) -> tuple[float, float]:
@@ -186,17 +171,26 @@ class DecisionEngine:
         self.fee_taker, self.fee_maker = fee_taker, fee_maker
         self.risk_weights = risk_weights
         self.k = uncertainty_k
+        self._cycles: dict[tuple[str, str, int, float], list[dict[str, Any]]] = {}   # PATCH 15 : 1 calcul par bougie
 
     def evaluate_entry(self, m: MarketInfo, st: MarketState, df: pd.DataFrame, equity: Decimal,
                        available: Decimal, exposure: Decimal, held: HeldPosition | None,
                        depth_quote: Decimal, held_returns: dict[str, Any] | None = None,
-                       profil: Profil | None = None, filtres: set[str] | None = None) -> list[Proposal]:
+                       profil: Profil | None = None, filtres: set[str] | None = None,
+                       seuil_t: float | None = None, dernier_achat: dict[str, Any] | None = None) -> list[Proposal]:
         """`profil` (simulation seulement) : sélectivité et taille des NOUVELLES entrées (backend/portfolio/profils.py).
         None = paramètres d'origine (identiques au profil « equilibre »). Les sorties ne dépendent jamais du profil.
         `filtres` (simulation seulement) : filtres des piliers VALIDÉS par le laboratoire et activés par le propriétaire ;
-        ils ne peuvent que refuser une entrée (backend/analyse/filtres.py)."""
+        ils ne peuvent que refuser une entrée (backend/analyse/filtres.py).
+        PATCH 15 : espérance estimée sur le CYCLE COMPLET réellement exécuté (backend/strategies/cycle.py : entrée,
+        stop, invalidation, durée maximale, renouvellement, coûts) ; seuil statistique = max(profil, `seuil_t` corrigé
+        des tests multiples du cycle de décision). Aucun profil ne peut abaisser ce seuil : le profil ne règle que la
+        taille et la prise de risque dans les bornes."""
+        from ..strategies.cycle import Regles, estimer, simuler
+        from ..strategies.cycle import horizon as horizon_de
+
         out: list[Proposal] = []
-        k = profil.incertitude_k if profil is not None else self.k
+        k = max(profil.incertitude_k if profil is not None else self.k, seuil_t or 0.0)
         if len(df) < 250:
             return [Proposal(m.market, "attendre", "-", reasons=["historique insuffisant (<250 bougies)"])]
         c = df["close"].to_numpy(dtype=float)
@@ -207,13 +201,19 @@ class DecisionEngine:
         spread = spread_bps(st.best_bid, st.best_ask)
         spread_frac = (spread or D(100)) / D(10000)
         rt_cost = float(breakeven_move(self.fee_taker, self.fee_taker, spread_frac / 2))  # coût aller-retour
+        regles = Regles(frais=float(self.fee_taker), demi_ecart=float(spread_frac) / 2)
         for s in self.strategies:
             sig = s.signals(df)
             if not sig.entry[-1]:
                 continue
-            horizon = min(24, sig.max_bars)
-            gross = forward_outcomes(df, sig.entry, horizon)
-            net = gross - rt_cost  # coûts complets déduits AVANT toute estimation
+            cle = (m.market, s.name, int(df.index[-1]) if len(df.index) else 0, round(float(spread_frac), 5))
+            cycles = self._cycles.get(cle)
+            if cycles is None:
+                # cycles TERMINÉS du passé (le signal en cours est exclu : son issue est inconnue)
+                cycles = simuler(df, sig, regles, fin=len(df) - 1)
+                self._cycles = {kk: vv for kk, vv in self._cycles.items() if kk[:2] != cle[:2]}
+                self._cycles[cle] = cycles
+            net = np.asarray([x["net"] for x in cycles], dtype=float)   # coûts complets déjà déduits
             n = len(net)
             mean = float(np.mean(net)) if n else 0.0
             sd = float(np.std(net, ddof=1)) if n > 1 else 1.0
@@ -221,6 +221,10 @@ class DecisionEngine:
             edge_low = mean - k * se  # borne basse prudente de l'espérance nette
             uncertainty = float(np.clip(se / max(abs(mean), 1e-4), 0, 1)) if n >= 5 else 1.0
             objectifs = objectifs_prix(net, float(c[-1]))
+            if objectifs:
+                objectifs["note"] = "issues nettes de frais des cycles complets passés (entrée, stop, invalidation, durée)"
+            est = estimer(net, k)
+            duree_med = float(np.median([x["barres"] for x in cycles])) if cycles else None
             ri = RiskInputs(volatility=normalize_volatility(daily_vol),
                             liquidity=normalize_liquidity(float(depth_quote), float(available) * 0.3 or 1.0),
                             bearish=1.0 if reg == Regime.BEARISH.value else (0.5 if reg == Regime.VOLATILE.value else 0.0),
@@ -232,38 +236,40 @@ class DecisionEngine:
                                   "n_signaux_independants": n, "cout_aller_retour": rt_cost,
                                   "spread_bps": float(spread) if spread is not None else None,
                                   "correlation_max_positions": corr_max, "label": "estimation non calibrée",
-                                  "profil": profil.nom if profil is not None else None, "objectifs": objectifs})
-            if n < 20:
-                p.reasons.append(f"seulement {n} signaux passés indépendants (< 20) : pas d'estimation fiable")
-                out.append(p)
-                continue
-            actif = profil is not None and profil.t_min_reduit is not None
-            echelle = 1.0
-            if actif:
-                # PATCH 4 : espérance NÉGATIVE (refus) ≠ espérance positive mais INCERTAINE (taille réduite)
-                assert profil is not None and profil.t_min_reduit is not None
-                t_stat = mean / se if se > 0 else 0.0
-                p.details["t_statistique"] = round(t_stat, 3)
-                if mean <= 0:
-                    p.reasons.append(f"espérance nette négative ou nulle ({mean:.4f}) après frais : refusé")
+                                  "profil": profil.nom if profil is not None else None, "objectifs": objectifs,
+                                  "methode": "cycle complet (PATCH 15)", "seuil_t": round(k, 3),
+                                  "t_statistique": round(est["t"], 3) if est["t"] is not None else None,
+                                  "horizon": horizon_de(duree_med, 3_600_000), "duree_mediane_barres": duree_med,
+                                  "sorties_passees": dict(pd.Series([x["raison"] for x in cycles]).value_counts())
+                                  if cycles else {}})
+            if dernier_achat and dernier_achat.get("strategie") == s.name and len(df.index):
+                # PATCH 15 — renouvellement : la persistance du signal qui a déclenché le dernier achat ne suffit pas ;
+                # il faut que la configuration soit redevenue FAUSSE sur une bougie clôturée après cet achat (aucun délai
+                # arbitraire : un nouveau signal indépendant peut être pris immédiatement)
+                apres = np.asarray(df.index, dtype="int64") + 3_600_000 > int(dernier_achat.get("ts") or 0)
+                if not bool((~sig.entry[apres]).any()):
+                    p.reasons.append("configuration non renouvelée depuis le dernier achat de cette stratégie : rachat refusé")
                     out.append(p)
                     continue
-                if t_stat < k:
-                    if t_stat < profil.t_min_reduit:
-                        p.reasons.append(f"espérance nette prudente {edge_low:.4f} <= 0 : positive ({mean:.4f}) mais trop "
-                                         f"incertaine (t = {t_stat:.2f} < {profil.t_min_reduit})")
-                        out.append(p)
-                        continue
-                    span = max(1e-9, k - profil.t_min_reduit)
-                    echelle = profil.taille_reduite_min + (1 - profil.taille_reduite_min) * \
-                        (t_stat - profil.t_min_reduit) / span
-                    p.details["taille_reduite"] = round(echelle, 3)
-                    p.reasons.append(f"espérance positive mais incertaine (t = {t_stat:.2f}) : taille réduite à "
-                                     f"{echelle * 100:.0f} %")
-            elif edge_low <= 0:
-                p.reasons.append(f"espérance nette prudente {edge_low:.4f} <= 0 après frais, spread et incertitude")
+            if n < 20:
+                p.reasons.append(f"seulement {n} cycles complets passés (< 20) : pas d'estimation fiable")
                 out.append(p)
                 continue
+            # PATCH 15 : une espérance NÉGATIVE ou NON DÉMONTRÉE (t sous le seuil corrigé) est toujours refusée, quel que
+            # soit le profil (plus de « taille réduite » sur un avantage incertain : ce serait abaisser l'exigence)
+            t_stat = est["t"] or 0.0
+            if mean <= 0:
+                p.reasons.append(f"espérance nette du cycle complet négative ou nulle ({mean:.4f}) après frais : refusé")
+                out.append(p)
+                continue
+            if t_stat < k:
+                p.reasons.append(f"avantage net non démontré : t = {t_stat:.2f} < seuil {k:.2f} (corrigé des tests multiples)")
+                out.append(p)
+                continue
+            echelle = 1.0
+            # profils Équilibré à Agressif : prise de risque (½ Kelly si le risque est élevé mais l'espérance DÉMONTRÉE
+            # positive), jamais l'exigence statistique
+            actif = profil is not None and profil.t_min_reduit is not None
             if profil is not None and profil.refuse_baissier and reg == Regime.BEARISH.value:
                 p.reasons.append(f"profil {profil.libelle} : entrée refusée en régime baissier")
                 out.append(p)
@@ -275,7 +281,7 @@ class DecisionEngine:
             if filtres:
                 from ..analyse.filtres import refus
 
-                bloques = refus(filtres, df, sig.entry, horizon, rt_cost)
+                bloques = refus(filtres, df, sig, regles)
                 if bloques:
                     p.reasons.append(f"filtre validé {', '.join(bloques)} : entrée refusée")
                     out.append(p)
@@ -331,11 +337,10 @@ class DecisionEngine:
                 out.append(p)
                 continue
             # Comparaison systématique : marché / limité / attendre / rester en euros (espérances nettes historiques)
-            acts = compare_entry(df, sig.entry, horizon, float(self.fee_taker), float(self.fee_maker),
-                                 half_spread=float(spread_frac) / 2, slip=0.001, limit_offset=0.001, ttl=2)
+            acts = compare_entry(df, sig, replace(regles, frais_maker=float(self.fee_maker)), fin=len(df) - 1)
             # PATCH 4 : coefficient de prudence du comparateur = celui du profil (taille pleine : k ; taille réduite :
             # seuil t_min_reduit) ; profil None (réel) : 2, inchangé
-            k_cmp = 2.0 if not actif else (k if echelle >= 1.0 else float(profil.t_min_reduit or 0.0))  # type: ignore[union-attr]
+            k_cmp = k   # PATCH 15 : même exigence que l'entrée
             choice = best_action([a for a in acts if a.action != "acheter_limite" or m.supports("limit")], k=k_cmp)
             p.details["comparaison_actions"] = {a.action: {"esperance": a.esperance, "borne_basse": a.borne_basse,
                                                            **a.details} for a in acts}
@@ -345,6 +350,20 @@ class DecisionEngine:
                 continue
             p.action, p.amount_quote = "acheter", sz.amount_quote
             p.details["stop"] = stop_vise
+            q = est.get("quantiles") or {}
+            gagnants = net[net > 0]
+            p.details["these"] = {   # PATCH 15 : thèse ENREGISTRÉE avant l'achat (prévision, pas une promesse)
+                "marche": m.market, "strategie": s.name, "horizon": p.details["horizon"], "prix_entree_vise": float(c[-1]),
+                "raisons": list(p.reasons), "objectif_prix": round(float(c[-1]) * (1 + float(np.median(gagnants))), 10)
+                if len(gagnants) else None,
+                "duree_estimee_h": duree_med, "esperance_nette": mean, "incertitude_erreur_type": est["erreur_type"],
+                "t_statistique": est["t"], "n_cycles_passes": n, "part_gagnante_passee": float(np.mean(net > 0)),
+                "scenario_defavorable": q.get(10), "scenario_median": q.get(50), "scenario_favorable": q.get(90),
+                "invalidation_prix": stop_vise, "frais_previsionnels": rt_cost,
+                "conditions_sortie": ["stop à 2,5 ATR (prix d'invalidation)",
+                                      "signal de sortie de la stratégie après 3 bougies (thèse invalidée)",
+                                      f"durée maximale de {sig.max_bars} bougies"],
+                "statut": "estimation non calibrée : distribution des cycles passés de la même stratégie sur ce marché"}
             if choice.action == "acheter_limite" and st.best_bid:
                 lim = min(st.best_bid, D(str(c[-1] * 0.999)))
                 p.order_type, p.limit_price, p.post_only = "limit", m.round_price(lim), True

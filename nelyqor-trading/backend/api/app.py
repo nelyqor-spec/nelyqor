@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -82,6 +83,34 @@ class RadarModeBody(BaseModel):
 
 class MajBody(ReauthBody, SignedFields):
     commit: str = Field(pattern=r"^[0-9a-f]{40}$")
+
+
+class PkInscrireBody(SignedFields):   # PATCH 14.2
+    jeton: str = Field(max_length=64)
+    credential: dict[str, Any]
+    nom: str = Field(default="iPhone", max_length=40)
+    cle_publique: str = Field(max_length=120)
+
+
+class PkAutoBody(BaseModel):
+    autorisation: dict[str, Any]
+    assertion: dict[str, Any]
+
+
+class PkRevoqueBody(SignedFields):
+    cible: str = Field(max_length=400)
+    autorisation: dict[str, Any] | None = None
+    assertion: dict[str, Any] | None = None
+    password: str = Field(default="", max_length=256)
+    code: str = Field(default="", max_length=32)
+
+
+class MajFaceIdBody(PkAutoBody):
+    commit: str = Field(pattern=r"^[0-9a-f]{40}$")
+
+
+class SigTestBody(ReauthBody, SignedFields):
+    pass
 
 
 class AckFlowBody(SignedFields):
@@ -193,10 +222,15 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         return {"ok": True}
 
     # ---------------------------------------------------------------- compte : double authentification, appareils
+    def reauth(password: str, code: str | None, request: Request, action: str) -> None:
+        """PATCH 14.2 : ré-authentification avec la cause précise du refus (jamais le secret lui-même)."""
+        why = auth.reauth_reason(password, ip_of(request), code)
+        audit("owner", action, ip_of(request), why is None, {} if why is None else {"raison": why})
+        if why is not None:
+            raise HTTPException(403, f"ré-authentification échouée : {why} (session conservée)")
+
     def reauth_or_401(body: TwoFABody, request: Request, action: str) -> None:
-        if not auth.verify_reauth(body.password, ip_of(request), body.code):
-            audit("owner", action, ip_of(request), False, {})
-            raise HTTPException(403, "ré-authentification échouée : mot de passe ou code incorrect (session conservée)")
+        reauth(body.password, body.code, request, action)
 
     @app.get("/api/compte")
     def compte(sess: Any = Depends(require_session)) -> dict[str, Any]:
@@ -338,7 +372,10 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
             raise HTTPException(400, "période inconnue")
         first = database.one("SELECT MIN(ts) t FROM equity_snapshots WHERE mode=?", (mode,))
         start = now - dur if dur else int((first or {"t": None})["t"] or now)
-        bucket = max(60_000, (now - start) // COURBE_POINTS)
+        # PATCH 15 : résolution adaptée à la durée RÉELLE des données (un historique plus court que la période ne doit
+        # pas être affiché plus grossièrement en 24 h qu'en 1 h : mêmes instantanés réels, même précision)
+        depuis = max(start, int((first or {"t": None})["t"] or start))
+        bucket = max(60_000, (now - depuis) // COURBE_POINTS)
         rows = database.q("SELECT e.ts, e.equity_eur FROM equity_snapshots e JOIN (SELECT MAX(ts) m FROM equity_snapshots "
                           "WHERE mode=? AND ts>=? GROUP BY ts / ?) x ON e.ts = x.m WHERE e.mode=? ORDER BY e.ts",
                           (mode, start, bucket, mode))
@@ -364,6 +401,45 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         sc = database.kv_get("scanner") or {"ts": None, "rows": []}
         return {"maj": paris_str(sc["ts"]) if sc.get("ts") else None, "rows": sc["rows"],
                 "note": "Scores et estimations non calibrés sauf mention contraire."}
+
+    @app.get("/api/graphique/{market}")
+    def graphique_marche(market: str, unite: str = "1d", fin: int | None = None, n: int = 300,
+                         _: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 15b — bougies longues de N'IMPORTE QUEL marché EUR, servies depuis le magasin du service `graphiques`
+        (volume en LECTURE SEULE) ; le moteur n'est jamais sollicité."""
+        from ..graphiques.lecture import servir
+        from ..graphiques.magasin import Magasin
+
+        if not re.fullmatch(r"[A-Z0-9]{1,15}-EUR", market) or unite not in ("15m", "1h", "4h", "1d"):
+            raise HTTPException(400, "paramètre invalide")
+        return servir(Magasin(os.environ.get("NELYQOR_GRAPHIQUES_DIR", "/graphiques")),
+                      Path(os.environ.get("NELYQOR_GRAPHIQUES_DEMANDES", "/graphiques_demandes")), market, unite, fin, n)
+
+    @app.get("/api/ia/recherche")
+    def ia_recherche(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 15 (contre-expertise) — onglet IA : ce que le robot analyse (chaîne en 12 étapes), ce qu'il apprend
+        (opportunités observées et leur issue), stratégies étudiées / rejetées et résultats RÉELLEMENT démontrés
+        (résumé versionné des études : config/recherche_resultats.json). Rien n'est présenté comme validé s'il ne l'est pas."""
+        etat = database.kv_get("observation_horizons") or {}
+        obs = etat.get("observees") or []
+        an = etat.get("derniere_analyse") or {}
+        try:
+            etudes = json.loads((ROOT / "config" / "recherche_resultats.json").read_text())
+        except (OSError, ValueError):
+            etudes = None
+        return {
+            "analyse": {"ts": an.get("ts"), "duree_s": an.get("duree_s"),
+                        "marches": {m: {"conclusion": x.get("conclusion"), "etapes": x.get("etapes", [])[:12],
+                                        "contexte_long": x.get("contexte_long")}
+                                    for m, x in list((an.get("marches") or {}).items())[:12]}},
+            "apprentissage": etat.get("synthese") or [],
+            "observations": {"total": len(obs), "avec_issue": sum(1 for o in obs if o.get("issue")),
+                             "refusees": sum(1 for o in obs if not o.get("achete"))},
+            "strategies_autorisees": etat.get("strategies_autorisees") or [],
+            "etudes": etudes,
+            "note": "Une stratégie programmée n'est ni opérationnelle ni validée : seules celles listées comme autorisées "
+                    "peuvent investir (aucune actuellement). L'apprentissage est une observation, sans capital engagé.",
+        }
 
     @app.get("/api/actualites")
     def actualites(_: Any = Depends(require_session)) -> dict[str, Any]:
@@ -543,10 +619,7 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
 
     @app.post("/api/control/activate_real")
     def activate_real(body: RealBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
-        ok = auth.verify_reauth(body.password, ip_of(request), body.code)
-        audit("owner", "demande activation réel", ip_of(request), ok, {})
-        if not ok:
-            raise HTTPException(403, "ré-authentification échouée : mot de passe ou code incorrect (session conservée)")
+        reauth(body.password, body.code, request, "demande activation réel")
         return command("activate_real", {"password_ok": True, "confirmation": body.confirmation,
                                          **body.model_dump(exclude={"password", "confirmation"})}, request)
 
@@ -564,9 +637,7 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
 
     @app.post("/api/control/liquidation_confirm")
     def liq_conf(body: LiquidationBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
-        ok = auth.verify_reauth(body.password, ip_of(request), body.code)
-        if not ok:
-            raise HTTPException(403, "ré-authentification échouée : mot de passe ou code incorrect (session conservée)")
+        reauth(body.password, body.code, request, "liquidation")
         return command("liquidation_confirm", {"password_ok": True, "confirmation": body.confirmation,
                                                "estimate_id": body.estimate_id,
                                                **body.model_dump(include={"signature", "sig_ts", "sig_nonce", "sig_fields"})},
@@ -602,8 +673,11 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
             "positions": [{"marche": m, "quantite": d.get("quantite"), "cout_moyen_eur": d.get("cout_moyen_eur")} for m, d in detail.items()],
             "transactions": fills, "valorisation_perimee": bool(pf.get("valorisation_perimee")),
             "points": [[p["t"], p["v"]] for p in cb["points"]], "frais_eur": pf["frais_eur"]}
-        hf = (database.kv_get("haute_frequence") or {}).get("adaptatif") or {}
-        cs = database.kv_get("adaptatif_courbes") or {}
+        # PATCH 15 : portefeuilles adaptatifs ARRÊTÉS et archivés — consultables à part, hors du total et du graphique
+        arch_statut = database.kv_get("archive_adaptatifs_statut") or {}
+        arch = (database.kv_get("archive_adaptatifs") or {}) if arch_statut.get("statut") == "reussi" else {}
+        hf = (arch.get("derniere_publication") if arch else (database.kv_get("haute_frequence") or {}).get("adaptatif")) or {}
+        cs = (arch.get("courbes") if arch else database.kv_get("adaptatif_courbes")) or {}
         debut_c = (cs.get("courbes") or {})
         dur = COURBE_PERIODES[per]
         adapt: list[dict[str, Any]] = []
@@ -630,8 +704,10 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                 "strategie": "Trading adaptatif à court terme — OBSERVATION (portefeuille virtuel, aucun ordre)",
                 "positions": [{"marche": m, **q} for m, q in ((a or {}).get("positions") or {}).items()],
                 "transactions": list(reversed((a or {}).get("dernieres") or [])), "operations": (a or {}).get("operations"),
-                "frais_eur": None if a is None else str(a.get("frais_eur")), "points": pts, "valeur_ts": (a or {}).get("valeur_ts")})
-        tous = [principal, *adapt]
+                "frais_eur": None if a is None else str(a.get("frais_eur")), "points": pts, "valeur_ts": (a or {}).get("valeur_ts"),
+                "archive": True, "arrete_ms": arch.get("arrete_ms")})
+        tous = [principal]
+        archives, adapt = adapt, []
         # cumul AFFICHÉ (pas une comptabilité) : uniquement aux instants où les TROIS valeurs réelles sont connues
         # (dernière valeur relevée de chaque portefeuille, si elle a moins de 10 min) ; aucun point avant le démarrage
         cumul = []
@@ -651,15 +727,90 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         vals = [x["valeur_eur"] for x in tous]
         total = sum((D(str(v)) for v in vals), D(0)) if all(v is not None for v in vals) else None
         cap = sum((D(x["capital_initial_eur"]) for x in tous), D(0))
-        return {"periode": periode, "mode": mode, "maintenant_ms": now, "portefeuilles": tous,
+        return {"periode": periode, "mode": mode, "maintenant_ms": now, "portefeuilles": tous, "archives": archives,
+                "archive_statut": {k: arch_statut.get(k) for k in ("statut", "ts", "tentatives", "erreur")} if arch_statut else None,
                 "total": {"capital_initial_eur": str(cap), "valeur_eur": None if total is None else str(total.quantize(D("0.01"))),
                           "resultat_eur": None if total is None else str((total - cap).quantize(D("0.01"))),
                           "rendement": None if total is None or cap <= 0 else str(((total - cap) / cap).quantize(D("0.000001"))),
                           "points": cumul, "depuis_ms": cumul[0][0] if cumul else None},
-                "note": ("Portefeuille principal en argent RÉEL ; les deux portefeuilles adaptatifs restent virtuels (aucun ordre). "
-                         if mode == "real" else "Trois portefeuilles FICTIFS et INDÉPENDANTS. ")
-                        + "Le total est une simple somme affichée, leurs comptabilités restent séparées.",
+                "note": ("Portefeuille principal en argent RÉEL." if mode == "real" else "Portefeuille principal FICTIF (simulation).")
+                        + " Les portefeuilles adaptatifs (virtuels) sont arrêtés et archivés : leurs résultats restent consultables,"
+                          " aucun euro virtuel n'a été transféré.",
                 "source": "valeurs réellement enregistrées (instantanés du moteur, relevés par minute des portefeuilles virtuels) — aucun point inventé"}
+
+    # ------------------------------------------------------------ PATCH 14.1 : historique des investissements
+    hist_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}
+
+    def _positions_pf(pf: str) -> list[dict[str, Any]]:
+        """Positions du portefeuille (reconstruites depuis le journal ; mémoire de 5 s pour la pagination)."""
+        from . import historique as H
+        c = hist_cache.get(pf)
+        if c is not None and time.monotonic() - c[0] < 5:
+            return c[1]
+        if pf == "principal":
+            mode = (database.kv_get("engine_heartbeat") or {}).get("mode", "simulation")
+            xs = H.principal(database, mode)
+        else:
+            xs = H.adaptatif(database, pf)
+        hist_cache[pf] = (time.monotonic(), xs)
+        return xs
+
+    @app.get("/api/historique")
+    def historique(portefeuille: str = "principal", onglet: str = "en_cours", periode: str = "tout", page: int = 0,
+                   _: Any = Depends(require_session)) -> dict[str, Any]:
+        """Achats en cours / vendus d'UN portefeuille (comptabilités séparées), filtrés et paginés (20 par page)."""
+        from . import historique as H
+        if portefeuille not in ("principal", "500", "100") or onglet not in ("en_cours", "vendus") \
+                or periode not in H.PERIODES_HIST or not 0 <= page <= 10_000:
+            raise HTTPException(400, "paramètre invalide")
+        now = int(time.time() * 1000)
+        xs = _positions_pf(portefeuille)
+        debut = H.debut_periode(periode, now)
+        sel = H.filtrer(xs, onglet, debut)
+        vendus = sel if onglet == "vendus" else H.filtrer(xs, "vendus", debut)
+        part = sel[page * H.PAGE:(page + 1) * H.PAGE]
+        return {"portefeuille": portefeuille, "onglet": onglet, "periode": periode, "page": page, "par_page": H.PAGE,
+                "total": len(sel), "suivant": (page + 1) * H.PAGE < len(sel), "positions": [H.resume(p) for p in part],
+                "compteurs": {"en_cours": len(H.filtrer(xs, "en_cours", debut)), "vendus": len(vendus)},
+                "bilan": H.bilan(vendus), "maintenant_ms": now,
+                "bilan_theses": H.bilan_theses(xs) if portefeuille == "principal" else None,
+                "source": "journal enregistré du moteur (aucune valeur inventée ; « — » = non enregistré)"}
+
+    @app.get("/api/historique/{portefeuille}/{pid}")
+    def historique_detail(portefeuille: str, pid: str, _: Any = Depends(require_session)) -> dict[str, Any]:
+        """Fiche d'un investissement : exécutions, frais, raisons, et cours ENREGISTRÉS autour (marqueurs)."""
+        if portefeuille not in ("principal", "500", "100") or not re.fullmatch(r"[A-Za-z0-9._:\-]{1,160}", pid):
+            raise HTTPException(400, "paramètre invalide")
+        p = next((x for x in _positions_pf(portefeuille) if x["id"] == pid), None)
+        if p is None:
+            raise HTTPException(404, "investissement introuvable")
+        now = int(time.time() * 1000)
+        t0 = min([e["ts"] for e in p["executions"] if e.get("ts")] or [now])
+        t1 = p.get("cloture_ms") or now
+        marge = max(3 * 3_600_000, (t1 - t0) // 4)
+        a, b = t0 - marge, min(now, t1 + marge)
+        pts: list[list[float]] = []
+        source = None
+        g = database.kv_get(f"graphique_{p['marche']}") or {}
+        for iv in ("1m", "5m", "15m", "1h"):          # bougies fines publiées pour une position détenue, si elles couvrent
+            bs = [[int(x[0]), float(x[4])] for x in (g.get("bougies") or {}).get(iv) or [] if a <= int(x[0]) <= b]
+            if len(bs) >= 2 and bs[0][0] <= t0:
+                pts, source = bs, f"bougies {iv} publiées par le moteur (clôtures)"
+                break
+        if not pts:
+            pts = [[int(r["ts"]), float(r["close"])] for r in database.q(
+                "SELECT ts, close FROM candles WHERE market=? AND interval='1h' AND ts BETWEEN ? AND ? ORDER BY ts",
+                (p["marche"], a - 3_600_000, b))]
+            source = "cours horaires enregistrés (clôtures 1 h)" if len(pts) >= 2 else None
+        if len(pts) > 400:
+            pas = (pts[-1][0] - pts[0][0]) // 400 + 1
+            pts = [x for i, x in enumerate(pts) if i == len(pts) - 1 or pts[i + 1][0] // pas != x[0] // pas]
+        marqueurs = [{"ts": e["ts"], "prix": e["prix"], "sens": e["sens"], "nature": e["nature"]}
+                     for e in p["executions"] if e.get("ts") and e.get("prix")]
+        return {"position": p, "graphique": {"points": pts if source else [], "source": source,
+                                             "marqueurs": marqueurs,
+                                             "note": None if source else "aucun cours enregistré sur cette période : seuls les "
+                                                                         "prix d'exécution sont affichés"}}
 
     @app.get("/api/radar")
     def radar(_: Any = Depends(require_session)) -> dict[str, Any]:
@@ -744,11 +895,94 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
 
     @app.post("/api/control/mise_a_jour")
     def mise_a_jour(body: MajBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
-        if not auth.verify_reauth(body.password, ip_of(request), body.code):
-            raise HTTPException(403, "ré-authentification échouée : mot de passe ou code incorrect (session conservée)")
+        reauth(body.password, body.code, request, "mise à jour (mot de passe et phrase)")
         return command("update_request", {"password_ok": True, "commit": body.commit,
                                           **body.model_dump(include={"signature", "sig_ts", "sig_nonce", "sig_fields"})},
                        request)
+
+    # ------------------------------------------------------------ PATCH 14.2 : clés d'accès (Face ID)
+    from .passkeys_web import PasskeysWeb
+    from .passkeys_web import config as pk_config
+    pkw = PasskeysWeb()
+
+    def registre() -> list[dict[str, Any]]:
+        r = database.kv_get("passkeys", []) or []
+        return [x for x in r if isinstance(x, dict)]
+
+    def pk_relais(name: str, body: PkAutoBody, request: Request, extra: dict[str, Any], action: str) -> dict[str, Any]:
+        try:
+            pkw.verifier_autorisation(registre(), body.autorisation, body.assertion)
+        except ValueError as e:
+            audit("owner", action, ip_of(request), False, {"raison": str(e)[:200]})
+            raise HTTPException(403, str(e)) from e
+        return command(name, {**extra, "passkey": {"autorisation": body.autorisation, "assertion": body.assertion}},
+                       request)
+
+    @app.get("/api/passkeys")
+    def passkeys(_: Any = Depends(require_session)) -> dict[str, Any]:
+        rp, origine = pk_config()
+        return {"rp_id": rp, "origine": origine, "disponible": bool(rp),
+                "cles": [{k: x.get(k) for k in ("id", "nom", "cree_ms", "revoquee_ms", "utilisee_ms")} for x in registre()]}
+
+    @app.post("/api/passkeys/options_inscription")
+    def pk_options(body: ReauthBody, request: Request, sess: Any = Depends(require_session)) -> dict[str, Any]:
+        """Ajout d'une clé : mot de passe ET code à 6 chiffres exigés ici (une session ouverte ne suffit pas), puis la
+        phrase de signature au moment de l'inscription (vérifiée par le moteur)."""
+        reauth(body.password, body.code, request, "clé d'accès : début d'inscription")
+        try:
+            return pkw.options_inscription(sess.sid, [x["id"] for x in registre() if x.get("id")])
+        except ValueError as e:
+            raise HTTPException(409, str(e)) from e
+
+    @app.post("/api/passkeys/inscrire")
+    def pk_inscrire(body: PkInscrireBody, request: Request, sess: Any = Depends(require_session)) -> dict[str, Any]:
+        try:
+            v = pkw.verifier_inscription(sess.sid, body.jeton, body.credential, body.cle_publique)
+        except ValueError as e:
+            audit("owner", "clé d'accès : inscription refusée", ip_of(request), False, {"raison": str(e)[:200]})
+            raise HTTPException(403, str(e)) from e
+        except Exception as e:  # noqa: BLE001 — réponse de l'authentificateur rejetée par py_webauthn
+            raise HTTPException(403, f"inscription refusée : {str(e)[:160]}") from e
+        return command("passkey_enroll", {"password_ok": True, "nom": body.nom, **v,
+                                          **body.model_dump(include={"signature", "sig_ts", "sig_nonce", "sig_fields"})},
+                       request)
+
+    @app.get("/api/passkeys/defi")
+    def pk_defi(_: Any = Depends(require_session)) -> dict[str, Any]:
+        rp, _o = pk_config()
+        if not rp:
+            raise HTTPException(409, "domaine non configuré (NELYQOR_DOMAIN) : clés d'accès indisponibles")
+        return {"defi": pkw.nouveau_defi(), "rp_id": rp, "expire_s": 300,
+                "cles": [x["id"] for x in registre() if x.get("id") and not x.get("revoquee_ms")]}
+
+    @app.post("/api/passkeys/essai")
+    def pk_essai(body: PkAutoBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
+        return pk_relais("passkey_test", body, request, {}, "clé d'accès : essai")
+
+    @app.post("/api/passkeys/revoquer")
+    def pk_revoquer(body: PkRevoqueBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
+        """Révocation : Face ID (n'importe quelle clé active) OU mot de passe + code + phrase de signature."""
+        if body.autorisation is not None and body.assertion is not None:
+            return pk_relais("passkey_revoke", PkAutoBody(autorisation=body.autorisation, assertion=body.assertion),
+                             request, {"cible": body.cible}, "clé d'accès : révocation")
+        reauth(body.password, body.code, request, "clé d'accès : révocation (phrase)")
+        return command("passkey_revoke", {"cible": body.cible, "password_ok": True,
+                                          **body.model_dump(include={"signature", "sig_ts", "sig_nonce", "sig_fields"})},
+                       request)
+
+    @app.post("/api/control/mise_a_jour_faceid")
+    def mise_a_jour_faceid(body: MajFaceIdBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
+        """Installation (ou retour arrière) autorisée par Face ID : l'autorisation signée par la clé d'accès porte
+        l'action et le commit exacts ; le moteur PUIS l'agent de l'hôte la revérifient indépendamment."""
+        if body.autorisation.get("commit") != body.commit:
+            raise HTTPException(422, "l'autorisation Face ID porte sur une autre version")
+        return pk_relais("update_request", body, request, {"commit": body.commit}, "mise à jour (Face ID)")
+
+    @app.post("/api/control/essai_signature")
+    def essai_signature(body: SigTestBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
+        """Diagnostic : mot de passe et code vérifiés ici, phrase de signature vérifiée par le moteur. Aucun effet."""
+        reauth(body.password, body.code, request, "essai de la phrase de signature")
+        return command("signature_test", body.model_dump(include={"signature", "sig_ts", "sig_nonce", "sig_fields"}), request)
 
     @app.post("/api/control/profil")
     def set_profil(body: ProfilBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
@@ -780,6 +1014,12 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
     @app.exception_handler(HTTPException)
     async def http_exc(_: Request, exc: HTTPException) -> JSONResponse:
         return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
+
+    @app.exception_handler(RequestValidationError)
+    async def _validation(_: Request, exc: RequestValidationError) -> JSONResponse:
+        """PATCH 14.2 : champ invalide nommé en clair (jamais sa valeur : elle peut être un secret)."""
+        champs = sorted({".".join(str(x) for x in e.get("loc", ())[1:]) or "requête" for e in exc.errors()})
+        return JSONResponse({"error": f"donnée invalide ou manquante : {', '.join(champs)[:200]}"}, status_code=422)
 
     # ---------------------------------------------------------------- PWA
     if FRONTEND.exists():

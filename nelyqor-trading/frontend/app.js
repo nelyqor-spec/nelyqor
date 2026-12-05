@@ -1,11 +1,12 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261214-1";
-import { ICON, LOGO } from "./icons.js?v=20261214-1";
-import { signCommand } from "./sig.js?v=20261214-1";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, nbBougies, nomStrategie, periodePossible, prixFmt, scenarios } from "./position.js?v=20261214-1";
-import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261214-1";
-import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261214-1";
+import { DEMO } from "./demo.js?v=20261215-3";
+import { ICON, LOGO } from "./icons.js?v=20261215-3";
+import { signCommand } from "./sig.js?v=20261215-3";
+import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261215-3";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios } from "./position.js?v=20261215-3";
+import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261215-3";
+import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261215-3";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -86,7 +87,8 @@ function coin(sym, sm = false) {
 async function signed(command, fields, phrase, password) {
   if (demo) return {};
   if (!phrase) throw new Error("phrase de signature requise");
-  if (password && phrase === password) throw new Error("la phrase de signature doit différer du mot de passe");
+  phrase = phrase.normalize("NFC");   // PATCH 14.2 : accents saisis de façon identique quel que soit le clavier
+  if (password && phrase === password.normalize("NFC")) throw new Error("la phrase de signature doit différer du mot de passe");
   // sel servi par Caddy depuis un fichier en lecture seule (hors de portée de l'API). Phase 6 (contre-expertise
   // D3) : AUCUN repli silencieux sur l'API en production — un sel fourni par une API compromise permettrait de
   // dériver une autre clé ; repli toléré seulement en développement local (serveur de l'API, sans Caddy).
@@ -208,6 +210,39 @@ function niveauxPos() {
   const px = (ui.posDirect && ui.posDirect.prix) || ((ui.posData || {}).graphique || {}).prix;
   return px ? [...nv, { type: "prix", prix: Number(px), label: "" }] : nv;
 }
+// PATCH 15b — liaison du graphique de marché (unités, indicateurs, historique plus ancien, plein écran)
+const DUREES_MS = { "15m": 9e5, "1h": 36e5, "4h": 144e5, "1d": 864e5 };
+function bindGraphiqueMarche() {
+  document.querySelectorAll("[data-gunite]").forEach((b) => { b.onclick = () => { ui.gUnite = b.dataset.gunite; render({ frais: true }); }; });
+  document.querySelectorAll("[data-gind]").forEach((b) => { b.onclick = () => { ui.gInd[b.dataset.gind] = !ui.gInd[b.dataset.gind]; dernierHtml = ""; render(); }; });
+  const rl = $("#g-relire"); if (rl) rl.onclick = () => { ui.gData = null; render({ frais: true }); };
+  const cv = $("#g-chart");
+  if (!cv || !ui.gData || !ui.gData.disponible) return;
+  const d = ui.gData, u = d.unite, ind = ui.gInd, tip = $("#g-tip");
+  const n = d.niveaux || {};
+  const niveaux = ind.sr ? [...(n.supports || []).map((x) => ({ type: "support", prix: x.prix, label: "Support" })),
+    ...(n.resistances || []).map((x) => ({ type: "resistance", prix: x.prix, label: "Résistance" }))] : [];
+  const v = ui.gVue || {};
+  const graph = chandeliers(cv, d.bougies, niveaux, { unite: u, dec: decimales, n: v.n || Math.min(120, d.bougies.length), fin: v.auBout === false ? v.fin : null,
+    volumes: ind.volume, maintenant: () => Date.now(), vue: (x) => { ui.gVue = x; },
+    indicateurs: ind.mm ? (bs) => { const c = bs.map((b) => Number(b[4])); return [{ couleur: "#facc15", v: mme(c, 20) }, { couleur: "#a78bfa", v: mme(c, 50) }, { couleur: "#f472b6", v: mme(c, 200) }]; } : null,
+    lecture: (b) => { tip.innerHTML = `<b>${esc(dateHeure(b[0]))}</b> O ${prixFmt(b[1])} · H ${prixFmt(b[2])} · B ${prixFmt(b[3])} · C <b>${prixFmt(b[4])}</b> · Vol. ${Number(b[5]).toLocaleString("fr-FR", { maximumFractionDigits: 2 })}`; } });
+  const anc = $("#g-ancien");
+  if (anc) anc.onclick = async () => {
+    anc.disabled = true;
+    try {
+      const r = await api(`/api/graphique/${encodeURIComponent(d.marche)}?unite=${u}&n=1000&fin=${d.bougies[0][0]}`, { frais: true });
+      const ajout = r.bougies || [];
+      d.bougies = [...ajout, ...d.bougies]; d.plus_ancien_disponible = r.plus_ancien_disponible;
+      ui.gVue = { n: (ui.gVue && ui.gVue.n) || 120, fin: ajout.length + ((ui.gVue && ui.gVue.fin) || d.bougies.length - ajout.length), auBout: false };
+      dernierHtml = ""; render();
+    } catch (_) { anc.disabled = false; }
+  };
+  const w = $("#g-chart-wrap"), fs = $("#g-fs"), fx = $("#g-fs-x");
+  const plein = (on) => { w.classList.toggle("fs", on); document.body.classList.toggle("no-scroll", on); requestAnimationFrame(() => graph.dessiner()); };
+  if (fs) fs.onclick = () => plein(!w.classList.contains("fs"));
+  if (fx) fx.onclick = () => plein(false);
+}
 function bindPosition() {
   document.querySelectorAll("[data-pos]").forEach((b) => { b.onclick = () => {
     ui.pos = b.dataset.pos; ui.posTab = "graphique"; ui.posDirect = null; ui.posVue = null; if (tab !== "position") ui.posBack = tab; go("position");
@@ -245,19 +280,152 @@ async function rafraichirPosition(complet) {
     const mj = $("#pos-maj"); if (mj) mj.innerHTML = majTexte(ui.posData.graphique, u, ui.posDirect);
   } else if (complet) render();
 }
+// PATCH 14.2 — installation (ou retour arrière) : version et modifications présentées, puis UNE validation Face ID
+// (clé d'accès) liée à l'action et au commit exacts ; l'ancienne méthode (mot de passe + code + phrase) reste en secours.
+// Le succès n'est affiché qu'après vérification effective par l'agent du serveur (résultat de CETTE demande).
+async function clesActives() {
+  if (demo) return { disponible: false, cles: [] };
+  try { const r = await api("/api/passkeys", { frais: true }); return { ...r, cles: (r.cles || []).filter((c) => !c.revoquee_ms) }; }
+  catch (_) { return { disponible: false, cles: [] }; }
+}
+async function avecFaceId(champs) {
+  const d = await api("/api/passkeys/defi", { frais: true });
+  if (!(d.cles || []).length) throw new Error("aucune clé d'accès active : configurez Face ID dans Réglages › Sécurité et Face ID");
+  return autoriser(champs, d);
+}
+function suivreMaj(id, commit, retour) {
+  // relit l'état de l'agent toutes les 3 s ; tolère le redémarrage du serveur (erreurs réseau, API indisponible)
+  let n = 0, coupures = 0;
+  const vue = (html) => { if (!$("#sheet").hidden && $("#maj-suivi")) $("#maj-suivi").innerHTML = html; };
+  sheet(`<h2>${retour ? "Retour à la version" : "Installation de la version"} ${esc(commit.slice(0, 12))}</h2><div id="maj-suivi"><p class="attente" aria-busy="true">⏳ Demande transmise : en attente de l'agent du serveur (moins d'une minute)…</p></div>`, "Masquer");
+  const tour = async () => {
+    n++;
+    let m;
+    try { m = await api("/api/mises_a_jour", { frais: true }); coupures = 0; }
+    catch (e) {
+      if (e.message === "auth") return;
+      coupures++;
+      vue(`<p class="attente" aria-busy="true">⏳ Serveur en cours de redémarrage (normal pendant l'installation)…</p><p class="mute">Nouvelle tentative automatique.</p>`);
+      if (n < 400) setTimeout(tour, coupures > 3 ? 6000 : 3000);
+      return;
+    }
+    const der = m.derniere || {}, pr = m.progression || {};
+    if (der.id === id && der.resultat && der.resultat !== "en_cours") {
+      const ok = der.resultat === "reussie" && (!m.installee || !m.installee.commit || m.installee.commit === commit);
+      vue(ok ? `<p class="good">✔ ${retour ? "Retour effectué" : "Mise à jour installée"} et vérifiée par le serveur.</p><p class="reason">${esc(der.raison || "")}</p>`
+        : `<p class="bad">✖ ${esc((MAJ_RES[der.resultat] || [0, der.resultat])[1])}</p><p class="reason">${esc(der.raison || "")}</p>`);
+      render({ frais: true });
+      return;
+    }
+    if (m.en_cours && der.id === id) {
+      vue(`<div class="row"><span>${esc(pr.etape || "Démarrage")}</span><b>${esc(pr.n || 0)}/${esc(pr.sur || 4)}</b></div>
+        <div class="bar"><i style="width:${Math.round(100 * (pr.n || 0) / (pr.sur || 4))}%"></i></div>
+        <p class="reason">Ne fermez pas forcément l'application : la progression reste visible dans Réglages. Retour automatique en cas d'échec.</p>`);
+    }
+    if (n < 400) setTimeout(tour, 3000);
+    else vue(`<p class="warn">Pas de résultat après 20 minutes : consultez Réglages › Mises à jour.</p>`);
+  };
+  setTimeout(tour, 2000);
+}
 function bindMaj(cmd) {
-  // PATCH 14 : même procédure (ré-authentification + signature) pour installer OU revenir à la version précédente
-  for (const b of [$("#btn-maj"), $("#btn-maj-retour")].filter(Boolean)) b.onclick = () => {
+  for (const b of [$("#btn-maj"), $("#btn-maj-retour")].filter(Boolean)) b.onclick = () => run(async () => {
     const commit = b.dataset.commit, court = commit.slice(0, 12), retour = b.id === "btn-maj-retour";
-    sheet(`<h2>${retour ? "Revenir à la version" : "Installer la version"} ${esc(court)} ?</h2><p>${retour ? "Le serveur revient à la version précédente déjà installée avec succès (image conservée), redémarre les services puis contrôle leur fonctionnement. Les données ne sont pas rembobinées." : "Le serveur fait une sauvegarde vérifiée, installe la version, redémarre les services puis contrôle leur fonctionnement. En cas d'échec, l'ancienne version est restaurée automatiquement."}</p>
+    const d = (ui.maj && ui.maj.disponible) || {}, cles = await clesActives(), fid = cles.cles.length > 0 && await faceIdDisponible();
+    const modifs = !retour && (d.modifications || []).length
+      ? `<details open><summary>${d.modifications.length} modification(s)</summary><ul class="why">${d.modifications.slice(0, 20).map((x) => `<li>${esc(x.sujet)}</li>`).join("")}</ul></details>` : "";
+    sheet(`<h2>${retour ? "Revenir à la version" : "Installer la version"} ${esc(court)} ?</h2>
+      ${!retour && d.sujet ? `<p class="reason">${esc(d.sujet)} — ${esc((d.date || "").replace("T", " à ").slice(0, 19))}</p>` : ""}${modifs}
+      <p>${retour ? "Le serveur revient à la version précédente déjà installée avec succès, redémarre les services puis contrôle leur fonctionnement. Les données ne sont pas rembobinées." : "Le serveur fait une sauvegarde vérifiée, installe la version, redémarre les services puis contrôle leur fonctionnement. En cas d'échec, l'ancienne version est restaurée automatiquement."}</p>
       <p class="reason">Interruption de quelques minutes. Capital, positions, historique et protections sont conservés. Le trading réel reste désactivé.</p>
-      <input id="maj-pw" type="password" placeholder="Mot de passe" autocomplete="current-password"><input id="maj-code" inputmode="numeric" autocomplete="one-time-code" placeholder="Code à 6 chiffres (si double authentification)"><input id="maj-sp" type="password" placeholder="Phrase de signature (jamais envoyée)" autocomplete="off"><input id="maj-cf" placeholder="Tapez INSTALLER">
-      <button class="btn primary" id="maj-go">Confirmer l'installation</button>`, "Annuler");
-    $("#maj-go").onclick = () => run(async () => {
-      if ($("#maj-cf").value.trim() !== "INSTALLER") return sheet(`<p class="bad">Confirmation incorrecte : tapez INSTALLER.</p>`);
-      const fields = { commit };
-      const sig = await signed("update_request", fields, $("#maj-sp").value, $("#maj-pw").value);
-      await cmd("/api/control/mise_a_jour", { password: $("#maj-pw").value, code: $("#maj-code").value, confirmation: "INSTALLER", commit, ...sig });
+      ${fid ? `<button class="btn primary" id="maj-faceid">Confirmer avec Face ID</button><button class="link" id="maj-secours"><span>Utiliser le mot de passe et la phrase (secours)</span></button>`
+        : `${cles.disponible ? `<p class="mute">Face ID non configuré sur cet appareil : Réglages › Sécurité et Face ID.</p>` : ""}<button class="btn primary" id="maj-secours">Confirmer avec le mot de passe et la phrase</button>`}`, "Annuler");
+    const secours = () => {
+      sheet(`<h2>${retour ? "Revenir à" : "Installer"} ${esc(court)} — méthode de secours</h2>
+        <input id="maj-pw" type="password" placeholder="Mot de passe" autocomplete="current-password"><input id="maj-code" inputmode="numeric" autocomplete="one-time-code" placeholder="Code à 6 chiffres (si double authentification)"><input id="maj-sp" type="password" name="phrase-signature" placeholder="Phrase de signature (jamais envoyée)" autocomplete="off" autocapitalize="off" spellcheck="false"><input id="maj-cf" placeholder="Tapez INSTALLER" autocapitalize="characters">
+        <button class="btn primary" id="maj-go">Confirmer l'installation</button>`, "Annuler");
+      $("#maj-go").onclick = () => run(async () => {
+        if ($("#maj-cf").value.trim().toUpperCase() !== "INSTALLER") return sheet(`<p class="bad">Confirmation incorrecte : tapez INSTALLER.</p>`);
+        const sig = await signed("update_request", { commit }, $("#maj-sp").value, $("#maj-pw").value);
+        const r = await post("/api/control/mise_a_jour", { password: $("#maj-pw").value, code: $("#maj-code").value, confirmation: "INSTALLER", commit, ...sig });
+        const res = demo ? r : await waitCommand(r.command_id);
+        if (res.ok && sig.sig_nonce) suivreMaj(sig.sig_nonce, commit, retour);
+        else sheet(`<p class="bad">✖ Refusé</p>${(res.reasons || []).map((x) => `<p class="reason">${esc(x)}</p>`).join("")}`);
+      });
+    };
+    $("#maj-secours").onclick = secours;
+    if ($("#maj-faceid")) $("#maj-faceid").onclick = () => run(async () => {
+      sheet(`<p class="attente" aria-busy="true">Validation Face ID…</p>`);
+      const { autorisation, assertion } = await avecFaceId({ action: retour ? "revenir" : "installer", commit });
+      sheet(`<p class="attente" aria-busy="true">⏳ Autorisation transmise : vérification par le serveur…</p>`);
+      const r = await post("/api/control/mise_a_jour_faceid", { commit, autorisation, assertion });
+      const res = await waitCommand(r.command_id);
+      if (res.ok) suivreMaj(autorisation.nonce, commit, retour);
+      else {
+        sheet(`<p class="bad">✖ Refusé</p>${(res.reasons || []).map((x) => `<p class="reason">${esc(x)}</p>`).join("")}<button class="btn" id="maj-secours2">Essayer la méthode de secours</button>`);
+        $("#maj-secours2").onclick = secours;
+      }
+    });
+  });
+}
+
+// PATCH 14.2 — Réglages › Sécurité et Face ID : clés d'accès (ajout, essai, révocation) et essai de la phrase
+async function faceIdCard() {
+  if (demo) return "";
+  const r = await api("/api/passkeys", { frais: true }).catch(() => null);
+  const fid = await faceIdDisponible();
+  if (!r) return `<div class="card" id="faceid"><div class="card-t">${ICON.shield}<span class="grow">Sécurité et Face ID</span></div><p class="mute">État des clés d'accès indisponible.</p></div>`;
+  const cles = r.cles || [];
+  return `<div class="card" id="faceid"><div class="card-t">${ICON.shield}<span class="grow">Sécurité et Face ID</span></div>
+    ${!r.disponible ? `<p class="warn">Clés d'accès indisponibles : domaine non configuré sur le serveur (NELYQOR_DOMAIN).</p>` : ""}
+    ${!fid ? `<p class="mute">Face ID / clé d'accès non disponible dans ce navigateur. Sur iPhone : Safari ou l'application installée (iOS 16 ou plus).</p>` : ""}
+    <p class="reason">Une clé d'accès permet d'autoriser les mises à jour par Face ID, sans ressaisir le mot de passe, le code et la phrase. Aucune donnée biométrique ne quitte l'iPhone. Le mode réel garde ses protections renforcées.</p>
+    ${cles.length ? cles.map((c) => `<div class="row"><span>${esc(c.nom || "clé")}<br><span class="mute">ajoutée ${paris(c.cree_ms)}${c.utilisee_ms ? ` · utilisée ${paris(c.utilisee_ms)}` : ""}</span></span>
+      ${c.revoquee_ms ? `<span class="pill inc">révoquée</span>` : `<button class="btn warn" data-pk-revoquer="${esc(c.id)}">Révoquer</button>`}</div>`).join("") : `<p class="mute">Aucune clé d'accès enregistrée.</p>`}
+    ${r.disponible && fid ? `<button class="btn primary" id="pk-ajouter">${cles.some((c) => !c.revoquee_ms) ? "Ajouter cet appareil (nouvelle clé)…" : "Configurer Face ID…"}</button>` : ""}
+    ${cles.some((c) => !c.revoquee_ms) && fid ? `<button class="btn" id="pk-essai">Vérifier le fonctionnement de Face ID</button>` : ""}
+    <button class="btn" id="sig-essai">Vérifier ma phrase de signature…</button></div>`;
+}
+function bindFaceId(cmd) {
+  const champsReauth = `<input id="pk-pw" type="password" placeholder="Mot de passe" autocomplete="current-password"><input id="pk-code" inputmode="numeric" autocomplete="one-time-code" placeholder="Code à 6 chiffres (si double authentification)">`;
+  const champPhrase = `<input id="pk-sp" type="password" name="phrase-signature" placeholder="Phrase de signature (jamais envoyée)" autocomplete="off" autocapitalize="off" spellcheck="false">`;
+  if ($("#pk-ajouter")) $("#pk-ajouter").onclick = () => {
+    sheet(`<h2>Configurer Face ID</h2><p>Une authentification forte est exigée : mot de passe, code à 6 chiffres et phrase de signature (la phrase n'est jamais envoyée ; elle signe la nouvelle clé pour le moteur et l'agent de mise à jour).</p>
+      <input id="pk-nom" maxlength="40" placeholder="Nom de l'appareil" value="iPhone">${champsReauth}${champPhrase}
+      <button class="btn primary" id="pk-go">Continuer avec Face ID</button>`, "Annuler");
+    $("#pk-go").onclick = () => run(async () => {
+      const pw = $("#pk-pw").value, code = $("#pk-code").value, phrase = $("#pk-sp").value, nom = ($("#pk-nom").value || "iPhone").trim().slice(0, 40);
+      if (!phrase) throw new Error("phrase de signature requise");
+      const o = await post("/api/passkeys/options_inscription", { password: pw, code });
+      const { cle, credential } = await creer(o.options);
+      const fields = { credential_id: cle.credentialId, cle_publique_sha256: await sha256hex(cle.raw), nom, rp_id: o.options.rp.id };
+      const sig = await signed("passkey_enroll", fields, phrase, pw);
+      await cmd("/api/passkeys/inscrire", { jeton: o.jeton, credential, nom, cle_publique: cle.cle, ...sig });
+    });
+  };
+  if ($("#pk-essai")) $("#pk-essai").onclick = () => run(async () => {
+    const { autorisation, assertion } = await avecFaceId({ action: "verification" });
+    await cmd("/api/passkeys/essai", { autorisation, assertion });
+  });
+  document.querySelectorAll("[data-pk-revoquer]").forEach((b) => { b.onclick = () => {
+    const cible = b.dataset.pkRevoquer;
+    sheet(`<h2>Révoquer cette clé d'accès ?</h2><p>Elle ne pourra plus autoriser aucune action (moteur et agent de mise à jour). Appareil perdu : utilisez la méthode par mot de passe et phrase.</p>
+      <button class="btn warn" id="pk-rv-fid">Révoquer avec Face ID (autre appareil ou celui-ci)</button>
+      <details><summary>Avec le mot de passe et la phrase</summary>${champsReauth}${champPhrase}<button class="btn warn" id="pk-rv-sp">Révoquer</button></details>`, "Annuler");
+    $("#pk-rv-fid").onclick = () => run(async () => {
+      const { autorisation, assertion } = await avecFaceId({ action: "revoquer_cle", cible });
+      await cmd("/api/passkeys/revoquer", { cible, autorisation, assertion });
+    });
+    $("#pk-rv-sp").onclick = () => run(async () => {
+      const pw = $("#pk-pw").value, sig = await signed("passkey_revoke", { cible }, $("#pk-sp").value, pw);
+      await cmd("/api/passkeys/revoquer", { cible, password: pw, code: $("#pk-code").value, ...sig });
+    });
+  }; });
+  if ($("#sig-essai")) $("#sig-essai").onclick = () => {
+    sheet(`<h2>Vérifier ma phrase de signature</h2><p>Contrôle sans effet : le mot de passe et le code sont vérifiés par l'API, la phrase par le moteur (elle n'est jamais envoyée).</p>${champsReauth}${champPhrase}
+      <button class="btn primary" id="sig-go">Vérifier</button>`, "Annuler");
+    $("#sig-go").onclick = () => run(async () => {
+      const pw = $("#pk-pw").value, sig = await signed("signature_test", { test: "phrase" }, $("#pk-sp").value, pw);
+      await cmd("/api/control/essai_signature", { password: pw, code: $("#pk-code").value, ...sig });
     });
   };
 }
@@ -440,13 +608,15 @@ function labCard(suivi) {
 }
 
 // ---------------------------------------------------------------- PATCH 14 (accueil) : portefeuilles
-// Trois portefeuilles indépendants ; /api/portefeuilles alimente la vue d'ensemble et la page de détail.
+// PATCH 15 : portefeuille principal seul ; les portefeuilles adaptatifs arrêtés sont consultables dans leurs archives.
 // Courbes : points réels seulement (interpolation monotone, sans dépassement), dégradé, couleur par portefeuille,
 // lecture tactile (valeur + date). Les géométries sont gardées en mémoire pour la lecture tactile, sans recalcul.
 const GEO = new Map();
 let geoSeq = 0;
 function periodePf() { try { const p = localStorage.getItem("periodePf"); return PERIODES_PF.some(([k]) => k === p) ? p : "24h"; } catch (_) { return "24h"; } }
-const eur0 = (v) => Number(v).toLocaleString("fr-FR", { style: "currency", currency: "EUR", maximumFractionDigits: Math.abs(v) >= 100 ? 0 : 2 });
+// PATCH 15 : graduations à la précision de leur PAS (jamais deux graduations identiques à cause d'un arrondi)
+const eur0 = (v, pas) => { const d = pas ? Math.min(6, Math.max(0, -Math.floor(Math.log10(pas) + 1e-9))) : (Math.abs(v) >= 100 ? 0 : 2);
+  return Number(v).toLocaleString("fr-FR", { style: "currency", currency: "EUR", minimumFractionDigits: d, maximumFractionDigits: d }); };
 const heureAxe = (t, span) => new Date(t).toLocaleString("fr-FR", span > 2 * 86_400_000 ? { day: "2-digit", month: "2-digit" } : { hour: "2-digit", minute: "2-digit" });
 const periodesPf = () => { const per = periodePf(); return `<div class="pf-periodes" role="tablist" aria-label="Période">${PERIODES_PF.map(([k, l]) => `<button type="button" role="tab" class="${k === per ? "on" : ""}" data-periode-pf="${k}" aria-selected="${k === per}">${l}</button>`).join("")}</div>`; };
 function graphePf(points, couleur, { grand = false, cible = "", label = "évolution" } = {}) {
@@ -463,7 +633,7 @@ function graphePf(points, couleur, { grand = false, cible = "", label = "évolut
       <path d="${line}" fill="none" stroke="${couleur}" stroke-width="${grand ? 2.4 : 2}" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
       <line id="${id}-x" class="curseur" x1="0" x2="0" y1="0" y2="${H}" vector-effect="non-scaling-stroke" visibility="hidden"/></svg>
       <span class="pf-point" id="${id}-p" style="left:calc((100% - 58px) * ${last[0] / W});top:${(last[1] / H) * 100}%;background:${couleur}"></span>
-      <div class="pf-y">${g.ticks.map((t) => `<span style="top:${(t.y / H) * 100}%">${esc(eur0(t.v))}</span>`).join("")}</div></div>
+      <div class="pf-y">${g.ticks.map((t) => `<span style="top:${(t.y / H) * 100}%">${esc(eur0(t.v, g.pas))}</span>`).join("")}</div></div>
     <div class="pf-x">${g.xt.map((t) => `<span>${esc(heureAxe(t, g.t1 - g.t0))}</span>`).join("")}</div></div>`;
 }
 function bindGraphes() {
@@ -507,15 +677,14 @@ function vueEnsemble(r, reel) {
   const t = r.total || {};
   return `<div class="card hero pf-hero" id="pf-ensemble">
     <div class="pf-tete"><span class="mute">Vue d'ensemble</span><span class="pill ${reel ? "real" : "ok"}">${reel ? "RÉEL" : "Simulation"}</span></div>
-    <div class="cap-label">Valeur totale des portefeuilles ${q("capital")}</div>
+    <div class="cap-label">Valeur du portefeuille ${q("capital")}</div>
     <div class="big" id="pf-total">${eur(t.valeur_eur)}</div>
     <div class="pf-var ${cls(t.resultat_eur)}" id="pf-var">${varTxt(t.resultat_eur, t.rendement)}</div>
-    <div class="mute">Capital initial cumulé : ${eur(t.capital_initial_eur)}</div>
-    ${graphePf(t.points, COULEURS_PF.total, { grand: true, cible: "principal", label: "évolution cumulée des trois portefeuilles" })}
+    <div class="mute">Capital initial : ${eur(t.capital_initial_eur)}</div>
+    ${graphePf(t.points, COULEURS_PF.total, { grand: true, cible: "principal", label: "évolution du portefeuille principal" })}
     ${periodesPf()}
-    <button class="link" data-goto="portefeuilles" data-cible="principal" id="go-portefeuilles"><span>Détail des trois portefeuilles</span>${ICON.chevron}</button>
-    <p class="reason">${reel ? "Portefeuille principal en <b>argent RÉEL</b> ; les deux portefeuilles adaptatifs restent <b>virtuels</b> (aucun ordre). Portefeuilles <b>indépendants</b>"
-      : "Trois portefeuilles <b>fictifs et indépendants</b>"} : le total est une simple somme affichée, leurs comptabilités restent séparées.${t.depuis_ms ? ` Courbe cumulée depuis le ${esc(dateHeure(t.depuis_ms))} (premier instant où les trois valeurs réelles sont connues).` : ""}</p>
+    <button class="link" data-goto="portefeuilles" data-cible="principal" id="go-portefeuilles"><span>Détail du portefeuille et historique</span>${ICON.chevron}</button>
+    <p class="reason">${reel ? "Portefeuille principal en <b>argent RÉEL</b>." : "Portefeuille principal <b>fictif</b> (simulation, aucun ordre réel)."}</p>
   </div>`;
 }
 function lignePf(p) {
@@ -525,7 +694,6 @@ function lignePf(p) {
 }
 function detailPf(p) {
   const adapt = p.cle !== "principal";
-  const pos = p.positions || [], tx = p.transactions || [];
   return `<section class="card pf-detail" id="pf-${esc(p.cle)}">
     <div class="pf-carte-t"><span class="pf-ico" style="color:${couleurPf(p.cle)}">${ICON.wallet}</span><div class="grow"><b>${esc(p.nom)}</b><span class="mute">${esc(p.sous_titre)}</span></div><span class="pill ${adapt ? "sim" : "ok"}">${adapt ? "virtuel" : esc(ui.pfMode === "real" ? "RÉEL" : "fictif")}</span></div>
     <div class="pf-val big">${eur(p.valeur_eur)}</div><div class="${cls(p.resultat_eur)}">${varTxt(p.resultat_eur, p.rendement)}</div>
@@ -539,15 +707,156 @@ function detailPf(p) {
     ${p.debut_note ? `<p class="mute">Date de démarrage : ${esc(p.debut_note)}.${adapt && p.suivi_depuis_ms ? ` Valeurs relevées chaque minute depuis le ${esc(dateHeure(p.suivi_depuis_ms))} : aucun historique antérieur n'est reconstitué.` : ""}</p>` : ""}
     ${p.valorisation_perimee ? `<p class="reason warn">⏳ Valorisation en cours de mise à jour.</p>` : ""}
     <h3>Stratégie</h3><p class="reason">${esc(p.strategie)}</p>
-    <h3>Cryptomonnaies détenues (${pos.length})</h3>
-    ${pos.length ? pos.map((x) => `<div class="tx">${coin(x.marche, true)}<div class="id"><b>${esc(baseOf(x.marche))}</b><span>${adapt ? `entrée ${prixFmt(x.entree)}${x.prix ? ` · cours ${prixFmt(x.prix)}` : ""}` : `entrée ${prixFmt(x.cout_moyen_eur)} · qté ${x.quantite ? Number(x.quantite).toLocaleString("fr-FR", { maximumFractionDigits: 8 }) : "—"}`}</span></div>
-      <div class="amt">${adapt ? `<b>${eur(x.valeur_eur ?? x.montant)}</b><div class="mute">${x.valeur_eur != null ? `investi ${eur(x.montant)}` : "cours non disponible"}</div>` : ""}</div></div>`).join("") : `<p class="mute">Aucune cryptomonnaie détenue.</p>`}
-    <details${tx.length ? "" : " open"}><summary>Historique des transactions (${adapt ? esc(p.operations ?? tx.length) : tx.length})</summary>
-    ${tx.length ? (adapt ? tx.map((x) => `<div class="tx">${coin(x.marche, true)}<div class="id"><b>${esc(baseOf(x.marche))} · achat → vente</b><span>${paris(x.t_achat)} → ${paris(x.t_vente)} · ${esc(x.raison || "")}</span></div>
-      <div class="amt"><b class="${cls(x.resultat_eur)}">${eur(x.resultat_eur)}</b><div class="mute">${prixFmt(x.entree)} → ${prixFmt(x.sortie)}</div></div></div>`).join("")
-      + (Number(p.operations) > tx.length ? `<p class="mute">Les ${tx.length} dernières opérations sont affichées.</p>` : "")
-      : tx.map(txRow).join("")) : `<p class="mute">Aucune transaction pour l'instant.</p>`}</details>
+    <h3>Mes investissements</h3>
+    <div class="inv" data-inv="${esc(p.cle)}"><p class="mute">Chargement…</p></div>
   </section>`;
+}
+
+// ---------------------------------------------------------------- PATCH 14.1 : historique des investissements
+// Par portefeuille (comptabilités séparées) : onglets « Achats en cours » / « Vendus », filtres de période, bilan,
+// pagination progressive (20 par page) et fiche détaillée. Chaque bloc se met à jour SEUL (aucun re-rendu de la page).
+const INV_PER = [["aujourdhui", "Aujourd'hui"], ["24h", "24 h"], ["7j", "7 jours"], ["30j", "30 jours"], ["tout", "Tout"]];
+const INV = {};   // cle -> { onglet, periode, positions, total, suivant, page, bilan, compteurs, ouvert, fiches }
+const nomCrypto = (mk) => { const b = baseOf(mk); return (NOMS && NOMS[b]) || b; };
+const duree = (ms) => { if (ms === null || ms === undefined) return "—"; const m = Math.round(ms / 60_000);
+  return m < 60 ? `${m} min` : m < 1440 ? `${Math.floor(m / 60)} h ${String(m % 60).padStart(2, "0")} min` : `${Math.floor(m / 1440)} j ${Math.floor((m % 1440) / 60)} h`; };
+const dh = (t) => (t ? new Date(t).toLocaleString("fr-FR", { timeZone: "Europe/Paris", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).replace(" ", " à ").replace(":", "h") : "non enregistrée");
+const qteFmt = (q) => (q === null || q === undefined ? "—" : Number(q).toLocaleString("fr-FR", { maximumFractionDigits: 8 }));
+const NATURE = { ouverture: "Achat", renfort: "Achat (renfort)", vente_partielle: "Vente partielle", vente_complete: "Vente totale" };
+function invEtat(cle) { return (INV[cle] ||= { onglet: "en_cours", periode: "tout", positions: [], page: -1, ouvert: null, fiches: {} }); }
+async function invCharger(cle, plus = false) {
+  const st = invEtat(cle), page = plus ? st.page + 1 : 0;
+  const r = await api(`/api/historique?portefeuille=${encodeURIComponent(cle)}&onglet=${st.onglet}&periode=${st.periode}&page=${page}`);
+  if (r.onglet !== st.onglet || r.periode !== st.periode) return;      // réponse d'un filtre déjà quitté
+  const vus = new Set(plus ? st.positions.map((x) => x.id) : []);
+  st.positions = (plus ? st.positions : []).concat((r.positions || []).filter((x) => !vus.has(x.id)));   // aucun doublon
+  Object.assign(st, { page, total: r.total, suivant: r.suivant, bilan: r.bilan, bilanTheses: r.bilan_theses, compteurs: r.compteurs, erreur: null });
+}
+function invLigne(cle, x) {
+  const vendu = x.statut === "vendu", res = vendu ? x.resultat_net_eur : x.resultat_latent_eur, rend = vendu ? x.rendement : x.rendement_latent;
+  const ouvert = invEtat(cle).ouvert === x.id;
+  return `<div class="card inv-item${ouvert ? " on" : ""}" id="inv-${esc(cle)}-${esc(x.id)}">
+    <button type="button" class="inv-tete" data-inv-ouvrir="${esc(cle)}" data-id="${esc(x.id)}" aria-expanded="${ouvert}">
+      ${coin(x.marche)}<div class="grow"><b>${esc(nomCrypto(x.marche))}</b><span class="mute">${vendu ? `Vendu · ${dh(x.cloture_ms)}` : `Acheté · ${dh(x.ouverture_ms)}`}${x.ventes_partielles ? ` · ${x.ventes_partielles} vente${x.ventes_partielles > 1 ? "s" : ""} partielle${x.ventes_partielles > 1 ? "s" : ""}` : ""}${x.achats > 1 ? ` · ${x.achats} achats` : ""}</span></div>
+      <div class="amt"><b class="${cls(res)}">${res === null || res === undefined ? "—" : `${Number(res) > 0 ? "+" : ""}${eur(res)}`}</b><div class="${cls(res)}">${spct(rend)}</div></div>${ICON.chevron}</button>
+    ${vendu ? `<div class="inv-l"><span>Investi ${eur(x.investi_eur)}</span><span>Récupéré ${eur(x.recupere_eur)}</span></div>`
+      : `<div class="inv-l"><span>Investi ${eur(x.investi_eur)}</span><span>Valeur actuelle ${eur(x.valeur_actuelle_eur)}</span></div>`}
+    ${ouvert ? `<div class="inv-fiche">${invEtat(cle).fiches[x.id] || `<p class="mute">Chargement de la fiche…</p>`}</div>` : ""}
+  </div>`;
+}
+function invGraphe(g) {
+  const W = 300, H = 120, pts = (g.points || []).map((x) => [Number(x[0]), Number(x[1])]);
+  const mk = (g.marqueurs || []).map((m) => ({ t: Number(m.ts), v: Number(m.prix), s: m.sens }));
+  const all = [...pts.map(([t, v]) => ({ t, v })), ...mk];
+  if (all.length < 1) return "";
+  const t0 = Math.min(...all.map((a) => a.t)), t1 = Math.max(...all.map((a) => a.t)), v0 = Math.min(...all.map((a) => a.v)), v1 = Math.max(...all.map((a) => a.v));
+  const X = (t) => Math.round(((t - t0) / (t1 - t0 || 1)) * (W - 12) * 10) / 10 + 6, Y = (v) => Math.round((H - 10 - ((v - v0) / (v1 - v0 || 1)) * (H - 20)) * 10) / 10;
+  const line = pts.length >= 2 ? cheminMonotone(pts.map(([t, v]) => [X(t), Y(v)])) : "";
+  return `<svg class="inv-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="cours et exécutions">
+    ${line ? `<path d="${line}" fill="none" stroke="var(--mute)" stroke-width="1.6" vector-effect="non-scaling-stroke"/>` : ""}
+    ${mk.map((m) => `<circle cx="${X(m.t)}" cy="${Y(m.v)}" r="4.5" fill="${m.s === "achat" ? "#34d399" : "#f87171"}" stroke="var(--card)" stroke-width="1.5" vector-effect="non-scaling-stroke"/>`).join("")}</svg>
+    <div class="inv-legende"><span><i style="background:#34d399"></i>achat</span><span><i style="background:#f87171"></i>vente</span><span class="mute">${esc(g.source || g.note || "")}</span></div>`;
+}
+function invFiche(r) {
+  const p = r.position, vendu = p.statut === "vendu";
+  const ligne = (l, v, c = "") => `<div class="row"><span>${l}</span><b class="${c}">${v}</b></div>`;
+  return `${invGraphe(r.graphique)}
+    ${ligne("Date d'achat", esc(dh(p.ouverture_ms)))}${vendu ? ligne("Date de vente", esc(dh(p.cloture_ms))) : ""}
+    ${ligne("Durée de détention", esc(duree(vendu ? p.duree_ms : p.ouverture_ms ? Date.now() - p.ouverture_ms : null)))}
+    ${ligne("Quantité achetée", qteFmt(p.quantite_achetee))}${p.quantite_vendue && Number(p.quantite_vendue) ? ligne("Quantité vendue", qteFmt(p.quantite_vendue)) : ""}
+    ${!vendu && Number(p.quantite_vendue) ? ligne("Quantité restante", qteFmt(p.quantite_restante)) : ""}
+    ${ligne("Prix d'achat moyen", prixFmt(p.prix_achat_moyen))}${p.prix_vente_moyen ? ligne("Prix de revente moyen", prixFmt(p.prix_vente_moyen)) : ""}
+    ${!vendu ? ligne("Cours actuel", p.prix_actuel ? prixFmt(p.prix_actuel) : "non disponible") : ""}
+    ${ligne("Investissement initial (hors frais)", eur(p.investi_eur))}
+    ${vendu ? ligne("Montant récupéré avant frais", eur(p.recupere_eur)) : ligne("Valeur actuelle", eur(p.valeur_actuelle_eur))}
+    ${ligne("Frais d'achat", eur(p.frais_achat_eur))}${Number(p.frais_vente_eur) || vendu ? ligne("Frais de vente", eur(p.frais_vente_eur)) : ""}
+    ${!vendu && Number(p.quantite_vendue) ? ligne("Résultat réalisé (ventes partielles)", eur(p.resultat_realise_eur), cls(p.resultat_realise_eur)) : ""}
+    <div class="inv-net">${ligne(vendu ? "Bénéfice net (après frais)" : "Résultat latent", `${Number(vendu ? p.resultat_net_eur : p.resultat_latent_eur) > 0 ? "+" : ""}${eur(vendu ? p.resultat_net_eur : p.resultat_latent_eur)} · ${spct(vendu ? p.rendement : p.rendement_latent)}`, cls(vendu ? p.resultat_net_eur : p.resultat_latent_eur))}</div>
+    ${!vendu ? `<p class="mute">Latent : valeur au cours actuel moins le coût d'achat (frais d'achat inclus), hors frais de vente à venir.</p>` : ""}
+    ${ligne("Stratégie", esc(p.strategie || "non enregistrée"))}${p.configuration ? ligne("Configuration", esc(`${p.configuration}${p.regime ? ` · régime ${p.regime}` : ""}`)) : ""}
+    <h3>Opérations</h3>
+    ${(p.executions || []).map((e) => `<div class="inv-op"><div class="row"><span class="${e.sens === "achat" ? "good" : "bad"}">${esc(NATURE[e.nature] || e.sens)}</span><span>${esc(dh(e.ts))}</span></div>
+      <div class="mute">${qteFmt(e.quantite)} à ${prixFmt(e.prix)} · ${eur(e.montant_eur)} · frais ${eur(e.frais_eur)}</div>
+      <div class="mute">Raison : ${e.raisons && e.raisons.length ? esc(e.raisons.join(" ; ")) : "non enregistrée"}</div></div>`).join("")}
+    ${p.these ? theseHtml(p.these) : ""}
+    ${p.note ? `<p class="reason warn">${esc(p.note)}</p>` : ""}`;
+}
+// PATCH 15 — thèse enregistrée AVANT l'achat et comparaison avec le résultat réel (information, jamais une promesse)
+function theseHtml(t) {
+  const pv = t.prevision || {}, r = t.resultat;
+  const l = (k, v) => `<div class="row"><span>${k}</span><b>${v}</b></div>`;
+  return `<h3>Thèse d'investissement</h3>
+    ${l("Horizon", esc(pv.horizon || "—"))}${l("Espérance nette prévue", spct(pv.esperance_nette))}
+    ${l("Fourchette prévue (10 % – 90 %)", `${spct(pv.scenario_defavorable)} … ${spct(pv.scenario_favorable)}`)}
+    ${l("Durée estimée", pv.duree_estimee_h === null || pv.duree_estimee_h === undefined ? "—" : `${Number(pv.duree_estimee_h).toFixed(0)} h`)}
+    ${pv.invalidation_prix ? l("Prix d'invalidation", prixFmt(pv.invalidation_prix)) : ""}
+    ${r ? `${l("Résultat réel", spct(r.rendement_net))}${l("Comparaison", esc(t.lecture || "—"))}${r.duree_h !== null ? l("Durée réelle", `${Number(r.duree_h).toFixed(0)} h`) : ""}` : `<p class="mute">${esc(t.note || "")}</p>`}
+    <p class="mute">${esc(pv.statut || "")}</p>`;
+}
+// PATCH 15 (contre-expertise) — onglet IA : analyse, apprentissage, stratégies étudiées et rejetées, résultats démontrés
+function iaRecherche(r) {
+  const e = r.etudes || {}, an = r.analyse || {}, ms = Object.entries(an.marches || {});
+  const ST = { ok: "ok", echec: "inc", info: "sim" };
+  return `<div class="card"><div class="card-t">${ICON.robot}<span class="grow">Ce que le robot analyse</span></div>
+      <p class="mute">Chaîne de décision en 12 étapes, chaque heure, ${ms.length} marché(s)${an.ts ? ` · ${esc(relTime(an.ts))}` : ""}. Stratégies autorisées à investir : <b>${(r.strategies_autorisees || []).length ? esc(r.strategies_autorisees.join(", ")) : "aucune"}</b>.</p>
+      ${ms.slice(0, 6).map(([m, x]) => `<details><summary><b>${esc(m)}</b> — ${esc(x.conclusion || "")}</summary>
+        ${(x.etapes || []).map((t) => `<div class="row"><span>${esc(t.etape)}. ${esc(t.nom)}</span><span class="pill ${ST[t.statut] || "sim"}">${esc(t.statut)}</span></div><p class="reason">${esc(t.detail)}</p>`).join("")}</details>`).join("") || `<p class="mute">Première analyse à la prochaine bougie horaire.</p>`}</div>
+    <div class="card"><div class="card-t">${ICON.layers}<span class="grow">Ce qu'il apprend (sans capital engagé)</span></div>
+      <p class="mute">${esc(r.observations.total)} opportunité(s) observée(s), ${esc(r.observations.avec_issue)} avec une issue mesurée, ${esc(r.observations.refusees)} refusée(s).</p>
+      ${(r.apprentissage || []).slice(0, 12).map((a) => `<div class="row"><span>${esc(a.strategie)} · ${esc(a.regime)}</span><span>${esc(a.observations)} obs. · <b class="${cls(a.esperance_nette)}">${spct(a.esperance_nette)}</b> net${a.part_gagnante_sans_frais !== null ? ` · ${pct(a.part_gagnante_sans_frais)} gagnantes avant frais` : ""}</span></div>`).join("") || `<p class="mute">Pas encore d'issue mesurée.</p>`}</div>
+    ${e.conclusion ? `<div class="card"><div class="card-t">${ICON.flask}<span class="grow">Résultats réellement démontrés</span></div>
+      <p><b>${esc(e.conclusion)}</b></p><p class="mute">${esc(e.source || "")} · ${esc(e.date || "")} · ${esc(e.essais_cumules ?? "—")} essais cumulés</p>
+      ${(e.strategies || []).map((x) => `<div class="row"><span>${esc(x.nom)}</span><span class="pill ${x.statut === "prometteuse" ? "ok" : "pause"}">${esc(x.statut)}</span></div><p class="reason">${esc(x.raison)}</p>`).join("")}
+      ${(e.recherches_en_cours || []).length ? `<h3>Recherches en cours</h3><ul class="why">${e.recherches_en_cours.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}</div>` : ""}
+    <p class="reason">${esc(r.note || "")}</p>`;
+}
+function invHtml(cle) {
+  const st = invEtat(cle), b = st.bilan || {}, c = st.compteurs || {};
+  if (st.erreur) return `<p class="bad">${esc(st.erreur)}</p>`;
+  const vendus = st.onglet === "vendus";
+  return `<div class="inv-onglets" role="tablist">
+      <button type="button" role="tab" class="${!vendus ? "on" : ""}" data-inv-onglet="${esc(cle)}" data-v="en_cours" aria-selected="${!vendus}">Achats en cours${c.en_cours !== undefined ? ` (${c.en_cours})` : ""}</button>
+      <button type="button" role="tab" class="${vendus ? "on" : ""}" data-inv-onglet="${esc(cle)}" data-v="vendus" aria-selected="${vendus}">Vendus${c.vendus !== undefined ? ` (${c.vendus})` : ""}</button></div>
+    <p class="inv-titre mute">${vendus ? "Historique des transactions (positions vendues)" : "Cryptomonnaies détenues"}</p>
+    <div class="inv-filtres">${INV_PER.map(([k, l]) => `<button type="button" class="${k === st.periode ? "on" : ""}" data-inv-periode="${esc(cle)}" data-v="${k}">${l}</button>`).join("")}</div>
+    ${vendus ? `<div class="inv-bilan">
+      <div><span class="mute">Bénéfice net réalisé</span><b class="${cls(b.benefice_net_eur)}">${b.benefice_net_eur === undefined ? "—" : `${Number(b.benefice_net_eur) > 0 ? "+" : ""}${eur(b.benefice_net_eur)}`}</b></div>
+      <div><span class="mute">Positions clôturées</span><b>${b.clotures ?? "—"}</b></div>
+      <div><span class="mute">Gagnantes / perdantes</span><b><span class="good">${b.gagnantes ?? 0}</span> / <span class="bad">${b.perdantes ?? 0}</span></b></div>
+      <div><span class="mute">Réussite</span><b>${b.taux_reussite === null || b.taux_reussite === undefined ? "—" : pct(b.taux_reussite)}</b></div>
+      <div><span class="mute">Frais cumulés</span><b>${eur(b.frais_eur)}</b></div>
+      ${b.non_calculables ? `<div><span class="mute">Non calculables</span><b>${b.non_calculables}</b></div>` : ""}</div>
+      ${st.bilanTheses && st.bilanTheses.theses_cloturees ? `<p class="reason">Thèses : ${esc(st.bilanTheses.conclusion || "")}${st.bilanTheses.part_dans_l_intervalle !== null ? ` (${pct(st.bilanTheses.part_dans_l_intervalle)} des résultats dans la fourchette prévue ; attendu ≈ 80 %)` : ""}</p>` : ""}` : ""}
+    ${st.page < 0 ? `<p class="mute">Chargement…</p>` : st.positions.length ? st.positions.map((x) => invLigne(cle, x)).join("")
+      : `<p class="mute">${vendus ? "Aucune position vendue" : "Aucun achat en cours"} sur cette période.</p>`}
+    ${st.suivant ? `<button type="button" class="btn" data-inv-plus="${esc(cle)}">Afficher plus (${st.positions.length} sur ${st.total})</button>` : ""}`;
+}
+function invMaj(cle) { const el = document.querySelector(`[data-inv="${cle}"]`); if (el) { el.innerHTML = invHtml(cle); bindInv(el); } }
+async function invAction(cle, f) {
+  try { await f(); } catch (e) { invEtat(cle).erreur = `Historique indisponible : ${e.message || e}`; }
+  invMaj(cle);
+}
+function bindInv(root) {
+  root.querySelectorAll("[data-inv-onglet]").forEach((b) => { b.onclick = () => { const st = invEtat(b.dataset.invOnglet); st.onglet = b.dataset.v; st.page = -1; st.ouvert = null; invMaj(b.dataset.invOnglet); invAction(b.dataset.invOnglet, () => invCharger(b.dataset.invOnglet)); }; });
+  root.querySelectorAll("[data-inv-periode]").forEach((b) => { b.onclick = () => { const st = invEtat(b.dataset.invPeriode); st.periode = b.dataset.v; st.page = -1; st.ouvert = null; invMaj(b.dataset.invPeriode); invAction(b.dataset.invPeriode, () => invCharger(b.dataset.invPeriode)); }; });
+  root.querySelectorAll("[data-inv-plus]").forEach((b) => { b.onclick = () => { b.disabled = true; invAction(b.dataset.invPlus, () => invCharger(b.dataset.invPlus, true)); }; });
+  root.querySelectorAll("[data-inv-ouvrir]").forEach((b) => { b.onclick = () => {
+    const cle = b.dataset.invOuvrir, id = b.dataset.id, st = invEtat(cle);
+    st.ouvert = st.ouvert === id ? null : id;
+    invMaj(cle);
+    if (st.ouvert && !st.fiches[id]) {
+      api(`/api/historique/${encodeURIComponent(cle)}/${encodeURIComponent(id)}`)
+        .then((r) => { st.fiches[id] = invFiche(r); }).catch((e) => { st.fiches[id] = `<p class="bad">Fiche indisponible : ${esc(e.message || e)}</p>`; })
+        .finally(() => invMaj(cle));
+    }
+  }; });
+}
+function bindInvTous() {
+  document.querySelectorAll("[data-inv]").forEach((el) => {
+    const cle = el.dataset.inv, st = invEtat(cle);
+    el.innerHTML = invHtml(cle); bindInv(el);
+    if (st.page < 0) invAction(cle, () => invCharger(cle));
+  });
 }
 
 // ---------------------------------------------------------------- vues
@@ -701,10 +1010,10 @@ const views = {
     return `${pageHead(`<span class="logo">${LOGO}</span>`, "Nelyqor", "Tableau de bord", `${statePill(st.etat)}<a class="icon-btn" href="#alerts" aria-label="Alertes">${ICON.bell}${nAl ? `<span class="dot"></span>` : ""}</a>`)}
     ${alertsCard(st, pf, inc)}
     ${vueEnsemble(rp, reel)}
-    <h2 class="pf-h">Mes portefeuilles</h2>
+    <h2 class="pf-h">Mon portefeuille</h2>
     ${(rp.portefeuilles || []).map(lignePf).join("")}
     <div class="card pf-moteur"><div class="row"><span>${ICON.robot} <b>Moteur de trading</b></span><b class="${st.moteur_vivant !== false && !st.moteur_perime ? "good" : "bad"}">${st.moteur_vivant !== false && !st.moteur_perime ? "En ligne" : "Hors ligne"}</b></div>
-      <p class="mute">${(rp.portefeuilles || []).length} portefeuilles · ${reel ? "argent réel" : "trading réel désactivé"} · analyse du marché en continu</p></div>
+      <p class="mute">Portefeuille principal · ${reel ? "argent réel" : "trading réel désactivé"} · analyse du marché en continu</p></div>
     <div class="card ${reel ? "real" : "sim"}" id="capital-card">
       <div class="card-t">${ICON.wallet}<span class="grow">Portefeuille principal — ${reel ? "capital RÉEL" : "capital FICTIF"}</span>${q(reel ? "mode" : "capital")}</div>
       ${reel ? `<p class="reason bad">Argent réel : il peut être perdu en totalité.</p>` : `<p class="reason">Ces euros n'existent pas : c'est un entraînement, aucun ordre réel n'est envoyé.</p>`}
@@ -730,6 +1039,9 @@ const views = {
     <p class="reason">${esc(r.note || "")}</p>
     ${periodesPf()}
     ${(r.portefeuilles || []).map(detailPf).join("")}
+    ${r.archive_statut && r.archive_statut.statut === "echec" ? `<div class="card"><p class="warn">⚠ Archivage des portefeuilles adaptatifs en échec (${esc(r.archive_statut.erreur || "")}) : leurs données d'origine sont conservées, nouvelle tentative automatique.</p></div>` : ""}
+    ${(r.archives || []).length ? `<h2>Archives</h2><div class="card pf-archives"><p class="reason">Portefeuilles adaptatifs <b>virtuels</b> ${r.archive_statut && r.archive_statut.statut === "reussi" ? "arrêtés et archivés (archive vérifiée)" : "arrêtés"}${r.archives[0].arrete_ms ? ` le ${esc(dateHeure(r.archives[0].arrete_ms))}` : ""} (PATCH 15). Leurs résultats et leur apprentissage sont conservés ; aucun euro virtuel n'a été transféré au portefeuille principal.</p>
+      ${r.archives.map((a) => `<details><summary>${esc(a.nom)} — ${eur(a.valeur_eur)} (${varTxt(a.resultat_eur, a.rendement)}) · ${esc(a.operations ?? 0)} opération(s)</summary>${detailPf(a)}</details>`).join("")}</div>` : ""}
     <p class="mute">${esc(r.source || "")}</p>`;
   },
   async marches() {
@@ -742,6 +1054,38 @@ const views = {
     <div class="filters" role="tablist">${fb("tous", "Tous")}${fb("eligibles", "Éligibles")}${fb("majors", "Majors")}${fb("altcoins", "Altcoins")}${fb("favoris", "★ Favoris")}</div>
     <p class="reason">« Majors » : les ${MAJORS_N} marchés au plus fort volume sur 24 h. ${esc(m.note || "")} Prix et variation 24 h : Bitvavo ; mini-graphique : 48 dernières heures (si chargées).</p>
     <div id="mk-list">${marketList()}</div>`;
+  },
+  // PATCH 15b — graphique complet de n'importe quel marché : historique depuis la première cotation (service isolé)
+  async graphique() {
+    const m = ui.gMk, u = ui.gUnite || "1d";
+    if (!m) return views.marches();
+    if (!ui.gData || ui.gData.marche !== m || ui.gData.unite !== u) {
+      ui.gData = await api(`/api/graphique/${encodeURIComponent(m)}?unite=${u}&n=500`, { frais: true });
+      ui.gVue = null;
+    }
+    const d = ui.gData, ind = ui.gInd || (ui.gInd = { volume: true, mm: true, sr: true });
+    const bs = d.bougies || [], der = bs.length ? bs[bs.length - 1] : null;
+    const rsi = bs.length ? rsiDernier(bs.map((b) => Number(b[4]))) : null;
+    const chip = (k, l) => `<button type="button" class="${ind[k] ? "on" : ""}" data-gind="${k}">${l}</button>`;
+    const n = d.niveaux || {};
+    return `<div class="pos-top"><button class="icon-btn" data-goto="marches" aria-label="Retour">${ICON.back}</button><h1>${esc(baseOf(m))} · graphique</h1><span></span></div>
+      <div class="pos-hero">${coin(m)}<div><b>${esc(m)}</b><span class="mute">${esc((NOMS && NOMS[baseOf(m)]) || "")} · prix en euros</span></div></div>
+      ${der ? `<div class="pos-price"><b>${prixFmt(der[4])}</b><span class="mute">clôture du ${esc(dateHeure(der[0] + DUREES_MS[u]))}</span></div>` : ""}
+      ${d.en_retard ? `<p class="reason bad">⚠ Données en retard de ${esc(Math.round(d.retard_ms / 36e5))} h : la dernière bougie n'est PAS le cours actuel. Actualisation demandée.</p>` : ""}
+      <div class="unites">${[["15m", "15 min"], ["1h", "1 h"], ["4h", "4 h"], ["1d", "1 j"]].map(([k, l]) => `<button type="button" class="${k === u ? "on" : ""}" data-gunite="${k}">${l}</button>`).join("")}
+        <button type="button" class="icon-btn" id="g-fs" aria-label="Plein écran">⤢</button></div>
+      <div class="unites"><span class="mute">Afficher</span>${chip("volume", "Volume")}${chip("mm", "MM 20/50/200")}${chip("sr", "Supports / résistances")}</div>
+      ${d.disponible ? `<div class="pos-chart-wrap" id="g-chart-wrap"><canvas id="g-chart" aria-label="graphique en chandeliers de ${esc(m)}"></canvas><button type="button" class="fs-close" id="g-fs-x" aria-label="Quitter le plein écran">✕</button>
+        <div class="pos-tip" id="g-tip">Touchez pour lire une bougie ; pincez pour zoomer, glissez pour remonter le temps.</div></div>
+        ${d.plus_ancien_disponible ? `<button class="btn ghost" id="g-ancien">Charger l'historique plus ancien</button>` : `<p class="mute">${d.historique_complet ? (d.limite ? `Historique limité à ${esc(d.limite)}.` : "Début de l'historique : première cotation sur Bitvavo.") : "Historique plus ancien en cours de téléchargement."}</p>`}`
+        : `<div class="card empty"><p>${esc(d.note || "Historique indisponible.")}</p><button class="btn ghost" id="g-relire">Réessayer</button></div>`}
+      ${ind.mm && d.disponible ? `<p class="reason"><span style="color:#facc15">━</span> MM 20 · <span style="color:#a78bfa">━</span> MM 50 · <span style="color:#f472b6">━</span> MM 200 (moyennes mobiles exponentielles des clôtures chargées)${rsi !== null ? ` · RSI 14 : <b>${rsi.toFixed(0)}</b>` : ""}</p>` : ""}
+      ${ind.sr && d.disponible ? `<div class="card dl"><h3>Supports et résistances</h3>
+        ${(n.resistances || []).slice().reverse().map((x) => `<div class="drow"><span class="pill inc">Résistance</span><span>${esc(x.touches)} contacts</span><b>${prixFmt(x.prix)}</b></div>`).join("")}
+        ${(n.supports || []).map((x) => `<div class="drow"><span class="pill ok">Support</span><span>${esc(x.touches)} contacts</span><b>${prixFmt(x.prix)}</b></div>`).join("") || ""}
+        <p class="mute">${esc(n.methode || "")}</p></div>` : ""}
+      <div class="card"><p class="mute">Source : ${esc(d.source || "—")}${d.maj_ms ? ` · téléchargé ${esc(relTime(d.maj_ms))}` : ""}${d.premiere_cotation_ms ? ` · première cotation : ${esc(new Date(d.premiere_cotation_ms).toLocaleDateString("fr-FR"))}` : ""}${d.rejetees ? ` · ${esc(d.rejetees)} bougie(s) incohérente(s) rejetée(s)` : ""}.</p>
+        <p class="mute">${esc(d.note || "")}</p></div>`;
   },
   async actus() {
     const [n] = await Promise.all([api("/api/actualites").catch(() => ({ disponible: false, actualites: [] })), noms()]);
@@ -844,9 +1188,10 @@ const views = {
     <p class="mute">Aucun rendement n'est garanti. Les réglages et filtres ne sont pas des promesses de gain.</p>`;
   },
   async ia() {
-    const s = await api("/api/strategies");
+    const [s, rq] = await Promise.all([api("/api/strategies"), api("/api/ia/recherche").catch(() => null)]);
     const rep = s.rapport_lab;
     return `${pageHead(icoBox(ICON.ia), "IA", "Stratégies, modèles et laboratoire", "")}
+    ${rq ? iaRecherche(rq) : ""}
     <button type="button" class="card radar-lien" data-goto="radar"><div class="card-t">${ICON.target}<span class="grow">Trading adaptatif et Radar</span>${ICON.chevron}</div>
       <p class="mute">Pourquoi le robot achète, conserve, vend, attend ou rachète ; tendance détectée ; rentabilité nette estimée. En second plan : nouvelles cotations et analyse à la seconde.</p></button>
     ${labCard(s.suivi_prospectif)}
@@ -911,6 +1256,7 @@ const views = {
       <div class="seg" id="theme">${["auto", "clair", "sombre"].map((t) => `<button class="btn ${theme() === t ? "primary" : ""}" data-theme-set="${t}">${t[0].toUpperCase() + t.slice(1)}</button>`).join("")}</div></div>
     ${majCard(maj)}
     <h2>Sécurité du compte</h2>
+    ${await faceIdCard()}
     ${await securityCard()}
     <div class="card"><div class="card-t">${ICON.server}<span class="grow">Serveur</span></div>
       <div class="row"><span>Bornes immuables (sha256)</span><span class="mute">${esc((st.hard_limits_sha256 || "").slice(0, 12))}</span></div>
@@ -937,9 +1283,11 @@ function marketList() {
       <button class="mk" data-mk-open="${esc(r.market)}" aria-expanded="${open}">${coin(b)}<span class="id"><b>${esc(b)}</b><span>${esc((NOMS && NOMS[b]) || r.market)}</span></span>
         ${spark(r.sparkline, v === null || v === undefined ? undefined : v >= 0)}
         <span class="px"><b>${price(r.price)}</b><span class="${cls(v)}">${spct(v)}</span></span></button>
+      <button class="icon-btn mk-graph" data-graph="${esc(r.market)}" aria-label="Graphique de ${esc(b)}">${ICON.markets}</button>
       <button class="fav ${isFav ? "on" : ""}" data-fav="${esc(r.market)}" aria-label="${isFav ? "Retirer des" : "Ajouter aux"} favoris">${isFav ? ICON.starFull : ICON.star}</button></div>
       <div class="chips"><span class="chip ${r.eligible ? "good" : "warn"}">${r.eligible ? "Éligible" : "Filtré"}</span>${(r.propositions || []).slice(0, 2).map((p) => `<span class="chip info">${esc(p.strategy)} → ${esc(p.action)}</span>`).join("")}</div>
       ${open ? `<div class="details"><div class="row"><span>${esc(r.market)} · 48 h</span>${spark(r.sparkline, v === null || v === undefined ? undefined : v >= 0)}</div>
+        <button class="btn ghost" data-graph="${esc(r.market)}">${ICON.markets} Ouvrir le graphique complet</button>
         <div class="row mute"><span>Spread ${Number(r.spread_bps).toFixed(1)} bps</span><span>Vol. 24 h ${eur(r.volume_24h_eur)}</span></div>
         ${(r.reasons || []).length ? `<p class="reason">${esc(r.reasons.join(" · "))}</p>` : ""}
         ${(r.propositions || []).map((p) => `<div class="row"><span>${esc(p.strategy)} → <b>${esc(p.action)}</b></span>
@@ -1025,6 +1373,7 @@ function bindNews() {
 function bindListItems() {
   document.querySelectorAll("[data-mk-open]").forEach((b) => { b.onclick = () => { const k = b.dataset.mkOpen; if (ui.mOpen.has(k)) ui.mOpen.delete(k); else ui.mOpen.add(k); $("#mk-list").innerHTML = marketList(); bindListItems(); }; });
   document.querySelectorAll("[data-fav]").forEach((b) => { b.onclick = () => { store.set("favoris", toggleFavori(store.get("favoris", []), b.dataset.fav)); $("#mk-list").innerHTML = marketList(); bindListItems(); }; });
+  document.querySelectorAll("[data-graph]").forEach((b) => { b.onclick = () => { ui.gMk = b.dataset.graph; ui.gData = null; ui.gVue = null; go("graphique"); }; });
   document.querySelectorAll("#view img.coin, #view .news-tile img").forEach((i) => i.addEventListener("error", () => { i.replaceWith(Object.assign(document.createElement("span"), { className: "coin badge", textContent: "?" })); }, { once: true }));
 }
 
@@ -1147,7 +1496,7 @@ function utilisateurOccupe() {
 }
 async function render(o = {}) {
   const gen = ++generation, t = tab;
-  const nav = t === "capital" || t === "position" || t === "portefeuilles" ? "accueil" : t === "radar" ? "ia" : t;
+  const nav = t === "capital" || t === "position" || t === "portefeuilles" ? "accueil" : t === "radar" ? "ia" : t === "graphique" ? "marches" : t;
   document.querySelectorAll(".tabs [data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === nav));
   const attente = o.nav ? setTimeout(() => { if (gen === generation) { dernierHtml = ""; $("#view").innerHTML = `<div class="card squelette" aria-busy="true"><span></span><span></span><span></span></div>`; window.scrollTo(0, 0); } }, 90) : null;
   rapide = !o.frais; aRelire = []; ageAffiche = 0;
@@ -1185,6 +1534,7 @@ async function precharger() {
 
 function bind() {
   bindGraphes();
+  bindInvTous();
   const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = async () => {
     if (el.dataset.occupe) return;  // PATCH 12 : pas de double pression
     el.dataset.occupe = "1"; el.setAttribute("aria-busy", "true");
@@ -1217,8 +1567,10 @@ function bind() {
   bindHelp($("#view"));
   bindCourbe();
   bindPosition();
+  bindGraphiqueMarche();
   document.querySelectorAll("[data-radar-mode]").forEach((b) => { b.onclick = () => run(() => cmd("/api/control/radar_mode", { mode: b.dataset.radarMode })); });
   bindMaj(cmd);
+  bindFaceId(cmd);
   bindSecurity();
   bindLists();
   // ---- onglet Stratégies : profil, piliers, filtres validés, capital fictif

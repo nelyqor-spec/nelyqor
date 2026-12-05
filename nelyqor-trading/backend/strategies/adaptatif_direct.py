@@ -192,7 +192,11 @@ class ObservateurAdaptatif:
                               "score": None, "conditions": {"regime": reg, "configuration": cfg, "ask": p["ask"],
                                                             "esperance_nette": esp.get("moyenne")},
                               "raisons": [f"{cfg} en régime {reg}", esp["raison"], f"montant virtuel {mt:.2f} €"],
-                              "prix_entree": px})
+                              "prix_entree": px,
+                              # PATCH 14.1 (traçabilité) : valeurs exactes de l'achat virtuel
+                              "quantite": pf.positions[mk]["qte"], "frais_eur": mt * FRAIS_TAKER,
+                              "execution": {"montant": mt, "quantite": pf.positions[mk]["qte"], "prix": px,
+                                            "frais_achat": mt * FRAIS_TAKER, "taux_frais": FRAIS_TAKER, "rachat": rachat}})
 
     def _gerer(self, now: int, photos: dict[str, dict[str, Any]]) -> None:
         for nom, pf in self.portefeuilles.items():
@@ -221,7 +225,14 @@ class ObservateurAdaptatif:
                         self.journal({"id": f"ad-v-{nom}-{mk}-{now}", "ts": now, "marche": mk, "origine": f"adaptatif/{nom}",
                                       "statut": "decision_vendre", "mode": "observation", "score": None,
                                       "conditions": {"bid": bid}, "raisons": [raison], "prix_entree": r["entree"],
-                                      "prix_sortie": bid, "resultat_eur": round(r["resultat_eur"], 4)})
+                                      "prix_sortie": bid, "resultat_eur": round(r["resultat_eur"], 4),
+                                      # PATCH 14.1 (traçabilité) : valeurs exactes de la vente virtuelle
+                                      "quantite": r["qte"], "frais_eur": r["frais_achat"] + r["frais_vente"],
+                                      "execution": {"t_achat": r["t_achat"], "prix_achat": r["entree"], "prix_vente": r["sortie"],
+                                                    "montant": r["montant"], "quantite": r["qte"], "recu": r["recu"],
+                                                    "frais_achat": r["frais_achat"], "frais_vente": r["frais_vente"],
+                                                    "resultat_eur": r["resultat_eur"], "taux_frais": FRAIS_TAKER,
+                                                    "configuration": r.get("configuration"), "regime": r.get("regime")}})
 
     def etat(self) -> dict[str, Any]:
         pf = {}

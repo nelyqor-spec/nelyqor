@@ -17,6 +17,7 @@ from __future__ import annotations
 import getpass
 import os
 import sys
+import unicodedata
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -51,11 +52,12 @@ if do_pw:
 phrase = ""
 if do_phrase:
     # clé de signature des commandes sensibles : sel public (API + moteur), clé dérivée (moteur SEUL)
-    phrase = getpass.getpass("Phrase de signature (16 caractères min., DIFFÉRENTE du mot de passe) : ")
+    # PATCH 14.2 : forme Unicode NFC, comme l'iPhone (frontend/app.js) — même phrase, même clé, quel que soit le clavier
+    phrase = unicodedata.normalize("NFC", getpass.getpass("Phrase de signature (16 caractères min., DIFFÉRENTE du mot de passe) : "))
     same = (pw and phrase == pw) or (not pw and old_hash and verify_password(phrase, old_hash))
     if len(phrase) < 16 or same:
         sys.exit("Phrase de signature refusée : 16 caractères minimum et différente du mot de passe.")
-    if phrase != getpass.getpass("Confirmer la phrase de signature : "):
+    if phrase != unicodedata.normalize("NFC", getpass.getpass("Confirmer la phrase de signature : ")):
         sys.exit("Les phrases de signature diffèrent.")
 
 # ---- 2. ÉCRITURE (tout a été vérifié). Contre-expertise phase 8 : fichier temporaire créé DIRECTEMENT en 600

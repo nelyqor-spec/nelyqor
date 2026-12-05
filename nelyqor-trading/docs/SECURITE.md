@@ -10,6 +10,7 @@
 | Auth PWA | scrypt (N=2^14), session serveur, cookie HttpOnly+Secure+SameSite=Strict, CSRF par en-tête | `tests/test_api.py` |
 | Anti-bruteforce | 5 échecs / 15 min par IP, 200 global (anti-verrouillage du propriétaire) | `test_bruteforce_lockout` |
 | Ré-authentification | activation du réel et liquidation | `test_real_activation_requires_reauth` |
+| Clés d'accès Face ID (PATCH 14.2) | WebAuthn ES256, `userVerification: required` ; inscription signée par la phrase ; autorisation liée à l'action et au commit, revérifiée par le moteur ET l'agent ; jamais pour le mode réel | `tests/test_patch14_2_passkeys.py`, docs/RAPPORT_PATCH_14_2.md |
 | Audit | table `audit` (login, commandes, transitions) | `test_csrf_required_for_commands` |
 | En-têtes | CSP stricte sans script inline, X-Frame-Options DENY, no-store sur /api | `test_security_headers` |
 | Base non publique | aucun port DB ; API derrière Caddy uniquement | compose.yaml |

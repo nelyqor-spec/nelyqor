@@ -31,6 +31,7 @@ from backend.market_data.universe import MarketState
 from backend.portfolio import profils as P
 from backend.portfolio.decision import DecisionEngine
 from backend.strategies.base import Signals, Strategy, build_strategies
+from backend.strategies.cycle import Regles, simuler
 from tests.conftest import BTC_RAW, post_command
 from tests.test_resilience import make_engine
 
@@ -63,7 +64,8 @@ class EveryK(Strategy):
         e = np.zeros(n, dtype=bool)
         e[::self.k] = True
         e[-1] = True
-        return Signals(e, np.zeros(n, dtype=bool), np.full(n, 0.8), 48)
+        # PATCH 15 : durée maximale 24 bougies -> cycles complets (entrée -> sortie) indépendants tous les 30 bougies
+        return Signals(e, np.zeros(n, dtype=bool), np.full(n, 0.8), 24)
 
 
 def state_for(df: pd.DataFrame) -> MarketState:
@@ -106,7 +108,7 @@ def test_aucun_profil_ne_force_une_transaction_sans_avantage_net():
     for n in P.ORDER:
         p = entry(P.PROFILS[n], df=falling)
         assert p.action == "attendre", n
-        assert any("espérance nette prudente" in r or "espérance nette négative" in r for r in p.reasons), (n, p.reasons)
+        assert any("espérance nette" in r and ("négative" in r or "prudente" in r) for r in p.reasons), (n, p.reasons)
 
 
 def test_profil_prudent_refuse_un_risque_eleve(monkeypatch):
@@ -240,10 +242,10 @@ def test_trois_piliers_lectures_et_constats():
 def test_filtres_strictement_causaux(nom):
     """Anti-fuite : le masque à la bougie t est identique, que l'on connaisse ou non les bougies suivantes."""
     df = trend_df(1500, drift=0.0, seed=4)
-    ent = EveryK(7).signals(df).entry
-    full = F.masque(nom, df, ent, 24, 0.006)
+    sg = EveryK(7).signals(df)
+    full = F.masque(nom, df, sg, Regles())
     for k in (400, 777, 1200):
-        part = F.masque(nom, df.iloc[:k], ent[:k], 24, 0.006)
+        part = F.masque(nom, df.iloc[:k], Signals(sg.entry[:k], sg.exit[:k], sg.strength[:k], sg.max_bars), Regles())
         assert np.array_equal(full[:k], part), (nom, k)
 
 
@@ -251,17 +253,19 @@ def test_un_filtre_ne_peut_que_retirer_des_entrees():
     df = trend_df(1500, drift=0.0, seed=5)
     for s in build_strategies(load_strategy_params()):
         for f in F.FILTRES:
-            a, b = s.signals(df), F.AvecFiltre(s, f, 0.006).signals(df)
+            a, b = s.signals(df), F.AvecFiltre(s, f).signals(df)
             assert not (b.entry & ~a.entry).any() and np.array_equal(a.exit, b.exit) and a.max_bars == b.max_bars
 
 
 def test_filtre_historique_exige_20_signaux_passes_gagnants():
     df = trend_df(1500, drift=0.001)
-    ent = EveryK(30).signals(df).entry
-    m = F.masque_historique(df, ent, 24, 0.006)
-    # 20e signal (bougie 570) terminé à la clôture 570 + 1 + 24 : rien avant, autorisé ensuite (gagnant)
-    assert not m[:595].any() and m[595] and m[-1]
-    assert not F.masque_historique(trend_df(1500, drift=-0.001), ent, 24, 0.006).any()
+    sg = EveryK(30).signals(df)
+    m = F.masque_historique(df, sg, Regles())
+    # PATCH 15 : issues des CYCLES COMPLETS (mêmes règles que le moteur) ; autorisé seulement à la sortie du 20e cycle
+    cyc = sorted(simuler(df, sg, Regles()), key=lambda x: x["sortie"])
+    x20 = cyc[19]["sortie"]
+    assert not m[:x20].any() and m[x20] and m[-1]
+    assert not F.masque_historique(trend_df(1500, drift=-0.001), sg, Regles()).any()
 
 
 def test_filtre_active_refuse_en_simulation():
@@ -593,24 +597,24 @@ def test_patch2_profils_differents_sur_les_memes_donnees():
 
 # ------------------------------------------------------------------ PATCH 4 : gestion active du risque
 def test_patch4_negative_refusee_positive_incertaine_reduite_selon_le_profil():
+    """PATCH 15 (demande du propriétaire) : une espérance positive mais NON DÉMONTRÉE n'est plus achetée « en taille
+    réduite » : aucun profil, même Agressif, ne transforme un avantage non démontré en achat. Les profils ne règlent
+    que la taille et la prise de risque d'un avantage démontré."""
     neg = trend_df(1500, drift=0.0003, seed=7)          # espérance nette négative après frais
     for n in P.ORDER:
         p = entry(P.PROFILS[n], df=neg)
         assert p.action == "attendre", n
     assert "négative" in entry(P.PROFILS["agressif"], df=neg).reasons[-1]
-    inc = trend_df(1500, drift=0.0006, seed=7)          # positive mais incertaine (t ≈ 1,7)
+    inc = trend_df(1500, drift=0.0006, seed=7)          # positive mais incertaine
     r = {n: entry(P.PROFILS[n], df=inc) for n in P.ORDER}
-    assert r["prudent"].action == "attendre"           # Prudent : refus inchangé
-    assert entry(None, df=inc).action == "attendre"     # mode réel : chaîne d'origine inchangée
-    amts = [r[n].amount_quote for n in ("equilibre", "dynamique", "agressif")]
-    assert all(x > 0 for x in amts) and amts == sorted(amts)
-    assert r["equilibre"].details["taille_reduite"] < 1  # taille RÉDUITE, pas un refus
-    lim = HardLimits.load()
-    for x in amts:
-        assert x <= D(100) * lim.max_position_fraction  # plafonds durs conservés
-    for n in ("equilibre", "dynamique", "agressif"):
-        assert r[n].details["stop"] > 0                # stop toujours posé
-
+    for n in P.ORDER:
+        assert r[n].action == "attendre", n
+        assert r[n].amount_quote == 0
+    assert entry(None, df=inc).action == "attendre"     # mode réel : même exigence
+    assert any("non démontré" in x or "négative" in x for x in r["agressif"].reasons)
+    fort = entry(P.PROFILS["agressif"])                 # avantage démontré : achat, plafonds et stop conservés
+    assert fort.action == "acheter" and fort.details["stop"] > 0
+    assert fort.amount_quote <= D(100) * HardLimits.load().max_position_fraction
 
 def test_patch4_comparateur_au_coefficient_du_profil():
     from backend.portfolio.actions import ActionEstimate, best_action

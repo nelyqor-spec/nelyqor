@@ -124,7 +124,7 @@ export function pfGeom(points, w, h, pad = 10) {
   const X = (t) => Math.round(((t - t0) / dt) * w * 10) / 10, Y = (v) => Math.round((h - pad - ((v - lo) / (hi - lo)) * (h - 2 * pad)) * 10) / 10;
   const ticks = []; for (let v = lo; v <= hi + pas / 2; v += pas) ticks.push({ v, y: Y(v) });
   const xt = Array.from({ length: 5 }, (_, i) => t0 + (dt * i) / 4);
-  return { data: d, pts: d.map((x) => [X(x.t), Y(x.v)]), ticks, xt, t0, t1, min: Math.min(...d.map((x) => x.v)), max: Math.max(...d.map((x) => x.v)), up: d[d.length - 1].v >= d[0].v };
+  return { data: d, pts: d.map((x) => [X(x.t), Y(x.v)]), ticks, xt, t0, t1, pas, min: Math.min(...d.map((x) => x.v)), max: Math.max(...d.map((x) => x.v)), up: d[d.length - 1].v >= d[0].v };
 }
 export function cheminMonotone(p) {
   const n = p.length;
