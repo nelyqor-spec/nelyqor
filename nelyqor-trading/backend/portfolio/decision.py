@@ -23,7 +23,6 @@ from .actions import best_action, compare_entry
 from .profils import Profil
 from .risk import (
     RiskInputs,
-    breakeven_move,
     normalize_liquidity,
     normalize_volatility,
     position_cap,
@@ -163,6 +162,21 @@ def correlation_haircut(rets: pd.Series, held_returns: dict[str, Any] | None, wi
     return (1.0 if cmax <= 0.5 else max(0.5, 1 - (cmax - 0.5))), cmax
 
 
+def cout_aller_retour(r: Any) -> float:
+    """Mouvement brut minimal pour un résultat net nul avec les règles d'exécution `r` (cycle.Regles) : achat au prix
+    × (1 + demi-écart + glissement) et frais, revente au prix × (1 − demi-écart − glissement) et frais — exactement la
+    formule de cycle.simuler."""
+    c = r.demi_ecart + r.glissement
+    return float((1 + c) * (1 + r.frais) / ((1 - c) * (1 - r.frais)) - 1)
+
+
+def rang_opportunite(p: Proposal) -> tuple[float, float]:
+    """Clé de classement des opportunités d'un même cycle (PATCH 16) : borne basse prudente de l'espérance nette du cycle
+    complet (rendement par position, coûts déduits), puis statistique t. Plus grand = meilleur."""
+    t = p.details.get("t_statistique")
+    return (float(p.edge), float(t) if t is not None else float("-inf"))
+
+
 class DecisionEngine:
     def __init__(self, strategies: list[Strategy], limits: HardLimits, fee_taker: Decimal, fee_maker: Decimal,
                  risk_weights: dict[str, float] | None = None, uncertainty_k: float = 2.0) -> None:
@@ -200,8 +214,10 @@ class DecisionEngine:
         corr_factor, corr_max = correlation_haircut(rets, held_returns)
         spread = spread_bps(st.best_bid, st.best_ask)
         spread_frac = (spread or D(100)) / D(10000)
-        rt_cost = float(breakeven_move(self.fee_taker, self.fee_taker, spread_frac / 2))  # coût aller-retour
         regles = Regles(frais=float(self.fee_taker), demi_ecart=float(spread_frac) / 2)
+        # PATCH 16 (P0) : coût aller-retour EXACT, identique à celui déduit des cycles (cycle.simuler) : frais taker à
+        # l'achat et à la vente, demi-écart ET glissement à CHAQUE ordre (avant : un seul demi-écart, aucun glissement)
+        rt_cost = cout_aller_retour(regles)
         for s in self.strategies:
             sig = s.signals(df)
             if not sig.entry[-1]:
@@ -242,11 +258,14 @@ class DecisionEngine:
                                   "horizon": horizon_de(duree_med, 3_600_000), "duree_mediane_barres": duree_med,
                                   "sorties_passees": dict(pd.Series([x["raison"] for x in cycles]).value_counts())
                                   if cycles else {}})
-            if dernier_achat and dernier_achat.get("strategie") == s.name and len(df.index):
+            ts_achat = ((dernier_achat or {}).get("par_strategie") or {}).get(s.name)
+            if ts_achat is None and dernier_achat and dernier_achat.get("strategie") == s.name:
+                ts_achat = dernier_achat.get("ts")        # format PATCH 15 (une seule stratégie mémorisée)
+            if ts_achat is not None and len(df.index):
                 # PATCH 15 — renouvellement : la persistance du signal qui a déclenché le dernier achat ne suffit pas ;
                 # il faut que la configuration soit redevenue FAUSSE sur une bougie clôturée après cet achat (aucun délai
                 # arbitraire : un nouveau signal indépendant peut être pris immédiatement)
-                apres = np.asarray(df.index, dtype="int64") + 3_600_000 > int(dernier_achat.get("ts") or 0)
+                apres = np.asarray(df.index, dtype="int64") + 3_600_000 > int(ts_achat or 0)
                 if not bool((~sig.entry[apres]).any()):
                     p.reasons.append("configuration non renouvelée depuis le dernier achat de cette stratégie : rachat refusé")
                     out.append(p)
