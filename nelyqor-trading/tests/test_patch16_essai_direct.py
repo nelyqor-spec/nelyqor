@@ -99,6 +99,9 @@ async def test_cycles_complets_quatorze_bras_et_21_horizons(tmp_path):
     assert len(dispo) == 21                                    # 1 min -> 24 h : tous calculés en direct
     assert all(v <= 1_000 for v in etat["fraicheur_livres_ms"].values())
     assert etat["mesures"]["memoire_max_mo"] > 0 and etat["mesures"]["decision_ms_p95"] is not None
+    assert etat["mesures"]["collecte_ms_p95"] is not None and etat["mesures"]["age_livre_max_ms_p95"] <= 1_000
+    analyses = [b for b in etat["bras"] if not b["nom"].startswith("CASH")]
+    assert all(1 <= b["evaluations"] <= 6 for b in etat["bras"]) and all(b["signaux"] >= 0 for b in analyses)
     pb, _ = verifier_dossier(tmp_path)
     assert pb == []
     svc.fermer()

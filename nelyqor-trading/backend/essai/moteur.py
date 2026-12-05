@@ -242,6 +242,8 @@ class Bilan:
     ventes_partielles: int = 0
     relevements_stop: int = 0
     stops_executes: int = 0
+    evaluations: int = 0          # appels de la méthode (analyse effective, même sans signal)
+    signaux: int = 0              # signaux d'entrée émis par la méthode (avant les garde-fous)
 
     def dict(self) -> dict[str, Any]:
         return {"nom": self.nom, "capital": str(self.capital), "valeur": str(self.valeur.quantize(D("0.01"))),
@@ -250,7 +252,7 @@ class Bilan:
                 "frais_eur": str(self.frais_eur.quantize(D("0.01"))), "abstentions": dict(self.abstentions),
                 "baisse_max": round(self.baisse_max, 6), "erreurs": self.erreurs, "pause": self.pause,
                 "ventes_partielles": self.ventes_partielles, "relevements_stop": self.relevements_stop,
-                "stops_executes": self.stops_executes}
+                "stops_executes": self.stops_executes, "evaluations": self.evaluations, "signaux": self.signaux}
 
 
 # =============================================================== un bras = un espace isolé
@@ -415,7 +417,10 @@ class Bras:
             self.bilan.pause = True
             self._abstenir(t, "*", f"Guardian : {self.g.state.value}")
         elif self._occupees(positions, inst) < self.p.max_positions:
-            signaux = self.classement.classer(ctx, self.methode.evaluer(ctx))
+            bruts = self.methode.evaluer(ctx)
+            self.bilan.evaluations += 1
+            self.bilan.signaux += len(bruts)
+            signaux = self.classement.classer(ctx, bruts)
             for s in signaux:
                 if self._occupees(positions, inst) >= self.p.max_positions:
                     break

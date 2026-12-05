@@ -113,7 +113,9 @@ class ServiceEssai:
         self.moteur: MoteurEssai | None = None
         self.marches: dict[str, MarketInfo] = {}
         self.mesures: dict[str, Any] = {"cycles": 0, "erreurs_source": 0, "durees_cycle_ms": [], "latences_ms": [],
-                                        "revisions_bougies": 0, "livres_perimes": 0}
+                                        "revisions_bougies": 0, "livres_perimes": 0,
+                                        "collectes_ms": [], "ages_livres_ms": []}
+        self._sem = asyncio.Semaphore(8)                              # requêtes simultanées vers la source
         self._arret = False
         self._cpu0 = time.process_time()
         self._debut = time.time()
@@ -160,22 +162,28 @@ class ServiceEssai:
             recu = int(ts_ech)                                        # âge mesuré depuis l'échange s'il est connu
         return Livre(bids[0][0], asks[0][0], Decimal(0), recu, bids, asks)
 
-    async def instantane(self) -> Instantane:
-        now = self.horloge()
-        livres: dict[str, Livre] = {}
-        b15: dict[str, pd.DataFrame] = {}
-        b1: dict[str, pd.DataFrame] = {}
-        for m in self.marches:
+    async def _avec_garde(self, m: str, coro: Any) -> Any:
+        async with self._sem:
             try:
-                await self._bougies(m, "1m", MIN, GARDE_1M, now)
-                await self._bougies(m, "15m", Q, GARDE_15M, now)
-                lv = await self._livre(m)
-                if lv is not None:
-                    livres[m] = lv
+                return await coro
             except Exception as e:  # noqa: BLE001 — un marché en échec n'arrête pas les autres
                 self.mesures["erreurs_source"] += 1
                 log.warning("source indisponible", extra={"data": {"market": m, "err": type(e).__name__}})
-            b15[m], b1[m] = self.cache.cadre(m, "15m"), self.cache.cadre(m, "1m")
+                return None
+
+    async def _bougies_marche(self, m: str, now: int) -> None:
+        await self._bougies(m, "1m", MIN, GARDE_1M, now)
+        await self._bougies(m, "15m", Q, GARDE_15M, now)
+
+    async def instantane(self) -> Instantane:
+        """1) bougies de tous les marchés EN PARALLÈLE (budget de requêtes respecté par le client) ; 2) carnets EN
+        DERNIER et en parallèle, au plus près de la décision (leur âge ne dépend plus de l'ordre des marchés)."""
+        now = self.horloge()
+        await asyncio.gather(*(self._avec_garde(m, self._bougies_marche(m, now)) for m in self.marches))
+        b15 = {m: self.cache.cadre(m, "15m") for m in self.marches}
+        b1 = {m: self.cache.cadre(m, "1m") for m in self.marches}
+        res = await asyncio.gather(*(self._avec_garde(m, self._livre(m)) for m in self.marches))
+        livres = {m: lv for m, lv in zip(self.marches, res, strict=True) if lv is not None}
         t = self.horloge()                                            # instant de DÉCISION : après réception
         return Instantane(t, MappingProxyType(livres), MappingProxyType(b15), 15, MappingProxyType(b1), 1)
 
@@ -186,12 +194,15 @@ class ServiceEssai:
         inst = await self.instantane()
         self.mesures["livres_perimes"] += sum(1 for lv in inst.livres.values() if inst.t_ms - lv.recu_ms > 15_000)
         t1 = time.perf_counter()
+        self.mesures["collectes_ms"].append(round((t1 - t0) * 1000, 1))
+        self.mesures["ages_livres_ms"].append(max((inst.t_ms - lv.recu_ms for lv in inst.livres.values()), default=0))
         await self.moteur.cycle(inst)
         t2 = time.perf_counter()
         self.mesures["cycles"] += 1
         self.mesures["durees_cycle_ms"].append(round((t2 - t0) * 1000, 1))
         self.mesures["latences_ms"].append(round((t2 - t1) * 1000, 1))   # décision de tous les bras
-        del self.mesures["durees_cycle_ms"][:-1000], self.mesures["latences_ms"][:-1000]
+        for k in ("durees_cycle_ms", "latences_ms", "collectes_ms", "ages_livres_ms"):
+            del self.mesures[k][:-1000]
         self.publier(inst)
         return inst
 
@@ -211,7 +222,10 @@ class ServiceEssai:
                             "livres_perimes": self.mesures["livres_perimes"],
                             "cycle_ms_mediane": _q(dc, 0.5), "cycle_ms_p95": _q(dc, 0.95), "cycle_ms_max": max(dc),
                             "decision_ms_mediane": _q(lat, 0.5), "decision_ms_p95": _q(lat, 0.95),
-                            "decision_ms_max": max(lat), "memoire_max_mo": round(ru.ru_maxrss / 1024, 1),
+                            "decision_ms_max": max(lat),
+                            "collecte_ms_mediane": _q(self.mesures["collectes_ms"], 0.5),
+                            "collecte_ms_p95": _q(self.mesures["collectes_ms"], 0.95),
+                            "age_livre_max_ms_p95": _q(self.mesures["ages_livres_ms"], 0.95), "memoire_max_mo": round(ru.ru_maxrss / 1024, 1),
                             "cpu_s": round(time.process_time() - self._cpu0, 1),
                             "duree_s": round(time.time() - self._debut, 1)}}
         tmp = self.dossier / "etat.json.tmp"

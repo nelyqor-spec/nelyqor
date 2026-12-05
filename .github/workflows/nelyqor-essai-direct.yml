@@ -82,7 +82,8 @@ jobs:
               m = e["mesures"]
               print(f"SYNTH {nom} cycles={m['cycles']} erreurs_source={m['erreurs_source']} revisions={m['revisions_bougies']} "
                     f"livres_perimes={m['livres_perimes']} cycle_med={m['cycle_ms_mediane']}ms p95={m['cycle_ms_p95']}ms "
-                    f"decision_p95={m['decision_ms_p95']}ms mem={m['memoire_max_mo']}Mo cpu={m['cpu_s']}s/{m['duree_s']}s")
+                    f"decision_p95={m['decision_ms_p95']}ms collecte_p95={m['collecte_ms_p95']}ms age_livre_p95={m['age_livre_max_ms_p95']}ms "
+                    f"mem={m['memoire_max_mo']}Mo cpu={m['cpu_s']}s/{m['duree_s']}s")
               fr = e["fraicheur_livres_ms"]
               print(f"SYNTH {nom} fraicheur_livres_ms max={max(fr.values()) if fr else None} marches={len(e['marches'])}")
               h = e["horizons"].get("ETH-EUR", {})
@@ -91,6 +92,7 @@ jobs:
                   print(f"SYNTH {nom} {b['nom']} valeur={b['valeur']} resultat={b['resultat']} achats={b['achats']} "
                         f"ventes={b['ventes']} partielles={b['ventes_partielles']} stops={b['stops_executes']} "
                         f"relevements={b['relevements_stop']} frais={b['frais_eur']} erreurs={b['erreurs']} "
+                        f"evaluations={b['evaluations']} signaux={b['signaux']} "
                         f"pause={b['pause']} abst={json.dumps(b['abstentions'], ensure_ascii=False)}")
               for db in sorted((Path("..") / nom / "bras").glob("*/essai.db")):
                   c = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
