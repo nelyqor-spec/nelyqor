@@ -103,7 +103,7 @@ class FiltresBody(BaseModel):
 
 
 COMMAND_RETENTION_MS = 7 * 86_400_000
-COURBE_PERIODES: dict[str, int | None] = {"24h": 86_400_000, "7j": 7 * 86_400_000, "30j": 30 * 86_400_000,
+COURBE_PERIODES: dict[str, int | None] = {"1h": 3_600_000, "24h": 86_400_000, "7j": 7 * 86_400_000, "30j": 30 * 86_400_000,
                                           "90j": 90 * 86_400_000, "tout": None}
 COURBE_POINTS = 360  # au plus ~360 points par courbe (iPhone : léger et lisible)
 
@@ -573,6 +573,94 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                        request)
 
     # ------------------------------------------------------------ PATCH 14 : Opportunity Radar et haute fréquence
+    # ------------------------------------------------------------ PATCH 14 (accueil) : vue globale des portefeuilles
+    @app.get("/api/portefeuilles")
+    def portefeuilles(periode: str = "24h", _: Any = Depends(require_session)) -> dict[str, Any]:
+        """Trois portefeuilles FICTIFS INDÉPENDANTS (principal + adaptatifs 500 € et 100 €), en UNE requête : soldes,
+        résultats, courbes, positions, transactions et date de démarrage. Lecture seule de la copie d'affichage :
+        aucune comptabilité fusionnée (le cumul n'est qu'une somme affichée), aucun point inventé ni lissé."""
+        per = {"1h": "1h", "24h": "24h", "7j": "7j", "1m": "30j", "max": "tout"}.get(periode)
+        if per is None:
+            raise HTTPException(400, "période inconnue")
+        now = int(time.time() * 1000)
+        pf, cb = portfolio(None), courbe(per, None)
+        mode = pf["mode"]
+        dern = database.one("SELECT cash_eur, positions_eur FROM equity_snapshots WHERE mode=? ORDER BY ts DESC LIMIT 1", (mode,))
+        debut = database.one("SELECT MIN(ts) t FROM equity_snapshots WHERE mode=?", (mode,))
+        fills = [dict(r) for r in database.q("SELECT id, ts, market, side, amount, price, fee_eur, mode FROM fills WHERE mode=? "
+                                             "ORDER BY ts DESC LIMIT 30", (mode,))]
+        prof = database.kv_get("profil_strategie") or {}
+        cap0 = D(pf["capital_initial_eur"]) + D(pf["apports_nets_eur"])
+        detail = pf.get("positions_detail") or {}
+        principal = {
+            "cle": "principal", "nom": "Principal", "sous_titre": "Stratégie actuelle", "capital_initial_eur": str(cap0),
+            "valeur_eur": pf["equity_eur"], "resultat_eur": pf["pnl_trading_eur"],
+            "rendement": str((D(pf["pnl_trading_eur"]) / cap0).quantize(D("0.000001"))) if pf["pnl_trading_eur"] is not None and cap0 > 0 else None,
+            "disponible_eur": dern["cash_eur"] if dern else None, "investi_eur": dern["positions_eur"] if dern else None,
+            "debut_ms": int(debut["t"]) if debut and debut["t"] else None, "debut_note": "premier instantané enregistré",
+            "strategie": f"Stratégie actuelle du moteur (profil : {prof.get('profil') if isinstance(prof, dict) and prof.get('profil') else 'par défaut'})",
+            "positions": [{"marche": m, "quantite": d.get("quantite"), "cout_moyen_eur": d.get("cout_moyen_eur")} for m, d in detail.items()],
+            "transactions": fills, "valorisation_perimee": bool(pf.get("valorisation_perimee")),
+            "points": [[p["t"], p["v"]] for p in cb["points"]], "frais_eur": pf["frais_eur"]}
+        hf = (database.kv_get("haute_frequence") or {}).get("adaptatif") or {}
+        cs = database.kv_get("adaptatif_courbes") or {}
+        debut_c = (cs.get("courbes") or {})
+        dur = COURBE_PERIODES[per]
+        adapt: list[dict[str, Any]] = []
+        for cle, nom, sous in (("500", "Adaptatif 500", "Trading court terme"), ("100", "Adaptatif 100", "Petit capital")):
+            a = (hf.get("portefeuilles") or {}).get(cle)
+            c = debut_c.get(cle) or {}
+            src = c.get("min") if per in ("1h", "24h") else c.get("h") if per in ("7j", "30j") else c.get("j")
+            pts = [x for x in (src or []) if dur is None or x[0] >= now - dur]
+            if per == "tout" and c.get("min"):     # « MAX » : jours, puis les dernières minutes (points réels)
+                pts = [x for x in pts if x[0] < c["min"][-1][0]] + c["min"][-1:]
+            if len(pts) > COURBE_POINTS:            # au plus ~360 points : le DERNIER point réel de chaque intervalle
+                pas = max(1, (pts[-1][0] - pts[0][0]) // COURBE_POINTS + 1)
+                pts = [x for i, x in enumerate(pts) if i == len(pts) - 1 or pts[i + 1][0] // pas != x[0] // pas]
+            capital = (a or {}).get("capital") or float(cle)
+            val = (a or {}).get("valeur_eur")
+            adapt.append({
+                "cle": cle, "nom": nom, "sous_titre": sous, "capital_initial_eur": str(capital), "valeur_eur": None if val is None else str(val),
+                "resultat_eur": None if val is None else str(round(val - capital, 4)),
+                "rendement": None if val is None else str(round(val / capital - 1, 6)),
+                "disponible_eur": None if a is None else str(a.get("especes")), "investi_eur": None if a is None else str(a.get("investi_eur")),
+                "debut_ms": (cs.get("debut_ms") or {}).get(cle) or (a or {}).get("debut_ms"),
+                "debut_note": (cs.get("debut_note") or {}).get(cle) or (a or {}).get("debut_note"),
+                "suivi_depuis_ms": min([x[0] for k in ("min", "h", "j") for x in (c.get(k) or [])[:1]], default=None),
+                "strategie": "Trading adaptatif à court terme — OBSERVATION (portefeuille virtuel, aucun ordre)",
+                "positions": [{"marche": m, **q} for m, q in ((a or {}).get("positions") or {}).items()],
+                "transactions": list(reversed((a or {}).get("dernieres") or [])), "operations": (a or {}).get("operations"),
+                "frais_eur": None if a is None else str(a.get("frais_eur")), "points": pts, "valeur_ts": (a or {}).get("valeur_ts")})
+        tous = [principal, *adapt]
+        # cumul AFFICHÉ (pas une comptabilité) : uniquement aux instants où les TROIS valeurs réelles sont connues
+        # (dernière valeur relevée de chaque portefeuille, si elle a moins de 10 min) ; aucun point avant le démarrage
+        cumul = []
+        idx = [0] * len(adapt)
+        for t, v in principal["points"]:
+            tot, ok = D(str(v)), True
+            for k, a in enumerate(adapt):
+                serie: list[Any] = a["points"] or []
+                while idx[k] + 1 < len(serie) and serie[idx[k] + 1][0] <= t:
+                    idx[k] += 1
+                if not serie or serie[idx[k]][0] > t or t - serie[idx[k]][0] > max(600_000, cb["intervalle_ms"] * 2):
+                    ok = False
+                    break
+                tot += D(str(serie[idx[k]][1]))
+            if ok:
+                cumul.append([t, str(tot.quantize(D("0.01")))])
+        vals = [x["valeur_eur"] for x in tous]
+        total = sum((D(str(v)) for v in vals), D(0)) if all(v is not None for v in vals) else None
+        cap = sum((D(x["capital_initial_eur"]) for x in tous), D(0))
+        return {"periode": periode, "mode": mode, "maintenant_ms": now, "portefeuilles": tous,
+                "total": {"capital_initial_eur": str(cap), "valeur_eur": None if total is None else str(total.quantize(D("0.01"))),
+                          "resultat_eur": None if total is None else str((total - cap).quantize(D("0.01"))),
+                          "rendement": None if total is None or cap <= 0 else str(((total - cap) / cap).quantize(D("0.000001"))),
+                          "points": cumul, "depuis_ms": cumul[0][0] if cumul else None},
+                "note": ("Portefeuille principal en argent RÉEL ; les deux portefeuilles adaptatifs restent virtuels (aucun ordre). "
+                         if mode == "real" else "Trois portefeuilles FICTIFS et INDÉPENDANTS. ")
+                        + "Le total est une simple somme affichée, leurs comptabilités restent séparées.",
+                "source": "valeurs réellement enregistrées (instantanés du moteur, relevés par minute des portefeuilles virtuels) — aucun point inventé"}
+
     @app.get("/api/radar")
     def radar(_: Any = Depends(require_session)) -> dict[str, Any]:
         p = Path(os.environ.get("NELYQOR_RADAR_FILE", "/news/radar.json"))

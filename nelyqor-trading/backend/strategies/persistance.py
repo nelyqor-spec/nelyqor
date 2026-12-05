@@ -20,6 +20,7 @@ from ..execution.sortie_dynamique import Rachat, SuiviDynamique
 
 log = logging.getLogger("nelyqor.apprentissage")
 CLE_KV = "observateurs_etat"
+CLE_COURBES = "adaptatif_courbes"   # PATCH 14 (accueil) : valeurs relevées des portefeuilles virtuels (affichage)
 VERSION = 1
 
 
@@ -98,6 +99,12 @@ def restaurer(db: Any, adaptatif: Any, sorties: Any, anticipation: Any) -> dict[
             adaptatif.suivis = {(n, m): SuiviDynamique(**d) for n, m, d in a.get("suivis") or []
                                 if m in adaptatif.portefeuilles.get(n, _Vide()).positions}
             adaptatif.ventes = {(n, m): int(t) for n, m, t in a.get("ventes") or []}
+        if adaptatif is not None:   # historique des valeurs et date de démarrage : conservés tels quels, jamais recréés
+            c = db.kv_get(CLE_COURBES) or {}
+            adaptatif.courbes = {k: {x: list(v.get(x) or []) for x in ("min", "h", "j")}
+                                 for k, v in (c.get("courbes") or {}).items() if k in adaptatif.portefeuilles}
+            adaptatif.debut_ms = {k: v for k, v in (c.get("debut_ms") or {}).items() if k in adaptatif.portefeuilles}
+            adaptatif.debut_note = dict(c.get("debut_note") or {})
         s = e.get("sorties") or {}
         if sorties is not None and s:
             sorties.suivis = {k: {**v, "suivi": SuiviDynamique(**v["suivi"])} for k, v in (s.get("suivis") or {}).items()}
@@ -114,6 +121,14 @@ def restaurer(db: Any, adaptatif: Any, sorties: Any, anticipation: Any) -> dict[
     except Exception:  # noqa: BLE001 — une reprise partielle vaut mieux qu'un moteur bloqué
         log.warning("état des observateurs partiellement restauré")
     return bilan
+
+
+def publier_courbes(db: Any, now: int, adaptatif: Any, deja: int) -> int:
+    """Écrit l'historique des valeurs (au plus une fois par minute : seulement s'il a changé). Renvoie la version écrite."""
+    if adaptatif is None or adaptatif.version_courbes == deja:
+        return deja
+    db.kv_set(CLE_COURBES, adaptatif.courbes_etat(), now)
+    return adaptatif.version_courbes
 
 
 def sauver(db: Any, now: int, adaptatif: Any, sorties: Any, anticipation: Any) -> None:

@@ -8,6 +8,7 @@ périmées (> 10 s) : aucune décision, marché signalé « données insuffisant
 """
 from __future__ import annotations
 
+import logging
 import math
 from dataclasses import dataclass, field
 from typing import Any
@@ -28,6 +29,8 @@ from .adaptative import (
     mesures_minute,
     regime,
 )
+
+log = logging.getLogger(__name__)
 
 MIN_MS = 60_000
 MINUTES_REQUISES = 300
@@ -55,6 +58,15 @@ class ObservateurAdaptatif:
     derniere_minute: dict[str, int] = field(default_factory=dict)
     marches: dict[str, dict[str, Any]] = field(default_factory=dict)  # dernier diagnostic par marché
     ventes: dict[tuple[str, str], int] = field(default_factory=dict)  # (portefeuille, marché) -> instant de la vente
+    # PATCH 14 (accueil) — AFFICHAGE seulement : valeur RÉELLE de chaque portefeuille virtuel relevée une fois par
+    # minute (espèces + positions au dernier bid frais). Aucun point interpolé : si un cours manque ou est périmé,
+    # la minute n'est pas enregistrée. Rien ici n'intervient dans les décisions.
+    debut_ms: dict[str, int | None] = field(default_factory=dict)       # démarrage du portefeuille
+    debut_note: dict[str, str] = field(default_factory=dict)
+    courbes: dict[str, dict[str, list[list[float]]]] = field(default_factory=dict)  # {"min", "h", "j"} -> [t, valeur]
+    valo: dict[str, dict[str, Any]] = field(default_factory=dict)        # dernière valorisation complète
+    derniere_valo: int = 0
+    version_courbes: int = 0
 
     # ---------------------------------------------------------------- chaque seconde
     def seconde(self, now: int, etats: dict[str, Any], photos: dict[str, dict[str, Any]],
@@ -65,6 +77,45 @@ class ObservateurAdaptatif:
                 self.derniere_minute[mk] = minute
                 self._minute(mk, e, minute, photos.get(mk), (volumes_24h or {}).get(mk, 0.0), now)
         self._gerer(now, photos)
+        if self.derniere_valo != minute:
+            self.derniere_valo = minute
+            try:
+                self._valoriser(now, photos)
+            except Exception:  # noqa: BLE001 — l'affichage ne perturbe jamais l'observation : erreur journalisée
+                log.exception("relevé de valeur des portefeuilles virtuels impossible (affichage seulement)")
+
+    # ---------------------------------------------------------------- PATCH 14 (accueil) : affichage seulement
+    def _valoriser(self, now: int, photos: dict[str, dict[str, Any]]) -> None:
+        for nom, pf in self.portefeuilles.items():
+            if self.debut_ms.get(nom) is None:
+                ts = [int(q["t"]) for q in pf.positions.values() if q.get("t")] + [int(r["t_achat"]) for r in pf.journal if r.get("t_achat")]
+                if ts:
+                    self.debut_ms[nom], self.debut_note[nom] = min(ts), "première opération enregistrée"
+                else:
+                    self.debut_ms[nom], self.debut_note[nom] = now, "démarrage enregistré"
+            prix: dict[str, float] = {}
+            for mk in pf.positions:
+                p = photos.get(mk)
+                if p is None or p.get("bid") is None or now - int(p.get("ts") or 0) > 10_000:
+                    break                                  # cours absent ou périmé : aucune valeur inventée
+                prix[mk] = float(p["bid"])
+            else:
+                v = round(pf.valeur(prix), 4)
+                self.valo[nom] = {"t": now, "v": v, "prix": prix}
+                c = self.courbes.setdefault(nom, {"min": [], "h": [], "j": []})
+                c["min"] = [x for x in c["min"] if x[0] >= now - 25 * 3_600_000] + [[now, v]]
+                for cle, pas, cap in (("h", 3_600_000, 24 * 95), ("j", 86_400_000, 3660)):
+                    lst = c[cle]
+                    if lst and lst[-1][0] // pas == now // pas:
+                        lst[-1] = [now, v]                 # dernier point RÉEL de l'intervalle
+                    else:
+                        lst.append([now, v])
+                    del lst[:-cap]
+                self.version_courbes += 1
+
+    def courbes_etat(self) -> dict[str, Any]:
+        return {"version": self.version_courbes, "courbes": self.courbes,
+                "debut_ms": self.debut_ms, "debut_note": self.debut_note}
 
     def _minute(self, mk: str, e: Any, minute: int, photo: dict[str, Any] | None, vol24: float, now: int) -> None:
         mins = [b for b in e.minutes if b.t < minute][-1440:]               # minutes CLÔTURÉES uniquement
@@ -177,8 +228,13 @@ class ObservateurAdaptatif:
         for nom, p in self.portefeuilles.items():
             j = p.journal
             gains = [x["resultat_eur"] for x in j]
-            pf[nom] = {"capital": p.capital, "especes": round(p.especes, 2), "positions": {m: {k: q[k] for k in ("entree", "montant", "configuration", "regime")}
+            va = self.valo.get(nom) or {}
+            px = va.get("prix") or {}
+            pf[nom] = {"capital": p.capital, "especes": round(p.especes, 2), "positions": {m: {**{k: q.get(k) for k in ("entree", "montant", "configuration", "regime", "qte", "t")},
+                                                                                               "prix": px.get(m), "valeur_eur": round(q["qte"] * px[m], 4) if m in px else None}
                                                                                            for m, q in p.positions.items()},
+                       "valeur_eur": va.get("v"), "valeur_ts": va.get("t"), "investi_eur": round(sum(q["montant"] for q in p.positions.values()), 2),
+                       "debut_ms": self.debut_ms.get(nom), "debut_note": self.debut_note.get(nom),
                        "operations": len(j), "gagnantes": sum(1 for g in gains if g > 0),
                        "resultat_realise_eur": round(sum(gains), 4), "frais_eur": round(p.frais_total, 4), "dernieres": j[-8:]}
         appr = {k: self.apprentissage.esperance(k) for k in sorted(self.apprentissage.resultats)}

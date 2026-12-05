@@ -410,3 +410,39 @@ button[aria-busy="true"] { opacity: .6; pointer-events: none; }
 .tabs .tab-stop { flex: 0 0 auto; }
 @media (max-width: 340px) { .tabs { padding-left: 2px; padding-right: 2px; } .tabs button { font-size: 8.5px; letter-spacing: -.03em; }
   .tabs button.tab-stop { font-size: 9.5px; padding: 0 8px; } }
+
+/* PATCH 14 (accueil) — vue globale et détail des portefeuilles (maquette) */
+.pf-hero .pf-tete { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; }
+.pf-hero .big { font-size: 40px; letter-spacing: -.02em; margin: 2px 0; }
+.pf-var { font-size: 19px; font-weight: 650; margin: 2px 0 4px; }
+.pf-graphe { position: relative; margin: 14px 0 6px; }
+.pf-graphe.cliquable { cursor: pointer; }
+.pf-plot { position: relative; padding-right: 58px; }
+.pf-svg { display: block; width: 100%; height: 150px; overflow: visible; }
+.pf-detail .pf-svg { height: 118px; }
+.pf-grille { stroke: var(--line); stroke-dasharray: 4 5; stroke-width: 1; }
+.pf-y { position: absolute; top: 0; right: 0; bottom: 0; width: 56px; pointer-events: none; }
+.pf-y span { position: absolute; right: 0; transform: translateY(-50%); font-size: 11px; color: var(--mute); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pf-x { display: flex; justify-content: space-between; padding-right: 58px; margin-top: 6px; font-size: 11px; color: var(--mute); font-variant-numeric: tabular-nums; }
+.pf-point { position: absolute; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 50%; box-shadow: 0 0 0 3px rgba(52, 211, 153, .22); pointer-events: none; }
+.pf-tip { position: absolute; top: -6px; left: 0; z-index: 2; display: none; gap: 8px; align-items: baseline; padding: 4px 10px; border-radius: 10px; background: var(--card2); border: 1px solid var(--line); font-size: 13px; }
+.pf-tip.on { display: flex; }
+.pf-tip span { color: var(--mute); font-size: 12px; }
+.pf-periodes { display: flex; justify-content: space-between; gap: 8px; margin: 12px 0 4px; }
+.pf-periodes button { flex: 1; max-width: 64px; padding: 9px 0; border-radius: 12px; border: 0; background: var(--card2); color: var(--mute); font-weight: 650; font-size: 14px; }
+.pf-periodes button.on { background: rgba(52, 211, 153, .16); color: #34d399; }
+.pf-h { margin-top: 22px; }
+button.card.pf-carte { display: block; width: 100%; text-align: left; color: var(--text); font: inherit; cursor: pointer; }
+.pf-carte-t { display: flex; align-items: center; gap: 12px; }
+.pf-carte-t .grow { display: flex; flex-direction: column; }
+.pf-carte-t b { font-size: 18px; }
+.pf-ico { width: 44px; height: 44px; flex: none; display: grid; place-items: center; border-radius: 14px; background: var(--card2); }
+.pf-ico svg { width: 22px; height: 22px; }
+.pf-carte-b { display: flex; align-items: center; justify-content: space-between; margin-top: 10px; }
+.pf-carte-b .spark { width: 96px; height: 40px; }
+.pf-val { font-size: 24px; font-weight: 750; font-variant-numeric: tabular-nums; }
+.pf-detail .pf-val.big { font-size: 30px; margin-top: 10px; }
+.pf-moteur .row span { display: inline-flex; align-items: center; gap: 8px; }
+.pf-moteur svg { width: 18px; height: 18px; }
+.pf-vide { margin: 18px 0; }
+.pf-detail { scroll-margin-top: 140px; }
