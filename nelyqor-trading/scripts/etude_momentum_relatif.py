@@ -176,6 +176,13 @@ def main() -> int:
     rep["duree_s"] = round(time.time() - t0, 1)
     Path(a.out).parent.mkdir(parents=True, exist_ok=True)
     Path(a.out).write_text(json.dumps(rep, indent=1, ensure_ascii=False, default=float))
+    for nom_bras, v in rep["bras"].items():                 # synthèse lisible dans le journal CI (hors artefact)
+        for s in v["synthese"]:
+            if s["capital"] == 100.0 and s["cout_pb"] in (0.0, 5.0, 35.0, 60.0):
+                print(f"SYNTH {nom_bras} {s['methode']}/{s['politique']} {s['cout_pb']:g}pb n={s['blocs']} "
+                      f"med={s['mediane_eur']:+.2f} moy={s['moyenne_eur']:+.2f} pos={s['part_blocs_positifs']:.2f} "
+                      f">bh={s['part_blocs_au_dessus_bh']:.2f} >hasard={s['part_blocs_au_dessus_hasard']} "
+                      f"achats={s['achats_moyens']:.0f} pire={s['pire_bloc_eur']:+.2f}")
     print(json.dumps({"verdict": rep["verdict"], "attribution_xlm": rep.get("attribution_xlm_M1_A_35pb_100eur")},
                      indent=1, ensure_ascii=False))
     return 0
