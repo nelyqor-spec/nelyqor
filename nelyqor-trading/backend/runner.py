@@ -219,6 +219,7 @@ class Engine:
         self.command_key = command_key  # vérifie les commandes sensibles signées par le propriétaire
         self._stops_figes: dict[tuple[str, str], tuple[Decimal, Decimal]] = {}  # PATCH 16 : stops reconstitués figés
         self._sorties_refusees: dict[tuple[str, str], int] = {}  # PATCH 13 : (mode, marché) -> instant du refus
+        self._derniere_intention_sortie: dict[tuple[str, str], str] = {}  # PATCH 16 : (mode, marché) -> intent_id
         from .analyse.haute_frequence import AnalyseurHF
         self.hf = AnalyseurHF()  # PATCH 14 : analyse haute fréquence (chaque seconde)
         self.hf_recus = 0
@@ -521,10 +522,27 @@ class Engine:
         cs = [Candle.from_bitvavo(r) for r in rows]
         cs = [c for c in cs if c.ts + INTERVAL_MS <= now]  # bougie en cours exclue : pas de fuite
         if cs:
+            # PATCH 16 — horodatage de RÉCEPTION par bougie (contrat « reçue ≤ décision ») : la première réception est
+            # conservée ; une bougie déjà connue et identique ne change pas ; une bougie RÉVISÉE (valeurs différentes)
+            # prend l'heure de réception de la révision (c'est la seule information connue à cet instant) et est
+            # comptée, jamais remplacée en silence.
+            rows_new = [(m, INTERVAL, k.ts, fmt(k.open), fmt(k.high), fmt(k.low), fmt(k.close), fmt(k.volume),
+                         now, "bitvavo") for k in cs]
+            ts_min, ts_max = min(k.ts for k in cs), max(k.ts for k in cs)
             with self.db.tx() as c:
-                c.executemany("INSERT OR REPLACE INTO candles VALUES(?,?,?,?,?,?,?,?,?,?)",
-                              [(m, INTERVAL, k.ts, fmt(k.open), fmt(k.high), fmt(k.low), fmt(k.close), fmt(k.volume),
-                                now, "bitvavo") for k in cs])
+                old = {int(r["ts"]): (r["open"], r["high"], r["low"], r["close"], r["volume"]) for r in c.execute(
+                    "SELECT ts, open, high, low, close, volume FROM candles WHERE market=? AND interval=? AND ts>=? "
+                    "AND ts<=?", (m, INTERVAL, ts_min, ts_max)).fetchall()}
+                a_ecrire = [r for r in rows_new if old.get(r[2]) != r[3:8]]
+                revisions = sum(1 for r in a_ecrire if r[2] in old)
+                c.executemany(
+                    "INSERT INTO candles VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(market, interval, ts) DO UPDATE SET "
+                    "open=excluded.open, high=excluded.high, low=excluded.low, close=excluded.close, "
+                    "volume=excluded.volume, received_ms=excluded.received_ms, source=excluded.source", a_ecrire)
+            if revisions:
+                tot = int(self.db.kv_get("bougies_revisees", 0) or 0) + revisions
+                self.db.kv_set("bougies_revisees", tot, now)
+                log.warning("bougies révisées par la source", extra={"data": {"market": m, "n": revisions}})
         return len(cs)
 
     async def _backfill(self, m: str, now: int) -> None:
@@ -560,8 +578,8 @@ class Engine:
                 await self._backfill(m, now)
             if n or m in self._backfilled:
                 db_rows = self.db.q("SELECT ts, open, high, low, close, volume FROM candles WHERE market=? AND "
-                                    "interval=? AND ts + ? <= ? ORDER BY ts DESC LIMIT ?",
-                                    (m, INTERVAL, INTERVAL_MS, now, HISTORY_BARS))
+                                    "interval=? AND ts + ? <= ? AND received_ms <= ? ORDER BY ts DESC LIMIT ?",
+                                    (m, INTERVAL, INTERVAL_MS, now, now, HISTORY_BARS))
                 if db_rows:
                     df = pd.DataFrame([{"ts": int(r["ts"]), "open": float(r["open"]), "high": float(r["high"]),
                                         "low": float(r["low"]), "close": float(r["close"]),
@@ -1818,7 +1836,12 @@ class Engine:
         self._kv_set("real_opening_done", True, "real")
 
     # ------------------------------------------------------------ décisions
-    def _record_decision(self, mode: str, p: Any, accepted: bool, reasons: list[str], hypothetical: bool) -> None:
+    def _record_decision(self, mode: str, p: Any, accepted: bool, reasons: list[str], hypothetical: bool,
+                         intent_id: str | None = None) -> None:
+        """PATCH 16 — `intent_id` relie la décision à l'intention (puis à l'ordre et aux exécutions, qui portent déjà
+        `intent_id` et `exchange_order_id`) : chaîne décision → intention → ordre → exécution vérifiable de bout en bout."""
+        if intent_id:
+            p.details["intent_id"] = intent_id
         self.db.exec("INSERT INTO decisions(id,ts,mode,market,strategy,action,accepted,reasons,details,hypothetical)"
                      " VALUES(?,?,?,?,?,?,?,?,?,?)",
                      (new_id(), self.clock.now_ms(), mode, p.market, p.strategy, p.action, int(accepted),
@@ -1914,7 +1937,8 @@ class Engine:
             if p is not None and p.action == "vendre" and p.amount_base > 0:
                 status, accepted, reasons = await self._protective_exit(ex, mk, st, h.strategy, "sortie", equity,
                                                                         cash, h.stop)
-                self._record_decision(mode, p, accepted, p.reasons + reasons, False)
+                self._record_decision(mode, p, accepted, p.reasons + reasons, False,
+                                      self._derniere_intention_sortie.pop((mode, mk), None))
                 self._exits[mode].append({"market": mk, "strategy": h.strategy, "action": "vendre",
                                           "accepted": bool(accepted or status == "DEJA_VENDUE"),
                                           "reasons": list(p.reasons + reasons)})
@@ -1952,7 +1976,8 @@ class Engine:
                 from .portfolio.decision import Proposal
                 self._record_decision(mode, Proposal(mk, "vendre", h.strategy, amount_base=st.info.round_amount(h.qty),
                                                      reasons=["récupération : aucune protection valide possible, vente "
-                                                              "intégrale autorisée"]), accepted, reasons, False)
+                                                              "intégrale autorisée"]), accepted, reasons, False,
+                                      self._derniere_intention_sortie.pop((mode, mk), None))
                 if accepted or status == "DEJA_VENDUE":
                     self.notifier.notify("arret_protection", f"Position {mode} {mk} sans protection possible : vendue "
                                          "intégralement (procédure de récupération)", dedup_key=f"recup-{mode}-{mk}")
@@ -2131,7 +2156,7 @@ class Engine:
                                price=p.limit_price, post_only=p.post_only, strategy=p.strategy, check=chk,
                                purpose="entree")
             r = await ex.submit(req, cash)
-            self._record_decision(mode, p, r.accepted, p.reasons + r.reasons, False)
+            self._record_decision(mode, p, r.accepted, p.reasons + r.reasons, False, r.intent_id)
             ent["accepted"], ent["reasons"] = bool(r.accepted), list(p.reasons + r.reasons)
             if r.accepted:
                 self._achats_du_cycle = getattr(self, "_achats_du_cycle", 0) + 1
@@ -2228,7 +2253,7 @@ class Engine:
         res = await ex.submit(OrderRequest(mk, "buy", "market", amount_quote=montant, strategy=p.strategy, check=chk,
                                            purpose="entree",
                                            stop_papier=D(str(c["stop"])) if self.precontrole_papier else None), cash)
-        self._record_decision("simulation", p, res.accepted, p.reasons + res.reasons, False)
+        self._record_decision("simulation", p, res.accepted, p.reasons + res.reasons, False, res.intent_id)
         if res.accepted:
             meta = self._kv_get("position_meta_simulation", {}, "simulation")
             self._noter_entree(meta, mk, now, p, res.intent_id)
@@ -2373,6 +2398,8 @@ class Engine:
             r = SubmitResult("", "ERREUR", False, [f"vente en échec ({type(e).__name__}) : {str(e)[:150]}"])
         if traces_papier is not None and mode == "simulation":
             traces_papier.append(r)
+        if r.intent_id:  # PATCH 16 : lien décision → intention pour les ventes (relu par l'appelant)
+            self._derniere_intention_sortie[(mode, mk)] = r.intent_id
         if r.accepted:
             return r.status, True, r.reasons
         h3 = self.held_positions(mode).get(mk)

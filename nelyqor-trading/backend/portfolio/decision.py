@@ -348,7 +348,9 @@ class DecisionEngine:
                           reserve_fraction=profil.reserve if profil is not None else None,
                           cap_base_fraction=base,
                           exposure_fraction=profil.exposition_max if profil is not None else None,
-                          round_up_to_min=bool(profil is not None and profil.arrondi_minimum),
+                          # PATCH 16 : l'arrondi au minimum ne sert qu'à OUVRIR une position ; jamais à renforcer
+                          # une position existante pour atteindre 5 €
+                          round_up_to_min=bool(profil is not None and profil.arrondi_minimum and held is None),
                           min_protegeable=min_prot)
             p.reasons += sz.reasons
             p.details["contrainte_liante"] = sz.binding
