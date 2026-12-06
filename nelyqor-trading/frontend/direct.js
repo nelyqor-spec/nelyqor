@@ -14,12 +14,16 @@ export function fusionnerBougies(bougies, recues) {
   return out;
 }
 
-export function fluxDirect(marche, unite, surMessage, surEtat = () => {}) {
+// PATCH 18 : opts.transactions -> chaque transaction publique est poussée (courbes des périodes courtes) ;
+// opts.depuis() -> heure de la dernière transaction déjà affichée, relue à CHAQUE (re)connexion : les transactions
+// survenues pendant une coupure sont renvoyées par le serveur, aucune n'est perdue ni dupliquée.
+export function fluxDirect(marche, unite, surMessage, surEtat = () => {}, opts = {}) {
   let ws = null, ferme = false, attente = 1000, minuteur = null, dernier = 0;
-  const url = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/direct/${encodeURIComponent(marche)}?unite=${encodeURIComponent(unite)}`;
+  const base = `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/api/direct/${encodeURIComponent(marche)}?unite=${encodeURIComponent(unite)}`;
+  const url = () => opts.transactions ? `${base}&transactions=1&depuis=${Math.max(0, Math.floor(Number(opts.depuis ? opts.depuis() : 0) || 0))}` : base;
   const ouvrir = () => {
     if (ferme) return;
-    try { ws = new WebSocket(url); } catch (_) { planifier(); return; }
+    try { ws = new WebSocket(url()); } catch (_) { planifier(); return; }
     ws.onopen = () => { attente = 1000; dernier = Date.now(); surEtat("connecte"); };
     ws.onmessage = (ev) => {
       dernier = Date.now();
@@ -29,7 +33,7 @@ export function fluxDirect(marche, unite, surMessage, surEtat = () => {}) {
       ws = null;
       if (ferme) return;
       if (ev.code === 4401) { surEtat("session"); return; }   // session expirée ou révoquée : pas de reconnexion
-      surEtat("reconnexion");
+      surEtat(navigator.onLine === false ? "hors_ligne" : "reconnexion");
       planifier();
     };
     ws.onerror = () => { try { ws && ws.close(); } catch (_) { /* déjà fermé */ } };
@@ -43,9 +47,12 @@ export function fluxDirect(marche, unite, surMessage, surEtat = () => {}) {
   const garde = setInterval(() => { if (ws && ws.readyState === 1 && dernier && Date.now() - dernier > 35000) { try { ws.close(); } catch (_) { /* déjà fermé */ } } }, 5000);
   const enLigne = () => { if (!ws && !ferme) { attente = 1000; clearTimeout(minuteur); ouvrir(); } };
   window.addEventListener("online", enLigne);
+  // PATCH 18 : réseau perdu -> état affiché AUSSITÔT (pas « En direct » pendant 35 s), reconnexion au retour
+  const horsLigne = () => { if (ferme) return; surEtat("hors_ligne"); try { ws && ws.close(); } catch (_) { /* déjà fermé */ } };
+  window.addEventListener("offline", horsLigne);
   ouvrir();
   return {
-    fermer() { ferme = true; clearTimeout(minuteur); clearInterval(garde); window.removeEventListener("online", enLigne); document.removeEventListener("visibilitychange", visible); try { ws && ws.close(); } catch (_) { /* déjà fermé */ } },
+    fermer() { ferme = true; clearTimeout(minuteur); clearInterval(garde); window.removeEventListener("online", enLigne); window.removeEventListener("offline", horsLigne); document.removeEventListener("visibilitychange", visible); try { ws && ws.close(); } catch (_) { /* déjà fermé */ } },
     vivant() { return !!ws && ws.readyState === 1 && Date.now() - dernier < 20000; },
   };
 }

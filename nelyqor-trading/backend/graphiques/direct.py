@@ -8,6 +8,14 @@ Le service s'abonne au WebSocket PUBLIC de Bitvavo (aucune clé) :
 
 Il écrit, au plus une fois par seconde et par marché, ``<racine>/<marché>/direct.json`` (écriture atomique), que
 l'API relit en LECTURE SEULE et pousse vers l'application par WebSocket. Le moteur ne lit jamais ces fichiers.
+
+PATCH 18 (courbes) — pour les marchés CONSULTÉS uniquement (au plus 20) :
+- canal ``trades`` : chaque transaction publique (prix, quantité, heure exacte), conservée 20 min dans
+  ``transactions.json`` ; à l'abonnement, les 1000 dernières transactions sont rattrapées par l'API REST publique
+  (dédoublonnées par identifiant). ``couverture_ms`` = instant à partir duquel la liste est COMPLÈTE : avant, aucune
+  transaction n'est supposée (la courbe utilise alors les bougies 1 min réelles) ;
+- bougies 1 min et 5 min des dernières 24 h (``recentes.json``) : rattrapage REST puis bougies clôturées reçues en
+  direct. Rien n'est interpolé : entre deux transactions, le prix est celui de la dernière transaction.
 """
 from __future__ import annotations
 
@@ -27,6 +35,21 @@ GARDER = 5                       # bougies conservées par intervalle (la bougie
 DEMANDE_VALIDE_MS = 15 * 60_000  # un graphique consulté reste en direct 15 min après la dernière ouverture
 MAX_BOUGIES_MARCHES = 60         # borne du nombre de marchés abonnés aux bougies
 SOURCE = "WebSocket public Bitvavo (canaux ticker et candles, aucune clé)"
+TRANSACTIONS_DUREE_MS = 20 * 60_000   # fenêtre conservée (la plus longue période tracée en transactions : 15 min)
+TRANSACTIONS_MAX = 6000               # borne mémoire / disque par marché
+MAX_MARCHES_TRANSACTIONS = 20         # marchés suivis transaction par transaction (consultés récemment)
+RECENTES = {"1m": 1440, "5m": 300}    # 24 h de bougies 1 min et 5 min (+ marge : début de la période couvert)
+
+
+def _transaction(r: Any) -> list[Any] | None:
+    """Transaction publique Bitvavo (WebSocket ``trade`` ou REST ``/trades``) -> [ts, prix, quantité, id]."""
+    try:
+        t, px, q = int(r["timestamp"]), float(r["price"]), float(r["amount"])
+    except (TypeError, ValueError, KeyError):
+        return None
+    if t <= 0 or px <= 0 or q <= 0:
+        return None
+    return [t, px, q, str(r.get("id") or f"{t}:{px}:{q}")]
 
 
 def _bougie(r: Any) -> list[float] | None:
@@ -52,6 +75,78 @@ class Direct:
         self.messages = 0
         self.rejetes = 0
         self.ecritures = 0
+        # PATCH 18 : transactions et bougies récentes des marchés consultés
+        self.transactions: dict[str, list[list[Any]]] = {}
+        self.couverture: dict[str, int | None] = {}
+        self.recentes: dict[str, dict[str, list[list[float]]]] = {}
+        self.sales_tx: set[str] = set()
+        self.sales_rec: set[str] = set()
+
+    # ------------------------------------------------------------ transactions (PATCH 18)
+    def suivre_transactions(self, m: str) -> None:
+        """Début du suivi (abonnement envoyé) : la liste n'est complète qu'à partir de maintenant, ou du rattrapage."""
+        self.transactions[m] = []
+        self.couverture[m] = self.horloge()
+        self.recentes.setdefault(m, {})
+        self.sales_tx.add(m)
+
+    def arreter_transactions(self, m: str) -> None:
+        self.transactions.pop(m, None)
+        self.couverture.pop(m, None)
+        self.sales_tx.add(m)                            # fichier réécrit « non suivi » : l'API ne s'y fie plus
+
+    def _ajouter_tx(self, m: str, rows: list[list[Any]]) -> None:
+        liste = self.transactions.get(m)
+        if liste is None:
+            return
+        vus = {x[3] for x in liste}
+        neuves = [x for x in rows if x[3] not in vus]
+        if not neuves:
+            return
+        liste.extend(neuves)
+        liste.sort(key=lambda x: x[0])
+        self._elaguer(m)
+        self.sales_tx.add(m)
+
+    def _elaguer(self, m: str) -> None:
+        liste = self.transactions[m]
+        seuil = self.horloge() - TRANSACTIONS_DUREE_MS
+        i = 0
+        while i < len(liste) - 1 and liste[i + 1][0] <= seuil:   # garde la dernière AVANT le seuil (prix de départ)
+            i += 1
+        i = max(i, len(liste) - TRANSACTIONS_MAX)
+        if i > 0:
+            del liste[:i]
+            c = self.couverture.get(m)
+            self.couverture[m] = max(c or 0, int(liste[0][0]))   # plus rien n'est connu avant la première gardée
+
+    def rattraper(self, m: str, trades: list[Any], bougies: dict[str, list[Any]]) -> None:
+        """Rattrapage REST après l'abonnement : 1000 dernières transactions + bougies 1 min / 5 min des 24 h."""
+        if m in self.transactions:
+            rows = [x for x in (_transaction(r) for r in trades or []) if x is not None]
+            self.rejetes += len(trades or []) - len(rows)
+            liste = self.transactions[m]
+            if rows:
+                if liste and max(r[0] for r in rows) < liste[0][0]:
+                    pass                                  # aucun recouvrement : trou possible, rattrapage ignoré
+                else:
+                    self._ajouter_tx(m, rows)
+                    self.couverture[m] = min(int(self.couverture[m] or rows[0][0]), min(int(r[0]) for r in rows))
+                    self._elaguer(m)
+            self.sales_tx.add(m)
+        now = self.horloge()
+        for iv, n in RECENTES.items():
+            serie = self.recentes.setdefault(m, {}).setdefault(iv, [])
+            par_ts = {int(b[0]): b for b in serie}
+            for r in bougies.get(iv) or []:
+                b = _bougie(r)
+                if b is None or int(b[0]) % DUREES_MS[iv]:
+                    self.rejetes += 1
+                    continue
+                if int(b[0]) + DUREES_MS[iv] <= now:      # clôturées uniquement
+                    par_ts[int(b[0])] = b
+            serie[:] = [par_ts[t] for t in sorted(par_ts)][-n:]
+        self.sales_rec.add(m)
 
     # ------------------------------------------------------------ réception
     def recevoir(self, msg: dict[str, Any]) -> None:
@@ -74,6 +169,15 @@ class Direct:
                 self.rejetes += 1
                 return
             p["recu_ms"] = now
+        elif ev == "trade":
+            x = _transaction(msg)
+            if x is None:
+                self.rejetes += 1
+                return
+            self._ajouter_tx(m, [x])
+            p = self.prix.setdefault(m, {})
+            if x[0] >= int(p.get("tx_ms") or 0):
+                p["tx_ms"], p["tx_prix"] = x[0], x[1]
         elif ev == "candle":
             iv = msg.get("interval")
             if iv not in DUREES_MS:
@@ -87,6 +191,12 @@ class Direct:
                 if serie and int(serie[-1][0]) == int(b[0]):
                     serie[-1] = b                       # bougie en formation mise à jour
                 elif not serie or int(b[0]) > int(serie[-1][0]):
+                    if serie and iv in RECENTES and m in self.recentes:   # la précédente est désormais clôturée
+                        rec = self.recentes[m].setdefault(iv, [])
+                        if not rec or int(serie[-1][0]) > int(rec[-1][0]):
+                            rec.append(serie[-1])
+                            del rec[:-RECENTES[iv]]
+                            self.sales_rec.add(m)
                     serie.append(b)
                 del serie[:-GARDER]
             self.prix.setdefault(m, {})["bougie_ms"] = now
@@ -106,6 +216,20 @@ class Direct:
                 "bougies": self.bougies.get(m, {}), "source": SOURCE, "ecrit_ms": self.horloge()})
             n += 1
         self.sales.clear()
+        for m in sorted(self.sales_tx):
+            suivi = m in self.transactions
+            _ecrire_atomique(self.racine / m / "transactions.json", {
+                "marche": m, "suivi": suivi, "couverture_ms": self.couverture.get(m),
+                "transactions": [x[:3] for x in self.transactions.get(m, [])], "ecrit_ms": self.horloge(),
+                "source": "WebSocket public Bitvavo, canal trades (+ rattrapage REST GET /{marché}/trades)"})
+            n += 1
+        self.sales_tx.clear()
+        for m in sorted(self.sales_rec):
+            _ecrire_atomique(self.racine / m / "recentes.json", {
+                "marche": m, **{iv: self.recentes.get(m, {}).get(iv, []) for iv in RECENTES},
+                "ecrit_ms": self.horloge()})
+            n += 1
+        self.sales_rec.clear()
         self.ecritures += n
         return n
 
@@ -154,6 +278,15 @@ class Abonnements:
     def __init__(self, liquides: list[str], n_liquides: int = 20) -> None:
         self.liquides = liquides[:n_liquides]
         self.actifs: set[str] = set()
+        self.transactions: set[str] = set()
+
+    def transactions_a_changer(self, demandes: list[str]) -> tuple[list[str], list[str]]:
+        """PATCH 18 — canal trades : seulement les marchés CONSULTÉS (borné) ; désabonnement à l'expiration."""
+        voulus = set(demandes[:MAX_MARCHES_TRANSACTIONS])
+        ajout = sorted(voulus - self.transactions)
+        retrait = sorted(self.transactions - voulus)
+        self.transactions = voulus
+        return ajout, retrait
 
     def nouveaux(self, demandes: list[str]) -> list[str]:
         voulus = list(dict.fromkeys(demandes + self.liquides))
@@ -171,6 +304,7 @@ async def executer(url: str, rest: Any, racine: str | Path, dossier_demandes: Pa
     d = Direct(racine)
     arret = arret or asyncio.Event()
     attente = 1.0
+    rattrapages: set[asyncio.Task[None]] = set()   # PATCH 18 : rattrapages REST en cours (annulés à la coupure)
     while not arret.is_set():
         try:
             infos = [x for x in await rest.markets() if x.get("quote") == "EUR" and x.get("status") == "trading"
@@ -181,16 +315,41 @@ async def executer(url: str, rest: Any, racine: str | Path, dossier_demandes: Pa
             except Exception:  # noqa: BLE001
                 vols = {}
             ab = Abonnements(sorted(tous, key=lambda m: -vols.get(m, 0.0)))
+            for m in list(d.transactions):            # reconnexion : transactions manquées pendant la coupure
+                d.arreter_transactions(m)
             async with websockets.connect(url, ping_interval=20, ping_timeout=10, max_queue=4096) as ws:
                 for i in range(0, len(tous), 100):
                     await ws.send(json.dumps({"action": "subscribe",
                                               "channels": [{"name": "ticker", "markets": tous[i:i + 100]}]}))
 
                 async def abonner(ab: Abonnements = ab) -> None:
-                    neufs = ab.nouveaux(demandes_recentes(dossier_demandes, int(time.time() * 1000)))
+                    dem = demandes_recentes(dossier_demandes, int(time.time() * 1000))
+                    neufs = ab.nouveaux(dem)
                     if neufs:
                         await ws.send(json.dumps({"action": "subscribe", "channels": [
                             {"name": "candles", "interval": list(INTERVALLES), "markets": neufs}]}))
+                    ajout, retrait = ab.transactions_a_changer(dem)
+                    if retrait:
+                        await ws.send(json.dumps({"action": "unsubscribe",
+                                                  "channels": [{"name": "trades", "markets": retrait}]}))
+                        for m in retrait:
+                            d.arreter_transactions(m)
+                    if ajout:
+                        for m in ajout:
+                            d.suivre_transactions(m)
+                        await ws.send(json.dumps({"action": "subscribe",
+                                                  "channels": [{"name": "trades", "markets": ajout}]}))
+                        for m in ajout:                   # rattrapage APRÈS l'abonnement : recouvrement garanti
+                            rattrapages.add(asyncio.create_task(rattraper(m)))
+
+                async def rattraper(m: str) -> None:
+                    try:
+                        tr = await rest.public_trades(m, limit=1000)
+                        bg = {iv: await rest.candles(m, iv, limit=n) for iv, n in RECENTES.items()}
+                        d.rattraper(m, tr, bg)
+                    except Exception as e:  # noqa: BLE001 — la liste reste complète depuis l'abonnement
+                        log.warning("graphiques en direct : rattrapage en échec",
+                                    extra={"data": {"market": m, "err": type(e).__name__}})
 
                 await abonner()
                 attente = 1.0
@@ -210,6 +369,9 @@ async def executer(url: str, rest: Any, racine: str | Path, dossier_demandes: Pa
                             d.rejetes += 1
                 finally:
                     tache.cancel()
+                    for r in rattrapages:
+                        r.cancel()
+                    rattrapages.clear()
         except Exception as e:  # noqa: BLE001 — reconnexion sur toute erreur
             log.warning("graphiques en direct : WebSocket coupé", extra={"data": {"err": type(e).__name__}})
         await asyncio.sleep(attente)

@@ -1,0 +1,50 @@
+# Nelyqor Trading — PATCH 18 : COURBES de prix vérifiées contre le VRAI Bitvavo (API et WebSocket PUBLICS).
+# Aucune clé, aucun ordre, aucune base de production : service des graphiques + vraie API dans un dossier jetable.
+# Plusieurs cryptomonnaies (très et peu liquides), 11 périodes, prix comparés au ticker Bitvavo, transactions poussées
+# en direct, changements rapides de période, ressources consommées.
+name: nelyqor-courbes-bitvavo
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - "nelyqor-trading/backend/graphiques/**"
+      - "nelyqor-trading/backend/api/app.py"
+      - "nelyqor-trading/scripts/verifier_courbes_bitvavo.py"
+      - ".github/workflows/nelyqor-courbes-bitvavo.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nelyqor-courbes-bitvavo-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: nelyqor-trading
+
+env:
+  NELYQOR_REAL_TRADING_ALLOWED: "false"
+  NELYQOR_ROLE: lab
+  TZ: UTC
+
+jobs:
+  courbes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13", cache: pip, cache-dependency-path: nelyqor-trading/requirements.lock}
+      - run: pip install -r requirements.lock
+      - name: Courbes — 11 périodes, plusieurs cryptomonnaies, temps réel (Bitvavo public)
+        run: python scripts/verifier_courbes_bitvavo.py --attente-s 150 --direct-s 30 --dossier ../courbes | tee ../courbes.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nelyqor-courbes-bitvavo
+          path: courbes.txt
+          retention-days: 30
