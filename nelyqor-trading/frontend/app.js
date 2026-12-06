@@ -1,13 +1,14 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261206-18";
-import { ICON, LOGO } from "./icons.js?v=20261206-18";
-import { signCommand } from "./sig.js?v=20261206-18";
-import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261206-18";
-import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261206-18";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios } from "./position.js?v=20261206-18";
-import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261206-18";
-import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261206-18";
+import { DEMO } from "./demo.js?v=20261206-19";
+import { ICON, LOGO } from "./icons.js?v=20261206-19";
+import { signCommand } from "./sig.js?v=20261206-19";
+import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261206-19";
+import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261206-19";
+import { DUREE_PERIODE, PERIODES_COURBE, courbe as courbePrix, fenetre, fusionBougies, fusionTransactions } from "./courbe.js?v=20261206-19";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios } from "./position.js?v=20261206-19";
+import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261206-19";
+import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261206-19";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -238,94 +239,152 @@ function pastilleDirect() {
   const el = $("#direct-etat"), f = ui.flux;
   if (!el) return;
   const m = f && f.dernier, age = m && m.age_prix_ms !== null && m.age_prix_ms !== undefined ? m.age_prix_ms + (Date.now() - f.recu) : null;
-  const vif = f && f.h.vivant() && m && m.disponible && age !== null && age < 30000;
-  el.className = `pill ${vif ? "ok" : "sim"}`;
+  const vif = f && f.etat !== "hors_ligne" && f.h.vivant() && m && m.disponible && age !== null && age < 30000;
+  el.className = `pill ${vif ? "ok" : f && (f.etat === "hors_ligne" || f.etat === "reconnexion") ? "inc" : "sim"}`;
   el.textContent = vif ? `● En direct · ${age < 2000 ? "à l'instant" : `il y a ${Math.round(age / 1000)} s`}`
-    : f && f.etat === "session" ? "Session expirée" : f && f.etat === "reconnexion" ? "Reconnexion…" : "Différé";
+    : f && f.etat === "session" ? "Session expirée" : f && f.etat === "hors_ligne" ? "Hors ligne · reconnexion automatique"
+    : f && f.etat === "reconnexion" ? "Reconnexion…" : "Différé";
 }
-function suivreDirect(marche, unite, cb) {
-  const cle = `${marche}|${unite}`;
-  if (ui.flux && ui.flux.cle === cle) { ui.flux.cb = cb; return; }
+function suivreDirect(marche, unite, cb, opts = {}) {
+  const cle = `${marche}|${unite}|${opts.transactions ? 1 : 0}`;
+  if (ui.flux && ui.flux.cle === cle) { ui.flux.cb = cb; ui.flux.opts = opts; return; }
   arreterFlux();
   if (demo) return;
-  const f = { cle, cb, dernier: null, recu: 0, etat: "" };
+  const f = { cle, cb, opts, dernier: null, recu: 0, etat: "" };
   f.h = fluxDirect(marche, unite, (m) => { f.dernier = m; f.recu = Date.now(); try { f.cb(m); } catch (_) { /* écran changé */ } pastilleDirect(); },
-    (e) => { f.etat = e; pastilleDirect(); });
+    (e) => { f.etat = e; pastilleDirect(); }, { transactions: !!opts.transactions, depuis: () => (f.opts.depuis ? f.opts.depuis() : 0) });
   ui.flux = f;
 }
 setInterval(() => { if (document.visibilityState !== "hidden") pastilleDirect(); }, 1000);
-// PATCH 17 (P0) — graphiques : mémoire par marché et unité ; marché pas encore téléchargé -> nouvelle lecture
-// automatique toutes les 2 s (le service des graphiques sert la demande prioritaire en quelques secondes), jamais
-// d'attente manuelle ni de chargement infini (arrêt après 3 min, message explicite).
+// PATCH 18 — COURBES de prix (style « marché ») : 11 périodes, résolution adaptée côté serveur (transactions,
+// bougies 1 min… 1 jour), points réels uniquement. Mémoire par marché et période ; marché pas encore téléchargé ->
+// nouvelle lecture automatique toutes les 2 s (demande prioritaire), jamais de chargement infini (arrêt après 3 min).
 const GCACHE = new Map();
 async function chargerGraphique(m, u) {
-  const d = await api(`/api/graphique/${encodeURIComponent(m)}?unite=${u}&n=500`, { frais: true, delai: 20000 });
-  if (d.disponible) { GCACHE.set(`${m}|${u}`, { t: Date.now(), d }); if (GCACHE.size > 24) GCACHE.delete(GCACHE.keys().next().value); }
+  const d = await api(`/api/courbe/${encodeURIComponent(m)}?periode=${u}`, { frais: true, delai: 15000 });
+  if (d.disponible) { GCACHE.set(`${m}|${u}`, { t: Date.now(), d }); if (GCACHE.size > 40) GCACHE.delete(GCACHE.keys().next().value); }
   return d;
 }
-async function relireGraphique(m, u) {
-  try {
-    const d = await chargerGraphique(m, u);
-    if (tab === "graphique" && ui.gMk === m && (ui.gUnite || "1d") === u && d.disponible && !utilisateurOccupe()) { ui.gData = d; render(); }
-  } catch (_) { /* la version en mémoire reste affichée */ }
-}
 let attenteGraphique = null;
-function attendreGraphique(m, u) {
+function attendreGraphique(m, u, ecran = "graphique") {
   if (attenteGraphique && attenteGraphique.k === `${m}|${u}`) return;
   const debut = Date.now(), k = `${m}|${u}`;
   attenteGraphique = { k };
+  const toujours = () => tab === ecran && (ecran === "graphique" ? ui.gMk === m && (ui.gPer || "24h") === u : ui.pos === m && (ui.posPer || "24h") === u);
   const tour = async () => {
-    if (!attenteGraphique || attenteGraphique.k !== k || tab !== "graphique" || ui.gMk !== m || (ui.gUnite || "1d") !== u) { if (attenteGraphique && attenteGraphique.k === k) attenteGraphique = null; return; }
+    if (!attenteGraphique || attenteGraphique.k !== k || !toujours()) { if (attenteGraphique && attenteGraphique.k === k) attenteGraphique = null; return; }
     const ecoule = Math.round((Date.now() - debut) / 1000);
     if (ecoule > 180) { attenteGraphique = null; const a = $("#g-attente"); if (a) a.textContent = "Historique toujours indisponible après 3 minutes : le service des graphiques ne répond pas. Voir Réglages › Diagnostic."; return; }
     try {
       const d = visible() ? await chargerGraphique(m, u) : null;
-      if (d && d.disponible) { attenteGraphique = null; if (tab === "graphique" && ui.gMk === m) { ui.gData = d; ui.gVue = null; render(); } return; }
+      if (d && d.disponible) { attenteGraphique = null; if (toujours()) render(); return; }
       const a = $("#g-attente"); if (a) a.textContent = `En attente du téléchargement prioritaire depuis ${ecoule} s…`;
     } catch (_) { /* réseau : on réessaie */ }
     setTimeout(tour, 2000);
   };
   setTimeout(tour, 2000);
 }
-// PATCH 15b — liaison du graphique de marché (unités, indicateurs, historique plus ancien, plein écran)
-const DUREES_MS = { "15m": 9e5, "1h": 36e5, "4h": 144e5, "1d": 864e5 };
-function bindGraphiqueMarche() {
-  document.querySelectorAll("[data-gunite]").forEach((b) => { b.onclick = () => { ui.gUnite = b.dataset.gunite; render({ frais: true }); }; });
-  document.querySelectorAll("[data-gind]").forEach((b) => { b.onclick = () => { ui.gInd[b.dataset.gind] = !ui.gInd[b.dataset.gind]; dernierHtml = ""; render(); }; });
-  const rl = $("#g-relire"); if (rl) rl.onclick = () => { ui.gData = null; attenteGraphique = null; render({ frais: true }); };
-  const cv = $("#g-chart");
-  if (!cv || !ui.gData || !ui.gData.disponible) return;
-  const d = ui.gData, u = d.unite, ind = ui.gInd, tip = $("#g-tip");
-  const n = d.niveaux || {};
-  const niveaux = ind.sr ? [...(n.supports || []).map((x) => ({ type: "support", prix: x.prix, label: "Support" })),
-    ...(n.resistances || []).map((x) => ({ type: "resistance", prix: x.prix, label: "Résistance" }))] : [];
-  const v = ui.gVue || {};
-  const graph = chandeliers(cv, d.bougies, niveaux, { unite: u, dec: decimales, n: v.n || Math.min(120, d.bougies.length), fin: v.auBout === false ? v.fin : null,
-    volumes: ind.volume, maintenant: () => Date.now(), vue: (x) => { ui.gVue = x; },
-    indicateurs: ind.mm ? (bs) => { const c = bs.map((b) => Number(b[4])); return [{ couleur: "#facc15", v: mme(c, 20) }, { couleur: "#a78bfa", v: mme(c, 50) }, { couleur: "#f472b6", v: mme(c, 200) }]; } : null,
-    lecture: (b) => { tip.innerHTML = `<b>${esc(dateHeure(b[0]))}</b> O ${prixFmt(b[1])} · H ${prixFmt(b[2])} · B ${prixFmt(b[3])} · C <b>${prixFmt(b[4])}</b> · Vol. ${Number(b[5]).toLocaleString("fr-FR", { maximumFractionDigits: 2 })}`; } });
-  // V2026.12 : bougie en formation et prix poussés par le WebSocket (jamais inventés)
-  suivreDirect(d.marche, u, (m) => {
-    if (!m.disponible || ui.gData !== d) return;
-    if ((m.bougies || []).length) { d.bougies = fusionnerBougies(d.bougies, m.bougies); graph.maj(d.bougies, null); }
-    const px = $("#g-prix"); if (px && m.prix) px.textContent = prixFmt(m.prix);
-    const lg = $("#g-prix-l"); if (lg && m.prix) lg.textContent = "dernier prix échangé (Bitvavo, en direct)";
-  });
-  const anc = $("#g-ancien");
-  if (anc) anc.onclick = async () => {
-    anc.disabled = true;
-    try {
-      const r = await api(`/api/graphique/${encodeURIComponent(d.marche)}?unite=${u}&n=1000&fin=${d.bougies[0][0]}`, { frais: true });
-      const ajout = r.bougies || [];
-      d.bougies = [...ajout, ...d.bougies]; d.plus_ancien_disponible = r.plus_ancien_disponible;
-      ui.gVue = { n: (ui.gVue && ui.gVue.n) || 120, fin: ajout.length + ((ui.gVue && ui.gVue.fin) || d.bougies.length - ajout.length), auBout: false };
-      dernierHtml = ""; render();
-    } catch (_) { anc.disabled = false; }
+// courbe en mémoire (affichage immédiat) puis relue en arrière-plan si elle a plus de 15 s
+async function courbeDe(m, u) {
+  const c = GCACHE.get(`${m}|${u}`);
+  if (c && Date.now() - c.t < 600000) {
+    if (Date.now() - c.t > 15000) setTimeout(() => chargerGraphique(m, u).then((d) => { if (d.disponible && ui.courbe && ui.courbe.cle === `${m}|${u}`) ui.courbe.recharger(d); }).catch(() => {}), 0);
+    return c.d;
+  }
+  return chargerGraphique(m, u);
+}
+const signe = (v) => (v > 0 ? "+" : v < 0 ? "−" : "");
+const dureeTexte = (ms) => (ms < 36e5 ? `${Math.max(1, Math.round(ms / 6e4))} min` : ms < 1728e5 ? `${Math.round(ms / 36e5)} h` : `${Math.round(ms / 864e5)} j`);
+function varTexte(base, der) {
+  if (!(base > 0) || !(der > 0)) return { cls: "", txt: "—" };
+  const e = der - base, pc = (der / base - 1) * 100;
+  // écart en euros : même précision que le prix (2 décimales au-delà de 1 €, davantage pour les très petits prix)
+  const dec = der >= 1 ? 2 : decimales(der);
+  const ee = Math.abs(e).toLocaleString("fr-FR", { minimumFractionDigits: Math.min(2, dec), maximumFractionDigits: dec }) + " €";
+  return { cls: e >= 0 ? "up" : "down", txt: `${e >= 0 ? "▲" : "▼"} ${Math.abs(pc).toLocaleString("fr-FR", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} % · ${signe(e)}${ee}` };
+}
+// En-tête (gros prix, variation sur la période en € et %), sélecteur des 11 périodes, courbe, état du flux
+function htmlCourbe(px, d, u, petit = false) {
+  const v = d && d.disponible ? varTexte(d.base, d.dernier) : { cls: "", txt: "" };
+  return `<div class="cr-tete${petit ? " petit" : ""}"><b class="cr-prix" id="${px}-prix">${d && d.disponible ? prixFmt(d.dernier) : "—"}</b>
+      <span class="cr-var ${v.cls}" id="${px}-var">${esc(v.txt)}</span></div>
+    <div class="cr-etat"><span class="pill sim" id="direct-etat">Différé</span><span class="mute" id="${px}-maj">${d && d.disponible ? `Dernière donnée : ${hms(d.dernier_ms)}` : ""}</span></div>
+    ${d && d.disponible && d.en_retard ? `<p class="reason bad">⚠ Données en retard de ${esc(dureeTexte(d.retard_ms))} : la dernière donnée n'est PAS le cours actuel. Actualisation demandée au service des graphiques.</p>` : ""}
+    <div class="cr-barre"><div class="segments" role="tablist" aria-label="Période affichée">${PERIODES_COURBE.map(([k, l]) => `<button type="button" role="tab" aria-selected="${k === u}" class="${k === u ? "on" : ""}" data-gper="${k}">${l}</button>`).join("")}</div>
+      ${d && d.disponible ? `<button type="button" class="icon-btn cr-fs" id="${px}-fs" aria-label="Plein écran">⤢</button>` : ""}</div>
+    ${d && d.disponible ? `<div class="cr-wrap" id="${px}-chart-wrap"><canvas id="${px}-chart" aria-label="courbe du prix"></canvas>
+        <button type="button" class="fs-close" id="${px}-fs-x" aria-label="Quitter le plein écran">✕</button></div>
+      <div class="pos-tip" id="${px}-tip">Glissez le doigt sur la courbe pour lire le prix exact et l'heure.</div>
+      <p class="mute cr-res">${d.couverture_complete ? "" : `Données disponibles depuis ${esc(dateHeure(d.debut_donnees_ms))} seulement. `}Résolution : ${esc(d.resolution_libelle)}${d.trace === "escalier" ? " (en escalier : le prix reste celui de la dernière transaction jusqu'à la suivante)" : ""}${d.resolution === "transactions" && !d.transactions ? " — suivi transaction par transaction en cours de démarrage" : ""}.</p>`
+    : `<div class="card empty" aria-busy="true"><p>${esc((d && d.note) || "Chargement de l'historique…")} Le graphique s'affichera automatiquement dès réception.</p>
+        <p class="mute" id="g-attente">Vérification toutes les 2 secondes.</p><button class="btn ghost" id="g-relire">Vérifier maintenant</button></div>`}`;
+}
+// Liaison : courbe + flux en direct (transactions ou bougies clôturées + dernier prix), fenêtre glissante,
+// « Dernière donnée » à la seconde. Un seul flux WebSocket par écran (partagé, fermé quand l'écran change).
+function lierCourbe(px, m, u, d, niveaux, ecran) {
+  if (ui.courbe) { ui.courbe.h.detruire(); ui.courbe = null; }
+  document.querySelectorAll("[data-gper]").forEach((b) => { b.onclick = () => {
+    if (ecran === "graphique") ui.gPer = b.dataset.gper; else ui.posPer = b.dataset.gper;
+    document.querySelectorAll("[data-gper]").forEach((x) => { x.classList.toggle("on", x === b); x.setAttribute("aria-selected", String(x === b)); });
+    render();
+  }; });
+  const rl = $("#g-relire"); if (rl) rl.onclick = () => { attenteGraphique = null; GCACHE.delete(`${m}|${u}`); render({ frais: true }); };
+  const seg = document.querySelector(".segments"), on = seg && seg.querySelector(".on");
+  if (on) seg.scrollLeft = on.offsetLeft - seg.clientWidth / 2 + on.offsetWidth / 2;   // période choisie toujours visible
+  const cv = $(`#${px}-chart`);
+  if (!cv || !d || !d.disponible) return;
+  const tip = $(`#${px}-tip`), duree = DUREE_PERIODE[u];
+  const etat = { pts: d.points.map((p) => [Number(p[0]), Number(p[1])]), queue: d.queue, dernierTx: d.points.length ? d.points[d.points.length - 1][0] : 0, recu: d.dernier_ms || 0 };
+  const debut = () => (duree ? Date.now() - duree : d.debut_ms);
+  const vue = () => ({ points: duree ? fenetre(etat.pts, debut()) : etat.pts, queue: etat.queue, debut: debut(), fin: duree ? Date.now() : Math.max(Date.now(), d.fin_ms), trace: d.trace, niveaux,
+    prolonger: d.trace === "escalier" && !!(ui.flux && ui.flux.h.vivant() && ui.flux.etat !== "hors_ligne") });
+  const h = courbePrix(cv, vue(), { prixFmt, heureFmt: (t) => (duree && duree <= 9e5 ? hms(t) : dateHeure(t)),
+    lecture: (p) => {
+      if (p) { const v = varTexte(vue().points[0][1], p[1]); tip.innerHTML = `<b>${prixFmt(p[1])}</b> · ${esc(duree && duree <= 9e5 ? hms(p[0]) : dateHeure(p[0]))} · <span class="${v.cls}">${esc(v.txt)}</span>`; }
+      else tip.textContent = "Glissez le doigt sur la courbe pour lire le prix exact et l'heure.";
+    } });
+  const entete = () => {
+    const v0 = vue(), pts = v0.points; if (!pts.length) return;
+    const der = etat.queue && etat.queue[0] >= pts[pts.length - 1][0] ? etat.queue[1] : pts[pts.length - 1][1];
+    const el = $(`#${px}-prix`); if (el) el.textContent = prixFmt(der);
+    const v = varTexte(pts[0][1], der), ev = $(`#${px}-var`); if (ev) { ev.className = `cr-var ${v.cls}`; ev.textContent = v.txt; }
+    const mj = $(`#${px}-maj`); if (mj) mj.textContent = `Dernière donnée : ${hms(etat.recu)}`;
   };
-  const w = $("#g-chart-wrap"), fs = $("#g-fs"), fx = $("#g-fs-x");
-  const plein = (on) => { w.classList.toggle("fs", on); document.body.classList.toggle("no-scroll", on); requestAnimationFrame(() => graph.dessiner()); };
+  const cle = `${m}|${u}`;
+  ui.courbe = { cle, h, recharger(nd) { if (ui.courbe && ui.courbe.cle === cle && nd.disponible) { etat.pts = nd.points; etat.queue = nd.queue; etat.recu = Math.max(etat.recu, nd.dernier_ms || 0); h.maj(vue()); entete(); } } };
+  // temps réel : chaque transaction (périodes 1 à 15 min) ou chaque bougie clôturée + dernier prix échangé
+  const tx = d.resolution === "transactions";
+  suivreDirect(m, d.unite_direct, (msg) => {
+    if (!msg.disponible || !ui.courbe || ui.courbe.cle !== cle) return;
+    if (tx && (msg.transactions || []).length) {
+      etat.pts = fusionTransactions(etat.pts, msg.transactions);
+      etat.dernierTx = etat.pts[etat.pts.length - 1][0]; etat.recu = Math.max(etat.recu, etat.dernierTx);
+    } else if (!tx && (msg.bougies || []).length) etat.pts = fusionBougies(etat.pts, msg.bougies, d.pas_ms, Date.now());
+    if (msg.prix > 0 && msg.prix_ms) { etat.queue = [msg.prix_ms, Number(msg.prix)]; etat.recu = Math.max(etat.recu, msg.prix_ms); }
+    if (duree && etat.pts.length > 6000) etat.pts = fenetre(etat.pts, debut());
+    GCACHE.set(cle, { t: Date.now(), d: { ...d, points: etat.pts, queue: etat.queue, dernier_ms: etat.recu } });
+    h.maj(vue()); entete();
+  }, { transactions: tx, depuis: () => etat.dernierTx });
+  // la fenêtre glisse même sans nouvelle donnée (aucun point ajouté : la courbe s'arrête à la dernière donnée reçue)
+  const pas = duree && duree <= 9e5 ? 1000 : 10000;
+  const minuteur = setInterval(() => { if (!ui.courbe || ui.courbe.cle !== cle || !document.body.contains(cv)) { clearInterval(minuteur); return; } if (visible()) { h.maj(vue()); entete(); } }, pas);
+  const w = $(`#${px}-chart-wrap`), fs = $(`#${px}-fs`), fx = $(`#${px}-fs-x`);
+  const plein = (on) => { w.classList.toggle("fs", on); document.body.classList.toggle("no-scroll", on); h.dessiner(); };
   if (fs) fs.onclick = () => plein(!w.classList.contains("fs"));
   if (fx) fx.onclick = () => plein(false);
+}
+// PATCH 18 — liaison de la page « graphique » d'un marché (courbe + supports / résistances en option)
+function niveauxSR() {
+  const n = ui.gSR && ui.gSR.marche === ui.gMk ? ui.gSR.niveaux || {} : null;
+  if (!n || !ui.gSRon) return [];
+  return [...(n.supports || []).map((x) => ({ prix: Number(x.prix), libelle: "Support", couleur: "#0ea5e9" })),
+    ...(n.resistances || []).map((x) => ({ prix: Number(x.prix), libelle: "Résistance", couleur: "#f59e0b" }))];
+}
+function bindGraphiqueMarche() {
+  if (!$("#g-page")) return;
+  const m = ui.gMk, u = ui.gPer || "24h", d = ui.gData;
+  const sr = $("#g-sr"); if (sr) sr.onclick = () => { ui.gSRon = !ui.gSRon; dernierHtml = ""; render(); };
+  lierCourbe("g", m, u, d, niveauxSR(), "graphique");
 }
 function bindPosition() {
   document.querySelectorAll("[data-pos]").forEach((b) => { b.onclick = () => {
@@ -336,27 +395,10 @@ function bindPosition() {
   document.querySelectorAll("[data-unite]").forEach((b) => { b.onclick = () => { ui.posUnite = b.dataset.unite; ui.posVue = null; render(); }; });
   document.querySelectorAll("[data-periode-g]").forEach((b) => { b.onclick = () => { ui.posPeriode = b.dataset.periodeG; ui.posVue = null; render(); }; });
   ui.posChart = null;
-  const cv = $("#pos-chart");
-  if (!cv || !ui.posData) return;
-  const u = ui.posUnite || "15m";
-  const tip = $("#pos-tip");
-  const v = ui.posVue || {};
-  ui.posChart = chandeliers(cv, bougiesPos(u), niveauxPos(), { unite: u, dec: decimales, n: v.n || nbBougies(perG(u), u), fin: v.auBout ? null : v.fin,
-    maintenant: () => Date.now(), vue: (x) => { ui.posVue = x; },
-    lecture: (b, enCours) => { tip.innerHTML = `<b>${esc(dateHeure(b[0]))}</b>${enCours ? ` <span class="pill sim">en cours</span>` : ""} O ${prixFmt(b[1])} · H ${prixFmt(b[2])} · B ${prixFmt(b[3])} · C <b>${prixFmt(b[4])}</b>`; } });
-  suivreDirect(ui.pos, u, (m) => {
-    if (!m.disponible || !ui.posData || !ui.posChart) return;
-    if (m.prix) ui.posDirect = { prix: Number(m.prix), ms: Date.now() - (m.age_prix_ms || 0) };
-    const g = ui.posData.graphique || (ui.posData.graphique = {}), bg = g.bougies || (g.bougies = {});
-    if ((m.bougies || []).length && (bg[u] || []).length) bg[u] = fusionnerBougies(bg[u], m.bougies);
-    ui.posChart.maj(bougiesPos(u), niveauxPos());
-    const el = $("#pos-prix"); if (el && ui.posDirect) el.textContent = prixFmt(ui.posDirect.prix);
-    const mj = $("#pos-maj"); if (mj) mj.innerHTML = majTexte(ui.posData.graphique, u, ui.posDirect);
-  });
-  const w = $("#pos-chart-wrap"), fs = $("#pos-fs"), fx = $("#pos-fs-x");
-  const plein = (on) => { w.classList.toggle("fs", on); document.body.classList.toggle("no-scroll", on); requestAnimationFrame(() => ui.posChart && ui.posChart.dessiner()); };
-  if (fs) fs.onclick = () => plein(!w.classList.contains("fs"));
-  if (fx) fx.onclick = () => plein(false);
+  if (tab !== "position" || !$("[data-gper]")) return;
+  const NIV = { entree: "#3b82f6", stop: "#ef4444", stat: "#22c55e", tp: "#22c55e" };
+  const niveaux = (ui.posNiveaux || []).filter((l) => l.type !== "prix" && Number(l.prix) > 0).map((l) => ({ prix: Number(l.prix), libelle: l.label, couleur: NIV[l.type] || "#94a3b8" }));
+  lierCourbe("p", ui.pos, ui.posPer || "24h", ui.posCourbe, niveaux, "position");
 }
 // cours en direct toutes les 10 s (requête légère), bougies toutes les 60 s : graphique MIS À JOUR, jamais réinitialisé
 async function rafraichirPosition(complet) {
@@ -368,6 +410,7 @@ async function rafraichirPosition(complet) {
     if (complet) ui.posData = await api(`/api/positions/${encodeURIComponent(ui.pos)}`, { frais: true });
   } catch (_) { return; }
   const u = ui.posUnite || "15m";
+  if ($("#p-chart")) return;                                  // PATCH 18 : la courbe est mise à jour par le flux en direct
   if (ui.posChart && $("#pos-chart")) {
     ui.posChart.maj(bougiesPos(u), niveauxPos());
     const el = $("#pos-prix"); if (el && ui.posDirect) el.textContent = prixFmt(ui.posDirect.prix);
@@ -1072,16 +1115,13 @@ const views = {
     const ln = (ic, k, v) => `<div class="drow">${ic}<span>${k}</span><b>${v}</b></div>`;
     let body = "";
     if (t === "graphique") {
-      const u = ui.posUnite || "15m";
-      body = `<div class="unites">${UNITES.map(([k, l]) => `<button type="button" class="${k === u ? "on" : ""}" data-unite="${k}">${l}</button>`).join("")}
-        <button type="button" class="icon-btn" id="pos-fs" aria-label="Plein écran">⤢</button></div>
-        <div class="unites periodes-g" aria-label="Période affichée"><span class="mute">Période</span>${PERIODES_G.map(([k, l]) => `<button type="button" class="${k === perG(u) ? "on" : ""}" data-periode-g="${k}"${periodePossible(k, u) ? "" : " disabled"}>${l}</button>`).join("")}</div>
-        <div class="pos-chart-wrap" id="pos-chart-wrap"><canvas id="pos-chart" aria-label="graphique en chandeliers"></canvas><button type="button" class="fs-close" id="pos-fs-x" aria-label="Quitter le plein écran">✕</button>
-        <div class="pos-tip" id="pos-tip">Touchez le graphique pour lire une bougie ; pincez pour zoomer, glissez pour vous déplacer.</div></div>
-        <p class="reason"><span class="pill sim" id="direct-etat">Différé</span></p>
-        <p class="reason" id="pos-maj">${majTexte(g, u, ui.posDirect)}</p>
-        ${(g.bougies && (g.bougies[u] || []).length) ? "" : `<p class="mute">Bougies pas encore publiées par le moteur pour cette unité (mise à jour chaque minute, positions détenues seulement).</p>`}
-        <p class="reason">Ligne bleue : prix moyen d'entrée. Rouge : stop ${actif ? "ACTIF chez l'échange" : "visé, NON actif"}. ${objectif ? "Vert pointillé : objectif STATISTIQUE (pas un ordre)." : ""} Aucun Take Profit fixe : sortie dynamique.</p>`;
+      // PATCH 18 : courbe du marché (mêmes 11 périodes que la page graphique), niveaux de la position superposés
+      const u = ui.posPer || "24h";
+      const cd = await courbeDe(m, u).catch(() => ({ disponible: false, note: "courbe momentanément indisponible." }));
+      ui.posCourbe = cd;
+      if (!cd.disponible) attendreGraphique(m, u, "position");
+      body = `${htmlCourbe("p", cd, u, true)}
+        <p class="reason">Ligne bleue : prix moyen d'entrée. Rouge : stop ${actif ? "ACTIF chez l'échange" : "visé, NON actif"}. ${objectif ? "Vert : objectif STATISTIQUE (pas un ordre)." : ""} Aucun Take Profit fixe : sortie dynamique.</p>`;
     } else if (t === "details") {
       body = `<div class="card dl">
         ${ln(ICON.markets, "Prix d'entrée (moyen)", prixFmt(avg))}${ln(ICON.coins, "Prix actuel", prixFmt(cur))}
@@ -1176,44 +1216,33 @@ const views = {
     <p class="reason">« Majors » : les ${MAJORS_N} marchés au plus fort volume sur 24 h. ${esc(m.note || "")} Prix et variation 24 h : Bitvavo ; mini-graphique : 48 dernières heures (si chargées).</p>
     <div id="mk-list">${marketList()}</div>`;
   },
-  // PATCH 15b — graphique complet de n'importe quel marché : historique depuis la première cotation (service isolé)
+  // PATCH 18 — page graphique d'un marché : COURBE (11 périodes, temps réel), supports / résistances en option
   async graphique() {
-    const m = ui.gMk, u = ui.gUnite || "1d";
+    const m = ui.gMk, u = ui.gPer || "24h";
     if (!m) return views.marches();
-    if (!ui.gData || ui.gData.marche !== m || ui.gData.unite !== u) {
-      // PATCH 17 (P0) : un graphique déjà consulté s'affiche AUSSITÔT depuis la mémoire, puis est relu
-      const k = `${m}|${u}`, c = GCACHE.get(k);
-      if (c && Date.now() - c.t < 600000) {
-        ui.gData = c.d;
-        if (Date.now() - c.t > 20000) setTimeout(() => relireGraphique(m, u), 0);
-      } else ui.gData = await chargerGraphique(m, u);
-      ui.gVue = null;
-    }
+    if (!ui.gData || ui.gData.marche !== m || ui.gData.periode !== u) ui.gData = await courbeDe(m, u);
     if (!ui.gData.disponible) attendreGraphique(m, u);
-    const d = ui.gData, ind = ui.gInd || (ui.gInd = { volume: true, mm: true, sr: true });
-    const bs = d.bougies || [], der = bs.length ? bs[bs.length - 1] : null;
-    const rsi = bs.length ? rsiDernier(bs.map((b) => Number(b[4]))) : null;
-    const chip = (k, l) => `<button type="button" class="${ind[k] ? "on" : ""}" data-gind="${k}">${l}</button>`;
-    const n = d.niveaux || {};
-    return `<div class="pos-top"><button class="icon-btn" data-goto="marches" aria-label="Retour">${ICON.back}</button><h1>${esc(baseOf(m))} · graphique</h1><span></span></div>
-      <div class="pos-hero">${coin(m)}<div><b>${esc(m)}</b><span class="mute">${esc((NOMS && NOMS[baseOf(m)]) || "")} · prix en euros</span></div></div>
-      ${der ? `<div class="pos-price"><b id="g-prix">${prixFmt(der[4])}</b><span class="mute" id="g-prix-l">clôture du ${esc(dateHeure(der[0] + DUREES_MS[u]))}</span><span class="pill sim" id="direct-etat">Différé</span></div>` : ""}
-      ${d.en_retard ? `<p class="reason bad">⚠ Données en retard de ${esc(Math.round(d.retard_ms / 36e5))} h : la dernière bougie n'est PAS le cours actuel. Actualisation demandée.</p>` : ""}
-      <div class="unites">${[["15m", "15 min"], ["1h", "1 h"], ["4h", "4 h"], ["1d", "1 j"]].map(([k, l]) => `<button type="button" class="${k === u ? "on" : ""}" data-gunite="${k}">${l}</button>`).join("")}
-        <button type="button" class="icon-btn" id="g-fs" aria-label="Plein écran">⤢</button></div>
-      <div class="unites"><span class="mute">Afficher</span>${chip("volume", "Volume")}${chip("mm", "MM 20/50/200")}${chip("sr", "Supports / résistances")}</div>
-      ${d.disponible ? `<div class="pos-chart-wrap" id="g-chart-wrap"><canvas id="g-chart" aria-label="graphique en chandeliers de ${esc(m)}"></canvas><button type="button" class="fs-close" id="g-fs-x" aria-label="Quitter le plein écran">✕</button>
-        <div class="pos-tip" id="g-tip">Touchez pour lire une bougie ; pincez pour zoomer, glissez pour remonter le temps.</div></div>
-        ${d.plus_ancien_disponible ? `<button class="btn ghost" id="g-ancien">Charger l'historique plus ancien</button>` : `<p class="mute">${d.historique_complet ? (d.limite ? `Historique limité à ${esc(d.limite)}.` : "Début de l'historique : première cotation sur Bitvavo.") : "Historique plus ancien en cours de téléchargement."}</p>`}`
-        : `<div class="card empty" aria-busy="true"><p>Téléchargement prioritaire de l'historique en cours : le graphique s'affichera automatiquement dès réception.</p>
-          <p class="mute" id="g-attente">Vérification toutes les 2 secondes.</p><button class="btn ghost" id="g-relire">Vérifier maintenant</button></div>`}
-      ${ind.mm && d.disponible ? `<p class="reason"><span style="color:#facc15">━</span> MM 20 · <span style="color:#a78bfa">━</span> MM 50 · <span style="color:#f472b6">━</span> MM 200 (moyennes mobiles exponentielles des clôtures chargées)${rsi !== null ? ` · RSI 14 : <b>${rsi.toFixed(0)}</b>` : ""}</p>` : ""}
-      ${ind.sr && d.disponible ? `<div class="card dl"><h3>Supports et résistances</h3>
+    const d = ui.gData;
+    // niveaux techniques (bougies 4 h du magasin) chargés en arrière-plan : n'empêchent jamais l'affichage
+    if (!ui.gSR || ui.gSR.marche !== m) {
+      ui.gSR = { marche: m };
+      api(`/api/graphique/${encodeURIComponent(m)}?unite=4h&n=500`).then((r) => {
+        if (!r.disponible || ui.gMk !== m) return;
+        const cl = (r.bougies || []).map((b) => Number(b[4]));
+        ui.gSR = { marche: m, niveaux: r.niveaux || {}, rsi: cl.length ? rsiDernier(cl) : null };
+        if (tab === "graphique" && ui.gMk === m && !$("#g-sr-card")) { dernierHtml = ""; render(); }
+      }).catch(() => {});
+    }
+    const n = (ui.gSR && ui.gSR.niveaux) || null;
+    return `<div id="g-page"><div class="pos-top"><button class="icon-btn" data-goto="marches" aria-label="Retour">${ICON.back}</button><h1 class="cr-titre">${coin(m, true)}<span>${esc((NOMS && NOMS[baseOf(m)]) || baseOf(m))}</span></h1><span></span></div>
+      <p class="mute cr-sous">${esc(m)} · prix en euros · Bitvavo</p>
+      ${htmlCourbe("g", d, u)}
+      ${n ? `<div class="card dl" id="g-sr-card"><div class="card-t"><span class="grow"><b>Supports et résistances</b></span>
+          <button type="button" class="chip-btn ${ui.gSRon ? "on" : ""}" id="g-sr" aria-pressed="${!!ui.gSRon}">${ui.gSRon ? "Masquer" : "Afficher"} sur la courbe</button></div>
         ${(n.resistances || []).slice().reverse().map((x) => `<div class="drow"><span class="pill inc">Résistance</span><span>${esc(x.touches)} contacts</span><b>${prixFmt(x.prix)}</b></div>`).join("")}
-        ${(n.supports || []).map((x) => `<div class="drow"><span class="pill ok">Support</span><span>${esc(x.touches)} contacts</span><b>${prixFmt(x.prix)}</b></div>`).join("") || ""}
-        <p class="mute">${esc(n.methode || "")}</p></div>` : ""}
-      <div class="card"><p class="mute">Source : ${esc(d.source || "—")}${d.maj_ms ? ` · téléchargé ${esc(relTime(d.maj_ms))}` : ""}${d.premiere_cotation_ms ? ` · première cotation : ${esc(new Date(d.premiere_cotation_ms).toLocaleDateString("fr-FR"))}` : ""}${d.rejetees ? ` · ${esc(d.rejetees)} bougie(s) incohérente(s) rejetée(s)` : ""}.</p>
-        <p class="mute">${esc(d.note || "")}</p></div>`;
+        ${(n.supports || []).map((x) => `<div class="drow"><span class="pill ok">Support</span><span>${esc(x.touches)} contacts</span><b>${prixFmt(x.prix)}</b></div>`).join("")}
+        <p class="mute">${esc(n.methode || "")}${ui.gSR.rsi !== null && ui.gSR.rsi !== undefined ? ` · RSI 14 (bougies 4 h) : ${ui.gSR.rsi.toFixed(0)}` : ""}</p></div>` : ""}
+      <div class="card"><p class="mute">Source : ${esc((d && d.source) || "Bitvavo")}. Courbe verte si le prix est au-dessus de son niveau au début de la période (ligne pointillée), rouge en dessous. Aucun point inventé : un trou dans les données reste un trou.</p></div></div>`;
   },
   async actus() {
     const [n] = await Promise.all([api("/api/actualites").catch(() => ({ disponible: false, actualites: [] })), noms()]);
@@ -1505,7 +1534,7 @@ function bindNews() {
 function bindListItems() {
   document.querySelectorAll("[data-mk-open]").forEach((b) => { b.onclick = () => { const k = b.dataset.mkOpen; if (ui.mOpen.has(k)) ui.mOpen.delete(k); else ui.mOpen.add(k); $("#mk-list").innerHTML = marketList(); bindListItems(); }; });
   document.querySelectorAll("[data-fav]").forEach((b) => { b.onclick = () => { store.set("favoris", toggleFavori(store.get("favoris", []), b.dataset.fav)); $("#mk-list").innerHTML = marketList(); bindListItems(); }; });
-  document.querySelectorAll("[data-graph]").forEach((b) => { b.onclick = () => { ui.gMk = b.dataset.graph; ui.gData = null; ui.gVue = null; go("graphique"); }; });
+  document.querySelectorAll("[data-graph]").forEach((b) => { b.onclick = () => { ui.gMk = b.dataset.graph; ui.gData = null; go("graphique"); }; });
   document.querySelectorAll("#view img.coin, #view .news-tile img").forEach((i) => !LIES.has(i) && LIES.add(i) && i.addEventListener("error", () => { i.replaceWith(Object.assign(document.createElement("span"), { className: "coin badge", textContent: "?" })); }, { once: true }));
 }
 
@@ -1761,7 +1790,7 @@ function bind() {
   bindCourbe();
   bindPosition();
   bindGraphiqueMarche();
-  if (!$("#g-chart") && !$("#pos-chart")) arreterFlux();   // plus aucun graphique affiché : flux fermé
+  if (!$("#g-chart") && !$("#pos-chart") && !$("#p-chart")) { arreterFlux(); if (ui.courbe) { ui.courbe.h.detruire(); ui.courbe = null; } }   // plus aucun graphique affiché : flux fermé
   document.querySelectorAll("[data-radar-mode]").forEach((b) => { b.onclick = () => run(() => cmd("/api/control/radar_mode", { mode: b.dataset.radarMode })); });
   bindMaj(cmd);
   bindFaceId(cmd);

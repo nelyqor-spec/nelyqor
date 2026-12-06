@@ -493,3 +493,39 @@ button.card.pf-carte { display: block; width: 100%; text-align: left; color: var
 .inv-tete .grow { flex: 1 1 auto; }
 .inv-l { flex-wrap: wrap; gap: 2px 12px; }
 .pf-archives summary { line-height: 1.4; padding: 6px 0; }
+/* PATCH 18 — largeur mobile : AUCUN élément ne peut élargir la page (cause : canvas sans taille CSS, dont la largeur
+   interne ×3 devenait la largeur affichée -> page de 900 à 72 900 px, dézoom iOS, boutons coupés, graphique vide). */
+html, body { max-width: 100%; overflow-x: hidden; }
+canvas, img, svg, video, table { max-width: 100%; }
+.view { min-width: 0; }
+/* PATCH 18 — courbe de prix (style « marché ») */
+.cr-tete { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; margin: 12px 0 2px; }
+.cr-prix { font-size: 32px; font-weight: 700; letter-spacing: -.02em; font-variant-numeric: tabular-nums; line-height: 1.15; }
+.cr-tete.petit .cr-prix { font-size: 20px; }
+.cr-var { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; font-size: 14px; font-weight: 650;
+  font-variant-numeric: tabular-nums; background: rgba(127,127,127,.12); color: var(--mute); white-space: nowrap; }
+.cr-var.up { background: var(--good-bg); color: var(--good); }
+.cr-var.down { background: var(--alert-bg); color: var(--bad); }
+.cr-etat { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 4px 0 10px; font-size: 12.5px; min-height: 32px; }
+.cr-barre { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; min-width: 0; }
+.cr-barre .segments { flex: 1 1 auto; min-width: 0; margin-bottom: 0; }
+.cr-barre .cr-fs { flex: none; font-size: 18px; width: 40px; height: 40px; }
+.cr-titre { display: flex; align-items: center; justify-content: center; gap: 8px; min-width: 0; }
+.cr-titre span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cr-sous { text-align: center; margin: -4px 0 0; font-size: 12.5px; }
+.segments { display: flex; gap: 2px; padding: 3px; border-radius: 12px; background: rgba(127,127,127,.14); overflow-x: auto;
+  scrollbar-width: none; -webkit-overflow-scrolling: touch; margin-bottom: 10px; max-width: 100%; }
+.segments::-webkit-scrollbar { display: none; }
+.segments button { flex: 1 0 auto; min-width: 44px; min-height: 34px; padding: 0 9px; border: 0; border-radius: 9px; background: transparent;
+  color: var(--mute); font: inherit; font-size: 13px; font-weight: 600; white-space: nowrap; }
+.segments button.on { background: var(--card); color: var(--text); box-shadow: 0 1px 4px rgba(0,0,0,.18); }
+.cr-wrap { position: relative; width: 100%; min-width: 0; }
+.cr-wrap canvas { display: block; width: 100%; height: 280px; touch-action: pan-y; -webkit-user-select: none; user-select: none; }
+.cr-wrap .fs-close { display: none; }
+.cr-wrap.fs { position: fixed; inset: 0; z-index: 60; background: var(--bg); padding: calc(env(safe-area-inset-top) + 52px) calc(8px + env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) calc(8px + env(safe-area-inset-left)); }
+.cr-wrap.fs canvas { height: 100%; }
+.cr-wrap.fs .fs-close { display: block; position: absolute; top: calc(env(safe-area-inset-top) + 6px); right: 12px; z-index: 61; width: 40px; height: 40px; border-radius: 50%; border: 0; background: rgba(148,163,184,.25); color: var(--text); font-size: 18px; }
+.cr-res { font-size: 12px; margin: 6px 0 0; }
+.chip-btn { border: 1px solid var(--line); background: rgba(127,127,127,.08); color: inherit; font: inherit; font-size: 12.5px; border-radius: 999px; padding: 5px 10px; min-height: 32px; }
+.chip-btn.on { border-color: var(--accent); color: var(--accent); }
+@media (max-width: 360px) { .cr-prix { font-size: 27px; } .segments button { padding: 0 7px; font-size: 12.5px; min-width: 38px; } }

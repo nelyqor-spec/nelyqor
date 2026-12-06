@@ -155,4 +155,5 @@ def test_frontend_tous_les_marches_ouvrent_un_graphique():
     js = (ROOT / "frontend" / "app.js").read_text()
     assert 'data-graph="${esc(r.market)}"' in js and "async graphique()" in js
     assert "/api/graphique/${encodeURIComponent(m)}" in js
-    assert "la dernière bougie n'est PAS le cours actuel" in js
+    # PATCH 18 : page en courbes ; l'avertissement de retard est conservé (« dernière donnée » au lieu de « bougie »)
+    assert "la dernière donnée n'est PAS le cours actuel" in js

@@ -144,6 +144,18 @@ export function DEMO(path) {
     return Promise.resolve({ marche: decodeURIComponent(path.split("/")[3].split("?")[0]), unite: u, devise: "EUR", disponible: true, bougies: bs,
       source: "DÉMONSTRATION — données fictives, aucune valeur de marché", historique_complet: true, plus_ancien_disponible: false, niveaux: { supports: [], resistances: [], methode: "démo" }, note: "Mode démonstration." });
   }
+  if (path.startsWith("/api/courbe/")) { // PATCH 18 : courbe DÉMO explicitement étiquetée (aucune donnée de marché)
+    const q = new URLSearchParams(path.split("?")[1] || ""), per = q.get("periode") || "24h";
+    const duree = { "1m": 6e4, "5m": 3e5, "15m": 9e5, "1h": 36e5, "4h": 144e5, "24h": 864e5, "7j": 6048e5, "30j": 2592e6, "90j": 7776e6, "1a": 31536e6, tout: 15768e7 }[per] || 864e5;
+    const mk = decodeURIComponent(path.split("/")[3].split("?")[0]), ref = mk === "BTC-EUR" ? 85400 : mk === "ETH-EUR" ? 3214.8 : 100;
+    const n = 200, fin = Date.now(), debut = fin - duree, pts = [];
+    for (let i = 0; i <= n; i++) pts.push([Math.round(debut + (i * duree) / n), +(ref * (0.985 + 0.012 * Math.sin(i / 17) + i / 8000)).toFixed(4)]);
+    const base = pts[0][1], der = pts[n][1];
+    return Promise.resolve({ marche: decodeURIComponent(path.split("/")[3].split("?")[0]), periode: per, disponible: true, points: pts, queue: null,
+      resolution: "1m", resolution_libelle: "démonstration", trace: "ligne", unite_direct: "1m", pas_ms: 6e4, duree_ms: duree, debut_ms: debut, fin_ms: fin,
+      couverture_complete: true, debut_donnees_ms: debut, base, dernier: der, dernier_ms: fin, variation_eur: der - base, variation_pct: (der / base - 1) * 100,
+      source: "DÉMONSTRATION — données fictives, aucune valeur de marché" });
+  }
   if (path.startsWith("/api/robot/piliers/")) return Promise.resolve(structuredClone(PIL));
   if (path.startsWith("/api/control/")) return Promise.resolve({ ok: false, reasons: ["mode démo : aucune commande n'est envoyée"] });
   if (path.startsWith("/api/compte/")) return Promise.reject(new Error("mode démo : aucun réglage de sécurité n'est modifié"));

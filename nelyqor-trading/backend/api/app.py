@@ -463,13 +463,43 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         return servir(Magasin(os.environ.get("NELYQOR_GRAPHIQUES_DIR", "/graphiques")),
                       Path(os.environ.get("NELYQOR_GRAPHIQUES_DEMANDES", "/graphiques_demandes")), market, unite, fin, n)
 
+    courbes_cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+    demandes_faites: dict[str, float] = {}
+
+    @app.get("/api/courbe/{market}")
+    def courbe_marche(market: str, periode: str = "24h", _: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 18 — courbe de prix (affichage) de N'IMPORTE QUEL marché EUR : 11 périodes, résolution adaptée
+        (transactions, bougies 1 min… 1 jour), points réels uniquement. Lecture seule ; mémoire courte partagée entre
+        utilisateurs (1 s pour les périodes courtes, 5 s au-delà) pour ne pas surcharger le serveur."""
+        from ..graphiques.courbe import PERIODES, construire
+        from ..graphiques.lecture import demander
+
+        if not re.fullmatch(r"[A-Z0-9]{1,15}-EUR", market) or periode not in PERIODES:
+            raise HTTPException(400, "paramètre invalide")
+        racine = os.environ.get("NELYQOR_GRAPHIQUES_DIR", "/graphiques")
+        mono = time.monotonic()
+        if mono - demandes_faites.get(market, -1e9) >= 60:     # marché consulté : passe en direct (au plus 1/min)
+            demander(Path(os.environ.get("NELYQOR_GRAPHIQUES_DEMANDES", "/graphiques_demandes")), market)
+            demandes_faites[market] = mono
+        c = courbes_cache.get((market, periode))
+        if c and c[0] > mono:
+            return c[1]
+        r = construire(racine, market, periode)
+        ttl = 1.0 if PERIODES[periode][1] in ("transactions", "1m", "5m") else 5.0
+        if len(courbes_cache) > 512:
+            courbes_cache.clear()
+        courbes_cache[(market, periode)] = (mono + ttl, r)
+        return r
+
     @app.websocket("/api/direct/{market}")
-    async def graphique_direct(ws: WebSocket, market: str, unite: str = "15m") -> None:
+    async def graphique_direct(ws: WebSocket, market: str, unite: str = "15m", transactions: int = 0,
+                              depuis: int = 0) -> None:
         """V2026.12 — graphique en TEMPS RÉEL : prix et bougie en formation poussés dès qu'ils changent (lus, en
         LECTURE SEULE, dans le volume du service `graphiques`, alimenté par le WebSocket public de Bitvavo).
         Session obligatoire (cookie), même origine obligatoire (anti-détournement), session revérifiée chaque 30 s."""
         from urllib.parse import urlsplit
 
+        from ..graphiques.courbe import transactions_depuis
         from ..graphiques.direct import DUREES_MS, lire, message_client
         from ..graphiques.lecture import demander
 
@@ -487,6 +517,8 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         demandes = Path(os.environ.get("NELYQOR_GRAPHIQUES_DEMANDES", "/graphiques_demandes"))
         demander(demandes, market)                    # ce marché passe en direct (bougies en formation)
         chemin = Path(racine) / market / "direct.json"
+        chemin_tx = Path(racine) / market / "transactions.json"
+        depuis_tx = max(0, int(depuis))                # transactions déjà affichées par l'application
         vu, dernier_envoi, derniere_session, derniere_demande = -1.0, 0.0, time.monotonic(), time.monotonic()
         intervalle = float(os.environ.get("NELYQOR_DIRECT_INTERVALLE_S", "0.25"))
         try:
@@ -504,9 +536,20 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                     mt = chemin.stat().st_mtime
                 except OSError:
                     mt = 0.0
+                if transactions:                                   # PATCH 18 : chaque transaction (courbes)
+                    try:
+                        mt += chemin_tx.stat().st_mtime
+                    except OSError:
+                        pass
                 if mt != vu or mono - dernier_envoi >= 15:         # changement, ou signe de vie toutes les 15 s
                     vu, dernier_envoi = mt, mono
-                    await ws.send_json(message_client(lire(racine, market), unite, int(time.time() * 1000)))
+                    msg = message_client(lire(racine, market), unite, int(time.time() * 1000))
+                    if transactions:
+                        tx, couv = transactions_depuis(racine, market, depuis_tx)
+                        msg["transactions"], msg["couverture_ms"] = tx, couv
+                        if tx:
+                            depuis_tx = int(tx[-1][0])
+                    await ws.send_json(msg)
                 await asyncio.sleep(intervalle)
         except (WebSocketDisconnect, RuntimeError):
             return
