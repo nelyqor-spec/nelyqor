@@ -61,6 +61,10 @@ class Regles:
     #  - « securise_suiveur » : les deux.
     activation_atr: float = 1.5
     securisation_atr: float = 1.5
+    # PATCH 19 — stop INITIAL (recherche) : « atr » = clôture du signal − stop_atr × ATR (règle du moteur) ; « structure »
+    # = plus bas des `structure_n` dernières bougies − 0,5 ATR, borné entre 1 et 4 ATR sous la clôture du signal
+    stop_mode: str = "atr"
+    structure_n: int = 10
 
     def degradees(self) -> Regles:
         """Conditions d'exécution DÉGRADÉES (robustesse) : frais ×1,6, écart ×3, glissement ×3, latence +1."""
@@ -127,7 +131,7 @@ def simuler(df: pd.DataFrame, sig: Signals, r: Regles, debut: int = 0, fin: int 
             break
         if compteurs is not None:
             compteurs["signaux"] = compteurs.get("signaux", 0) + 1
-        stop = stop_initial = c[i] - r.stop_atr * a[i]
+        stop = stop_initial = stop_depart(c, lo, a, i, r)
         frais_e = r.frais
         entree_ouverture = True
         debut_attente = e
@@ -247,6 +251,14 @@ def simuler(df: pd.DataFrame, sig: Signals, r: Regles, debut: int = 0, fin: int 
         arme = (not r.renouvellement) or bool((~sig.entry[i + 1:min(j, n - 1) + 1]).any())
         i = j
     return out
+
+
+def stop_depart(c: np.ndarray, lo: np.ndarray, a: np.ndarray, i: int, r: Regles) -> float:
+    """Stop initial connu à la clôture du signal i (aucune donnée future)."""
+    if r.stop_mode == "structure":
+        bas = float(np.nanmin(lo[max(0, i - r.structure_n + 1): i + 1])) - 0.5 * float(a[i])
+        return float(min(c[i] - a[i], max(c[i] - 4 * a[i], bas)))
+    return float(c[i] - r.stop_atr * a[i])
 
 
 def prix_de_revient(px_e: float, frais_e: float, r: Regles) -> float:

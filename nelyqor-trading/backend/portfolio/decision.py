@@ -177,16 +177,22 @@ def budget_risque_arrondi(outcomes_net: np.ndarray, equity: Decimal, plafond_eur
     return (equity * D(str(round(f_ok, 8)))).quantize(D("0.01"), rounding="ROUND_DOWN")
 
 
-def objectifs_prix(net: np.ndarray, last: float) -> dict[str, Any] | None:
+def objectifs_prix(net: np.ndarray, last: float, cout_rt: float = 0.0) -> dict[str, Any] | None:
     """PATCH 3 — objectifs et potentiel APRÈS FRAIS tirés des issues passées de la même stratégie sur la même crypto :
     pessimiste (10e centile), médian, favorable (75e centile), en rendement net et en prix. Constat statistique, pas
-    une promesse ; n'intervient dans aucune règle d'achat."""
+    une promesse ; n'intervient dans aucune règle d'achat.
+    PATCH 19 — défaut corrigé : les rendements sont NETS (frais, écart et glissement des deux ordres déduits) ; le prix
+    correspondant était calculé comme s'ils étaient bruts (dernier × (1 + net)), puis l'application déduisait encore
+    les frais de vente : l'objectif affiché était sous-estimé d'environ un coût aller-retour (cas BCH : +0,10 % affiché).
+    Prix du marché pour lequel le résultat NET vaut q : dernier × (1 + q) × (1 + coût aller-retour)."""
     if len(net) < 10 or last <= 0:
         return None
     q10, q50, q75 = (float(np.quantile(net, q)) for q in (0.10, 0.50, 0.75))
+    k = 1 + max(0.0, cout_rt)
     return {"n": int(len(net)), "pessimiste": round(q10, 5), "median": round(q50, 5), "favorable": round(q75, 5),
-            "prix_pessimiste": round(last * (1 + q10), 8), "prix_median": round(last * (1 + q50), 8),
-            "prix_favorable": round(last * (1 + q75), 8), "part_gagnante": round(float(np.mean(net > 0)), 3),
+            "prix_pessimiste": round(last * (1 + q10) * k, 8), "prix_median": round(last * (1 + q50) * k, 8),
+            "prix_favorable": round(last * (1 + q75) * k, 8), "part_gagnante": round(float(np.mean(net > 0)), 3),
+            "formule": 2, "cout_aller_retour": round(cout_rt, 6),
             "note": "issues nettes de frais des cycles complets passés (entrée, stop, invalidation, durée)"}
 
 
@@ -279,7 +285,7 @@ class DecisionEngine:
             se = sd / np.sqrt(max(n, 1))
             edge_low = mean - k * se  # borne basse prudente de l'espérance nette
             uncertainty = float(np.clip(se / max(abs(mean), 1e-4), 0, 1)) if n >= 5 else 1.0
-            objectifs = objectifs_prix(net, float(c[-1]))
+            objectifs = objectifs_prix(net, float(c[-1]), rt_cost)
             if objectifs:
                 objectifs["note"] = "issues nettes de frais des cycles complets passés (entrée, stop, invalidation, durée)"
             est = estimer(net, k)

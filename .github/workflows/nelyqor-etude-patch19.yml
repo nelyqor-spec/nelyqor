@@ -10,6 +10,8 @@ on:
     paths:
       - "nelyqor-trading/scripts/etude_patch19.py"
       - "nelyqor-trading/backend/strategies/cycle.py"
+      - "nelyqor-trading/backend/strategies/bollinger.py"
+      - "nelyqor-trading/scripts/etude_bollinger.py"
       - ".github/workflows/nelyqor-etude-patch19.yml"
 
 permissions:
@@ -40,6 +42,8 @@ jobs:
           python scripts/download_candles.py --report --interval 1h > ../couverture_1h.json || true
       - name: Étude (protocole figé)
         run: python scripts/etude_patch19.py --out ../etude_patch19.json | tee ../etude_patch19.txt
+      - name: Backtest Bollinger expérimental contre les règles actuelles (protocole figé)
+        run: python scripts/etude_bollinger.py --out ../etude_bollinger.json | tee ../etude_bollinger.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -47,5 +51,7 @@ jobs:
           path: |
             etude_patch19.json
             etude_patch19.txt
+            etude_bollinger.json
+            etude_bollinger.txt
             couverture_1h.json
           retention-days: 30
