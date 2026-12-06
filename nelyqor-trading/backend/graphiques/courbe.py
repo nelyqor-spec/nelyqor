@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +33,11 @@ LIBELLES = {"transactions": "chaque transaction", "1m": "bougies 1 min", "5m": "
             "15m": "bougies 15 min", "1h": "bougies 1 h", "4h": "bougies 4 h", "1d": "bougies 1 jour"}
 MAX_POINTS_TRANSACTIONS = 5000
 
-_CACHE_JSON: dict[str, tuple[tuple[int, int], Any]] = {}
+# Mémoire BORNÉE en octets (moins récemment utilisés évincés) : l'API est limitée à 300 Mo ; un fichier annuel de
+# bougies 15 min pèse ~1,6 Mo sur disque (~3,5 Mo une fois lu). Budget : 6 Mo de fichiers (≈ 15 Mo en mémoire).
+CACHE_OCTETS_MAX = 6_000_000
+_CACHE_JSON: OrderedDict[str, tuple[tuple[int, int], Any]] = OrderedDict()
+_cache_octets = [0]
 
 
 def _json(p: Path) -> Any:
@@ -41,17 +46,24 @@ def _json(p: Path) -> Any:
         st = p.stat()
     except OSError:
         return None
-    cle = (st.st_mtime_ns, st.st_size)
-    c = _CACHE_JSON.get(str(p))
+    cle, k = (st.st_mtime_ns, st.st_size), str(p)
+    c = _CACHE_JSON.get(k)
     if c and c[0] == cle:
+        _CACHE_JSON.move_to_end(k)
         return c[1]
     try:
         v = json.loads(p.read_text())
     except (OSError, ValueError):
         return None
-    if len(_CACHE_JSON) > 256:
-        _CACHE_JSON.clear()
-    _CACHE_JSON[str(p)] = (cle, v)
+    if c:
+        _cache_octets[0] -= c[0][1]
+        del _CACHE_JSON[k]
+    if st.st_size <= CACHE_OCTETS_MAX // 2:
+        _CACHE_JSON[k] = (cle, v)
+        _cache_octets[0] += st.st_size
+        while _cache_octets[0] > CACHE_OCTETS_MAX and _CACHE_JSON:
+            _, (ancienne, _v) = _CACHE_JSON.popitem(last=False)
+            _cache_octets[0] -= ancienne[1]
     return v
 
 
