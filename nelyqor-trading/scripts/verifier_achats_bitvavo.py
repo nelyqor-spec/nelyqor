@@ -181,6 +181,7 @@ async def principal(a: argparse.Namespace) -> int:
                 "capital": {"valeur": round(float(eq), 2), "investi_pct": round(float(expo / eq * 100), 2),
                             "tresorerie": round(float(cash), 2),
                             "disponible_apres_reserve": round(float(cash - eq * eng.limits.min_reserve_fraction), 2)},
+                "duree_decision_s": round(int(hb.get("duree_decide_ms") or 0) / 1000, 1),
                 "erreurs_isolees": hb.get("erreurs_isolees"), "guardian": eng.guardian.state.value})
             if eng.cycles_decision != n0 + 1:
                 res["anomalies"].append(f"cycle {i + 1} : la décision d'achat n'a PAS été exécutée")
@@ -192,8 +193,11 @@ async def principal(a: argparse.Namespace) -> int:
         eng._check = orig_check  # type: ignore[method-assign]
         # ---------------- même décision sous les 4 profils (lecture seule)
         profils = {}
+        from backend.strategies.cycle import seuil_tests_multiples
+        seuil = seuil_tests_multiples(max(1, len(eng.decider.strategies) * len(eng.states)))
         for nom in P.ORDER:
             pr = P.PROFILS[nom]
+            await eng.refresh_tickers()                          # prix frais pour chaque profil (sinon : inéligibles)
             led = eng._ledger("simulation")
             px = eng.prices_eur()
             eq, cash = led.value_eur(px), led.s.cash.get("EUR", D(0))
@@ -209,7 +213,7 @@ async def principal(a: argparse.Namespace) -> int:
                     props = eng.decider.evaluate_entry(st.info, st, df, eq, cash, eng._exposure("simulation", px),
                                                        held.get(mk), D(0) if eng.paper is None or mk not in eng.paper.books
                                                        else eng.paper.books[mk].depth_quote("asks", D(50)),
-                                                       profil=pr, seuil_t=None)
+                                                       profil=pr, seuil_t=seuil)
                 except Exception as e:  # noqa: BLE001
                     c[f"ERREUR {type(e).__name__}"] += 1
                     continue
@@ -218,7 +222,8 @@ async def principal(a: argparse.Namespace) -> int:
                         achats.append({"marche": mk, "strategie": p.strategy, "montant": str(p.amount_quote)})
                     else:
                         c[categorie((p.reasons or ["?"])[-1])] += 1
-            profils[nom] = {"achats_proposes": achats[:10], "n_achats": len(achats), "motifs": c.most_common(8)}
+            profils[nom] = {"achats_proposes": achats[:10], "n_achats": len(achats), "motifs": c.most_common(8),
+                            "marches_evalues": sum(c.values()) + len(achats), "seuil_t_corrige": round(seuil, 2)}
         res["profils_lecture_seule"] = profils
         # ---------------- test complet de VENTE + historique affiché
         # achat dédié de 15 € sur le marché le plus liquide (les positions de ≈ 5 € peuvent passer sous le minimum de

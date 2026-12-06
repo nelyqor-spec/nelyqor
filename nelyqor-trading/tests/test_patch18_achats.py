@@ -202,3 +202,46 @@ def test_panne_generale_distinguee_d_une_erreur_de_marche():
     assert erreur_generale(BitvavoError(403, 105, "banni temporairement"))
     assert not erreur_generale(BitvavoError(404, 205, "market not found"))
     assert not erreur_generale(ValueError("réponse inattendue"))
+
+
+async def test_analyse_longue_les_prix_sont_relus_avant_les_achats(tmp_path):
+    """Analyse de tous les marchés plus longue que le seuil de fraîcheur (15 s) : avant, CHAQUE achat trouvé était refusé
+    (« donnée périmée ») ; les carnets sont maintenant relus juste avant de soumettre. Seuil du Guardian inchangé."""
+    clock = FakeClock(1_770_000_000_000)
+    eng, db = make_engine(tmp_path, clock)
+    await eng.step()
+    assert eng.limits.max_stale_ms == 15_000
+    base = _proposition_achat({"BTC-EUR", "ETH-EUR"}, [])
+
+    def lente(m: Any, *a: Any, **k: Any) -> list[Proposal]:
+        clock.advance(10_000)                                # 10 s d'analyse par marché (serveur chargé)
+        return base(m, *a, **k)
+
+    eng.decider.evaluate_entry = lente                       # type: ignore[method-assign]
+    clock.advance(61_000)
+    await eng.refresh_tickers()
+    await eng.decide()
+    rows = db.q("SELECT market, accepted, reasons FROM decisions WHERE hypothetical=0 AND action='acheter'")
+    assert len(rows) == 2 and all(r["accepted"] == 1 for r in rows), [dict(r) for r in rows]
+    assert eng.duree_decide_ms >= 0
+
+
+async def test_relecture_des_prix_en_echec_aucun_achat_sur_donnees_perimees(tmp_path):
+    clock = FakeClock(1_770_000_000_000)
+    eng, db = make_engine(tmp_path, clock)
+    await eng.step()
+    base = _proposition_achat({"BTC-EUR"}, [])
+
+    def lente(m: Any, *a: Any, **k: Any) -> list[Proposal]:
+        clock.advance(20_000)
+        eng.rest.fail = True                                 # Bitvavo injoignable pendant l'analyse
+        return base(m, *a, **k)
+
+    eng.decider.evaluate_entry = lente                       # type: ignore[method-assign]
+    clock.advance(61_000)
+    await eng.refresh_tickers()
+    await eng.decide()
+    rows = db.q("SELECT accepted, reasons FROM decisions WHERE hypothetical=0 AND action='acheter'")
+    assert rows and all(r["accepted"] == 0 for r in rows)
+    assert all("donnée périmée" in r["reasons"] for r in rows)
+    assert db.one("SELECT COUNT(*) n FROM fills WHERE side='buy'")["n"] == 0

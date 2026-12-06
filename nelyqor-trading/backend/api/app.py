@@ -1076,6 +1076,8 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                   "derniere_decision_age_s": round((now - int(hbd["dernier_decide_ms"])) / 1000, 1)
                   if hbd.get("dernier_decide_ms") else None,
                   "cycles_decision": hbd.get("cycles_decision"),
+                  "duree_derniere_decision_s": round(int(hbd["duree_decide_ms"]) / 1000, 1)
+                  if hbd.get("duree_decide_ms") is not None else None,
                   "erreurs_isolees": {k: [str(x)[:40] for x in (hbd.get("erreurs_isolees") or {}).get(k, [])][:20]
                                       for k in ("positions", "analyse")},
                   "disque": {k: (hbd.get("disque") or {}).get(k) for k in ("niveau", "libre_mo", "ecritures_suspendues")}}

@@ -1756,6 +1756,7 @@ function diagnosticHtml(d) {
     ${ligne("Dernière erreur", m.derniere_erreur ? `${m.derniere_erreur.type} · ${m.derniere_erreur.date}` : "aucune", m.derniere_erreur ? "warn" : "good")}
     ${m.bougies_non_relues ? ligne("Relectures de bougies en échec (depuis le démarrage)", m.bougies_non_relues, "warn") : ""}
     ${ligne("Dernière décision d'achat évaluée", m.derniere_decision_age_s == null ? "aucune depuis le démarrage" : `il y a ${s(m.derniere_decision_age_s)}`, m.derniere_decision_age_s == null || m.derniere_decision_age_s > 300 ? "bad" : "good")}
+    ${m.duree_derniere_decision_s != null ? ligne("Durée de la dernière décision", s(m.duree_derniere_decision_s)) : ""}
     ${(m.erreurs_isolees?.positions || []).length ? ligne("Positions en erreur (gestion)", m.erreurs_isolees.positions.join(", "), "warn") : ""}
     ${(m.erreurs_isolees?.analyse || []).length ? ligne("Marchés non analysés (erreur)", m.erreurs_isolees.analyse.join(", "), "warn") : ""}
     ${ligne("Disque du moteur", m.disque && m.disque.niveau ? `${m.disque.niveau} · ${m.disque.libre_mo ?? "?"} Mo libres` : "—", m.disque && m.disque.ecritures_suspendues ? "bad" : "")}

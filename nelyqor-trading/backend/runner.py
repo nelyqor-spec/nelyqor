@@ -231,6 +231,7 @@ class Engine:
         self.erreurs_isolees: dict[str, Any] = {"positions": {}, "analyse": {}, "ms": 0}
         self.cycles_decision = 0  # PATCH 18 (P0) : cycles de décision RÉELLEMENT exécutés (preuve que decide tourne)
         self.dernier_decide_ms = 0
+        self.duree_decide_ms = 0  # PATCH 18 (P0) : durée du dernier cycle de décision (analyse + classement + soumissions)
         self.last_snapshot_ms = 0
         self.last_fee_refresh_ms = 0
         self.clock_skew_ms = 0  # heure de l'échange − heure locale (D2) ; 0 tant que non mesuré
@@ -2142,6 +2143,7 @@ class Engine:
         from .strategies.cycle import seuil_tests_multiples
         seuil_t = seuil_tests_multiples(max(1, len(self.decider.strategies) * len(self.states)))
         derniers_achats = dict(self.db.kv_get(f"derniers_achats_{mode}", {}) or {})
+        t_decide = time.monotonic()
         candidats: list[dict[str, Any]] = []
         analyse_echec: dict[str, str] = {}
         for mk, st in self.states.items():
@@ -2220,6 +2222,19 @@ class Engine:
             if b is None or rang_opportunite(c["p"]) > rang_opportunite(b["p"]):
                 meilleur[c["market"]] = c
         ordre = sorted(meilleur.values(), key=lambda c: rang_opportunite(c["p"]), reverse=True)
+        if ordre and self.clock.now_ms() - self._carnets_lus_ms > PRICES_DURING_LONG_WORK_MS:
+            # PATCH 18 (P0) : depuis le classement (PATCH 16), les achats sont soumis APRÈS l'analyse de TOUS les marchés.
+            # Mesuré sur données réelles : 14 à 20 s par cycle (434 marchés, 175 éligibles), davantage sur un serveur
+            # chargé. Au-delà de 15 s, CHAQUE achat trouvé était refusé par le Guardian (« donnée périmée ») alors que
+            # les ventes, qui tolèrent 120 s, continuaient. Les carnets sont RELUS juste avant de soumettre : le seuil
+            # de fraîcheur du Guardian est inchangé ; si la relecture échoue, les achats restent refusés.
+            try:
+                await self.refresh_tickers()
+            except Exception as e:  # noqa: BLE001
+                self._echec_carnets = True
+                log.warning("carnets non relus avant les achats : achats refusés ce cycle",
+                            extra={"data": {"err": type(e).__name__}})
+            px = self.prices_eur()
         for rang, c in enumerate(ordre, 1):
             mk, st, p, ent = c["market"], c["st"], c["p"], c["ent"]
             p.details["rang_classement"] = rang
@@ -2267,6 +2282,7 @@ class Engine:
         self.erreurs_isolees["analyse"] = analyse_echec
         self.cycles_decision += 1
         self.dernier_decide_ms = now
+        self.duree_decide_ms = int((time.monotonic() - t_decide) * 1000)
         self.last_decision_ms = now
         self._publish_explanation(mode, now, scanner, entrees, equity, px)
 
@@ -2636,6 +2652,7 @@ class Engine:
                                             # PATCH 18 (P0) : preuve que la décision tourne + erreurs isolées
                                             "cycles_decision": self.cycles_decision,
                                             "dernier_decide_ms": self.dernier_decide_ms,
+                                            "duree_decide_ms": self.duree_decide_ms,
                                             "erreurs_isolees": {"positions": sorted(self.erreurs_isolees["positions"]),
                                                                 "analyse": sorted(self.erreurs_isolees["analyse"])},
                                             "real_exec": self.real_exec is not None,
