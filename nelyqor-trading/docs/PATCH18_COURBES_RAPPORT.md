@@ -127,7 +127,7 @@ contrôle les points suivants :
 - changements rapides de période ;
 - ressources consommées (CPU, mémoire, taille des fichiers).
 
-Résultats : voir la section 7 (renseignée après l'exécution de la CI).
+Résultats : voir la section 7.
 
 ### 5.3 Tests automatiques
 
@@ -156,3 +156,29 @@ Résultats : voir la section 7 (renseignée après l'exécution de la CI).
 - Banc et vérifications :
   - `scripts/banc_flux_direct.py`, `scripts/scenarios_courbes.cjs`, `scripts/verifier_courbes_bitvavo.py` ;
   - `.github/workflows/nelyqor-courbes-bitvavo.yml`.
+
+## 7. Résultats contre le vrai Bitvavo (CI GitHub, 6 décembre 2026)
+
+Exécution `nelyqor-courbes-bitvavo` sur le commit 6d57fa5 : **COURBES DEMONTREES, 0 anomalie**.
+Marchés : BTC-EUR, ETH-EUR, SOL-EUR (très liquides) et SQD-EUR (peu liquide).
+
+| Contrôle | Résultat |
+|---|---|
+| 11 périodes × 4 marchés (44 courbes) | toutes valides, toutes entièrement couvertes, aucune en retard |
+| Résolution | transactions (1/5/15 min), 1 min (1 h, 4 h), 5 min (24 h), 15 min (7 j), 1 h (30 j), 4 h (90 j), 1 jour (1 an, tout) |
+| Points BTC-EUR | 1 min : 63 · 5 min : 323 · 15 min : 1 137 · 24 h : 289 · tout : 2 830 |
+| Marché peu liquide (SQD-EUR) | 2 points sur 1 min, 11 sur 1 h : Bitvavo ne publie pas de bougie sans transaction, aucun point n'est inventé |
+| Dernier prix de la courbe vs ticker Bitvavo | BTC 0,007 % · ETH 0,008 % · SOL 0,023 % · SQD 0,000 % |
+| Temps réel (WebSocket de l'API, 30 s, BTC-EUR) | 24 transactions poussées, 11 prix distincts, ordre croissant, 0 doublon |
+| Lecture d'une courbe par l'API | 4 à 31 ms (première lecture), changements rapides : médiane 4,5 ms, p95 6,3 ms, max 9 ms |
+| Ressources (service graphiques + API, même processus, 185 s) | CPU moyen 8,6 % (dont remplissage initial de l'historique), mémoire max 106 Mo, fichiers 3,1 Mo, `transactions.json` 0,5 à 39 Ko |
+
+## 8. Mémoire de l'API
+
+- Courbes : lecture des fichiers mémorisée dans une limite de **6 Mo** (les plus anciennes sont oubliées en premier ;
+  un fichier de plus de 3 Mo n'est jamais gardé). Avant cette limite, les fichiers annuels 15 min / 1 h pesaient
+  environ 11 Mo par marché, sans borne. Mesuré après la limite : environ 37 Mo pour 4 marchés × 11 périodes.
+- Banc, 6 utilisateurs en direct : CPU de l'API 0,7 %.
+- Constat **antérieur au patch 18, non corrigé** (hors périmètre, aucune modification sans votre accord) :
+  l'appel `/api/laboratoire` augmente à lui seul la mémoire de l'API d'environ 76 Mo. Toutes les autres routes
+  ajoutent 0 à 1 Mo.
