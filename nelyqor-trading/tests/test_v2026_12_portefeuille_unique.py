@@ -95,3 +95,47 @@ def test_numero_de_version_officielle(api):
     assert VERSION == "2026.12.0" and c.get("/api/health").json()["version"] == VERSION
     assert 'version = "2026.12.0"' in (ROOT / "pyproject.toml").read_text()
     assert (ROOT / "docs" / "VERSION_2026_12.md").exists()
+
+
+@pytest.mark.skipif(__import__("shutil").which("openssl") is None, reason="openssl requis")
+def test_sauvegarde_et_restauration_des_portefeuilles_experimentaux(tmp_path):
+    import os
+    import sqlite3
+    import subprocess
+
+    from backend.storage.db import Database
+
+    def sh(script, env, *a):
+        return subprocess.run(["bash", str(ROOT / "scripts" / script), *a], env={**os.environ, **env},
+                              capture_output=True, text=True, timeout=120)
+    vol = tmp_path / "volumes"
+    eng_d, st_d, es_d = (vol / f"nelyqor_{v}" / "_data" for v in ("engine_data", "engine_state", "essai_data"))
+    for d in (eng_d, st_d, es_d / "bras" / "M1_100"):
+        d.mkdir(parents=True)
+    Database(eng_d / "engine.db").close()
+    (st_d / "etat_moteur.json").write_text("{}")
+    b = sqlite3.connect(es_d / "bras" / "M1_100" / "essai.db")
+    b.execute("PRAGMA journal_mode=WAL")
+    b.execute("CREATE TABLE fills(v)")
+    b.execute("INSERT INTO fills VALUES ('achat-1')")
+    b.commit()                                     # base OUVERTE en WAL (service en marche) : copie cohérente exigée
+    (es_d / "etat.json").write_text('{"bras": []}')
+    pw = tmp_path / "pass"
+    pw.write_text("phrase-de-test-factice")
+    env = {"NELYQOR_VOLUMES_DIR": str(vol), "NELYQOR_BACKUP_PASS_FILE": str(pw), "NELYQOR_RESTORE_OWNER": "-"}
+    dest = tmp_path / "bk"
+    r = sh("backup.sh", env, str(dest))
+    assert r.returncode == 0, r.stderr
+    assert len(list(dest.glob("essai-*.tar.enc"))) == 1 and len(list(dest.glob("essai-*.tar.enc.hmac"))) == 1
+    b.close()
+    (es_d / "bras" / "M1_100" / "essai.db").unlink()                         # perte des données d'essai
+    r = sh("restore.sh", env, str(next(dest.glob("engine-*.db.enc"))))
+    assert r.returncode == 0, r.stderr
+    c = sqlite3.connect(es_d / "bras" / "M1_100" / "essai.db")
+    assert c.execute("SELECT v FROM fills").fetchall() == [("achat-1",)]
+    assert (es_d / "etat.json").exists() and list(vol.glob("nelyqor_essai_data/essai-avant-restauration.*.tar"))
+    # sans volume d'essai : la sauvegarde du moteur reste valable (facultatif, jamais bloquant)
+    import shutil
+    shutil.rmtree(es_d)
+    r = sh("backup.sh", env, str(tmp_path / "bk2"))
+    assert r.returncode == 0 and not list((tmp_path / "bk2").glob("essai-*"))

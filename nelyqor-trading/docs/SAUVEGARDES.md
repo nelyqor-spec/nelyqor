@@ -13,6 +13,8 @@ Chaque nuit à 03:17 (`nelyqor-backup.timer`), le serveur fait une sauvegarde co
 - son magasin d'état signé ;
 - l'audit de l'API, qui contient aussi les appareils connectés et la double authentification ;
 - l'autorité TLS interne, si vous l'utilisez.
+- depuis la version 2026.12, les portefeuilles expérimentaux du moteur d'essai (facultatif : un échec ici n'invalide
+  jamais la sauvegarde du moteur). Les historiques des graphiques, publics et retéléchargeables, ne sont pas sauvegardés.
 
 Chaque fichier est :
 1. **chiffré** (AES-256, phrase `secrets/backup_passphrase`) ;

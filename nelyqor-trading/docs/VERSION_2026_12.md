@@ -70,11 +70,25 @@ Les clés d'accès WebAuthn permettent d'installer une mise à jour ou de reveni
 - Les actualités ne sont pas branchées aux décisions actives.
 - Les fichiers figés (`backend/research/*`, `backend/events/*`, `strategies/base.py`, etc.) ne sont pas modifiés.
 
-## 4. Limites connues
+## 4. Compatibilité, données, sauvegardes et retour arrière (vérification finale)
+
+| Point | Vérification | Résultat |
+|---|---|---|
+| Schéma de la base du moteur | Base créée par la version en service (`main`), ouverte par 2026.12.0, rouverte par `main` (retour arrière), puis de nouveau par 2026.12.0 | Aucune table ajoutée ni perdue ; transactions identiques ; position, stop actif unique et trésorerie conservés ; aucune clé d'état ni connaissance perdue |
+| Comptes et sessions (`api.db`) | Même aller-retour | Session existante toujours valide dans les deux sens, aucune reconnexion nécessaire |
+| Agent de mise à jour de l'hôte | Syntaxe Python 3.11 (Debian 12) et import en mode isolé | Compatible ; Face ID vérifiable sans bibliothèque supplémentaire (Python pur) |
+| Dépendances | `requirements.lock` fige désormais aussi les dépendances de Face ID (`cbor2`, `cryptography`, `pyOpenSSL`, `pyasn1`…) | Construction reproductible sur le serveur |
+| Sauvegardes | Les portefeuilles expérimentaux sont ajoutés (copie SQLite cohérente, chiffrée, authentifiée, restaurée seulement si le service `essai` est arrêté, copie de sécurité préalable) ; facultatif, jamais bloquant | Test de sauvegarde et de restauration |
+| Retour arrière | `scripts/mise_a_jour.sh --revenir` : la version précédente relit les données de la nouvelle ; les nouveaux volumes restent sur le disque | Vérifié (aller-retour ci-dessus) |
+| Drapeau du réel | `compose.yaml` : uniquement `${NELYQOR_REAL_TRADING_ALLOWED:-false}` (condition exigée par `mise_a_jour.sh`) | Conforme |
+
+Procédure d'installation pas à pas : **`docs/INSTALLATION_2026_12.md`**.
+
+## 5. Limites connues
 - Une simulation n'est pas un résultat réel. Aucune méthode n'est démontrée rentable.
 - Les graphiques en direct dépendent du WebSocket public de Bitvavo. Sans flux, l'application l'indique (« Différé ») et garde les bougies clôturées.
 - L'iPhone suspend les WebSocket en arrière-plan ; la reconnexion a lieu au retour au premier plan.
 - Le service `essai` n'est démarré sur le serveur qu'au déploiement, après votre accord.
 
-## 5. Contrôles
+## 6. Contrôles
 Voir le rapport de livraison (suite complète, ruff, mypy, CI `nelyqor-trading`, `nelyqor-deploy-check`, `nelyqor-incident-check`, `nelyqor-essai-direct`).
