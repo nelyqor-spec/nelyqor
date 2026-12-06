@@ -1,13 +1,13 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261206-2";
-import { ICON, LOGO } from "./icons.js?v=20261206-2";
-import { signCommand } from "./sig.js?v=20261206-2";
-import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261206-2";
-import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261206-2";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios } from "./position.js?v=20261206-2";
-import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261206-2";
-import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261206-2";
+import { DEMO } from "./demo.js?v=20261206-17";
+import { ICON, LOGO } from "./icons.js?v=20261206-17";
+import { signCommand } from "./sig.js?v=20261206-17";
+import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261206-17";
+import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261206-17";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios } from "./position.js?v=20261206-17";
+import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261206-17";
+import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261206-17";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1332,7 +1332,8 @@ const views = {
       <div class="row"><span>Bornes immuables (sha256)</span><span class="mute">${esc((st.hard_limits_sha256 || "").slice(0, 12))}</span></div>
       <div class="row"><span>Paramètres</span><span class="mute">${esc(st.version_parametres)}</span></div>
       <div class="row"><span>Disque libre</span><span>${esc(st.serveur?.disque_libre_go)} Go</span></div>
-      <div class="row"><span>Charge CPU</span><span>${esc(st.serveur?.charge?.toFixed?.(2))}</span></div></div>
+      <div class="row"><span>Charge CPU</span><span>${esc(st.serveur?.charge?.toFixed?.(2))}</span></div>
+      <button class="btn" id="btn-diag">${ICON.info.replace("<svg", '<svg style="width:16px;height:16px;vertical-align:-3px"')} Diagnostic technique…</button></div>
     <button class="btn" id="btn-logout">${ICON.logout} Se déconnecter</button>`;
   },
 };
@@ -1635,6 +1636,37 @@ async function cmd(path, body) {
   render({ frais: true });
 }
 
+// PATCH 17 — diagnostic intégré (lecture seule, aucun secret) : chaque point dit « ok », « attention » ou « problème »
+function diagnosticHtml(d) {
+  const ligne = (lib, val, etat = "") => `<div class="row"><span>${esc(lib)}</span><b class="${etat}">${esc(val ?? "—")}</b></div>`;
+  const s = (x) => (x == null ? "—" : x < 120 ? `${Math.round(x)} s` : `${Math.round(x / 60)} min`);
+  const m = d.moteur_principal || {}, dn = d.donnees_de_marche || {}, b = d.bitvavo || {}, ws = b.websocket, e = d.moteur_essai || {},
+    p = d.protections || {}, v = d.version || {}, r = d.ressources || {};
+  return `<h2>Diagnostic technique</h2><p class="mute">${esc(d.t)} · ${esc(d.note)}</p>
+    <h3>Version en service</h3>${ligne("Version", v.version)}${ligne("Commit de l'image en service", v.commit_en_service)}
+    ${ligne("Commit du dépôt sur le serveur", v.commit_du_depot ?? "inconnu")}
+    ${ligne("Cohérence", v.coherent === null ? "non vérifiable" : v.coherent ? "identiques" : "DIFFÉRENTS : mise à jour incomplète ?", v.coherent === false ? "bad" : v.coherent ? "good" : "")}
+    ${v.mise_a_jour_en_cours ? ligne("Mise à jour", "en cours", "warn") : ""}
+    <h3>Moteur principal</h3>${ligne("État", m.vivant ? "vivant" : "silencieux", m.vivant ? "good" : "bad")}
+    ${ligne("Dernier signe de vie", s(m.dernier_battement_age_s))}${ligne("Dernier cycle terminé", s(m.dernier_cycle_age_s), m.boucle_figee ? "bad" : "")}
+    ${ligne("Mode", m.mode === "real" ? "RÉEL" : "simulation", m.mode === "real" ? "bad" : "")}${ligne("Marchés suivis", m.marches_suivis)}
+    ${ligne("Dernière erreur", m.derniere_erreur ? `${m.derniere_erreur.type} · ${m.derniere_erreur.date}` : "aucune", m.derniere_erreur ? "warn" : "good")}
+    ${m.bougies_non_relues ? ligne("Relectures de bougies en échec (depuis le démarrage)", m.bougies_non_relues, "warn") : ""}
+    ${ligne("Disque du moteur", m.disque && m.disque.niveau ? `${m.disque.niveau} · ${m.disque.libre_mo ?? "?"} Mo libres` : "—", m.disque && m.disque.ecritures_suspendues ? "bad" : "")}
+    <h3>Données de marché et Bitvavo</h3>${ligne("Données", dn.donnees_fraiches ? "fraîches" : "PÉRIMÉES", dn.donnees_fraiches ? "good" : "bad")}
+    ${ligne("Âge de la dernière donnée", s(dn.donnees_age_s))}${ligne("Seuil de fraîcheur", s(dn.seuil_fraicheur_s))}
+    ${ligne("Lecture des prix (REST)", b.lecture_des_prix, b.lecture_des_prix === "ok" ? "good" : "bad")}${b.flux_fige ? ligne("Flux", "figé", "bad") : ""}
+    ${ws ? `${ligne("WebSocket", ws.connecte ? (ws.vivant ? "connecté" : "connecté, silencieux") : "déconnecté", ws.connecte && ws.vivant ? "good" : "warn")}${ligne("Dernier message WebSocket", s(ws.dernier_message_age_s))}${ligne("Reconnexions", ws.reconnexions)}` : ligne("WebSocket", "non utilisé")}
+    <h3>Moteur d'essai (isolé)</h3>${e.demarre ? `${ligne("Résultats", e.perime ? "périmés" : "à jour", e.perime ? "warn" : "good")}${ligne("Âge", s(e.age_s))}${ligne("Portefeuilles", e.portefeuilles)}${ligne("Additionné au principal", "jamais")}` : `<p class="mute">${esc(e.note)}</p>`}
+    <h3>Protections</h3>${ligne("Positions suivies", p.positions_suivies)}
+    ${ligne("Non protégées", (p.non_protegees || []).length ? p.non_protegees.join(", ") : "aucune", (p.non_protegees || []).length ? "bad" : "good")}
+    ${ligne("Alertes « protection » (24 h)", p.alertes_arret_protection_24h, p.alertes_arret_protection_24h ? "warn" : "")}
+    <h3>Ressources du serveur</h3>${ligne("Disque libre", `${r.disque_libre_go} Go / ${r.disque_total_go} Go`, r.disque_libre_go < 3 ? "bad" : "")}
+    ${ligne("Charge (1 min)", r.charge_1min)}${r.memoire_go ? ligne("Mémoire disponible", `${r.memoire_go.MemAvailable ?? "?"} Go / ${r.memoire_go.MemTotal ?? "?"} Go`) : ""}
+    ${ligne("Réel autorisé côté serveur", d.reel && d.reel.autorise_cote_serveur ? "oui" : "non", d.reel && d.reel.autorise_cote_serveur ? "bad" : "good")}
+    <h3>Dernières alertes</h3>${(d.dernieres_alertes || []).map((a) => `<p class="reason"><b>${esc(a.date)}</b> · ${esc(a.type)} — ${esc(a.message)}</p>`).join("") || `<p class="mute">Aucune.</p>`}`;
+}
+
 function bind() {
   bindGraphes();
   bindInvTous();
@@ -1644,6 +1676,7 @@ function bind() {
     try { await run(fn); } finally { delete el.dataset.occupe; el.removeAttribute("aria-busy"); }
   }; };
   document.querySelectorAll("#btn-stop").forEach((b) => { b.onclick = () => askStop(cmd); });
+  if ($("#btn-diag")) $("#btn-diag").onclick = () => { sheet(`<p class="attente" aria-busy="true">Lecture du diagnostic…</p>`, "Fermer"); run(async () => sheet(diagnosticHtml(await api("/api/diagnostic", { frais: true })), "Fermer")); };
   $("#fab-stop").onclick = () => askStop(cmd);
   document.querySelectorAll("[data-goto]").forEach((b) => { b.onclick = () => go(b.dataset.goto); });
   document.querySelectorAll("[data-theme-set]").forEach((b) => { b.onclick = () => {
@@ -1788,10 +1821,10 @@ function start() {
   // PATCH 17 : rien en arrière-plan (iPhone verrouillé, autre application : batterie et données) ; le fond relit
   // les données PUIS met à jour en place (avant : affichage du cache avec « données d'il y a 30 s », puis 2e rendu)
   const visible = () => document.visibilityState !== "hidden";
-  setInterval(() => { if (visible() && tab === "accueil" && !utilisateurOccupe()) render({ frais: true, fond: true }); }, 30000);
-  setInterval(() => { if (visible()) rafraichirPosition(false); }, 10000);  // PATCH 10 : cours en direct (léger)
-  setInterval(() => { if (visible()) rafraichirPosition(true); }, 60000);   // bougies : mise à jour sans réinitialiser zoom ni position
-  setInterval(() => { if (visible() && tab === "reglages" && ui.majEnCours && !utilisateurOccupe()) render({ frais: true, fond: true }); }, 5000);  // progression
+  setInterval(() => { if (tab === "accueil" && visible() && !utilisateurOccupe()) render({ frais: true, fond: true }); }, 30000);
+  setInterval(() => visible() && rafraichirPosition(false), 10000);  // PATCH 10 : cours en direct (léger)
+  setInterval(() => visible() && rafraichirPosition(true), 60000);   // bougies : mise à jour sans réinitialiser zoom ni position
+  setInterval(() => { if (tab === "reglages" && visible() && ui.majEnCours && !utilisateurOccupe()) render({ frais: true, fond: true }); }, 5000);  // progression
   let cacheDepuis = 0;  // retour au premier plan après plus de 20 s : l'écran affiché est relu tout de suite
   document.addEventListener("visibilitychange", () => {
     if (!visible()) { cacheDepuis = Date.now(); return; }

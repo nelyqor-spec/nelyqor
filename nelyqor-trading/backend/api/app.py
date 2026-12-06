@@ -33,7 +33,7 @@ from ..core.num import D
 from ..guardian.guardian import REAL_CONFIRMATION_PHRASE
 from ..storage.channels import ReadOnlyView, open_api_db, open_command_writer
 from ..storage.db import Database
-from ..version import VERSION
+from ..version import COMMIT, VERSION
 from .auth import AuthManager, device_label, parse_owner_secret
 
 COOKIE = "nq_session"
@@ -199,7 +199,8 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         hb = database.kv_get("engine_heartbeat")
         age = (int(time.time() * 1000) - hb["ts"]) if hb else None
         # D3 : battement frais mais boucle figée (la vigie écrit le battement) = moteur NON vivant
-        return {"api": "ok", "version": VERSION, "engine_alive": age is not None and age < 120_000 and not (hb or {}).get("boucle_figee")}
+        return {"api": "ok", "version": VERSION, "engine_alive": age is not None and age < 120_000 and not (hb or {}).get("boucle_figee"),
+                "commit": COMMIT[:12]}
 
     @app.post("/api/login")
     def login(body: LoginBody, request: Request, response: Response) -> dict[str, Any]:
@@ -1004,6 +1005,67 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                 "meta": (database.kv_get(f"position_meta_{mode}", {}) or {}).get(market),
                 "stops": stops[-30:], "executions": fills[-100:], "cloturees": _cloturees(database, mode, market)[-30:][::-1],
                 "frais_taux": _frais_simulation()}
+
+    # ------------------------------------------------------------ PATCH 17 : diagnostic intégré
+    @app.get("/api/diagnostic")
+    def diagnostic(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """État technique en LECTURE SEULE, sans aucun secret : liste blanche de champs (jamais de clé, de mot de passe,
+        de phrase, d'adresse IP ni de message d'exception brut). Chaque bloc est indépendant : une source illisible est
+        dite illisible, jamais présentée comme saine."""
+        now = int(time.time() * 1000)
+        hb = database.kv_get("engine_heartbeat")
+        etats = _etats_distincts(hb, now)
+        hbd = hb or {}
+        moteur = {"vivant": hb is not None and now - hb["ts"] <= 120_000 and not hbd.get("boucle_figee"),
+                  "dernier_battement_age_s": round((now - hb["ts"]) / 1000, 1) if hb else None,
+                  "dernier_cycle_age_s": round((now - int(hbd["last_cycle_ms"])) / 1000, 1) if hbd.get("last_cycle_ms") else None,
+                  "boucle_figee": bool(hbd.get("boucle_figee")), "mode": hbd.get("mode", "simulation"),
+                  "marches_suivis": hbd.get("n_markets"), "derniere_erreur": etats.get("derniere_erreur"),
+                  "bougies_non_relues": etats.get("bougies_non_relues", 0),
+                  "disque": {k: (hbd.get("disque") or {}).get(k) for k in ("niveau", "libre_mo", "ecritures_suspendues")}}
+        donnees = {k: etats.get(k) for k in ("etat_donnees", "donnees_fraiches", "donnees_age_s", "seuil_fraicheur_s")}
+        donnees["derniere_donnee"] = paris_str(int(hbd["last_data_ms"])) if hbd.get("last_data_ms") else None
+        bitvavo = {"lecture_des_prix": "en échec" if hbd.get("carnets_en_echec") else "ok" if hb else "inconnue",
+                   "flux_fige": bool(hbd.get("flux_fige")), "websocket": etats.get("flux_temps_reel")}
+        # moteur d'essai : même lecture que /api/essai (fichier en lecture seule), résumé
+        try:
+            e = json.loads((Path(os.environ.get("NELYQOR_ESSAI_DIR", "/essai")) / "etat.json").read_text())
+            t = int(e.get("t_ms") or 0)
+            essai: dict[str, Any] = {"demarre": True, "age_s": round((now - t) / 1000, 1) if t else None,
+                                     "perime": not t or now - t > 5 * 60_000, "portefeuilles": len(e.get("bras") or []),
+                                     "erreurs_source": (e.get("mesures") or {}).get("erreurs_source"),
+                                     "isole": True, "additionne_au_principal": False}
+        except (OSError, ValueError, TypeError):
+            essai = {"demarre": False, "note": "aucun résultat publié (service « essai » arrêté ou non installé)"}
+        mode = moteur["mode"]
+        prot = database.kv_get(f"protections_{mode}", {}) or {}
+        non_prot = sorted(m for m, x in prot.items() if isinstance(x, dict) and not x.get("protege"))
+        jour = now - 86_400_000
+        alertes = [{"date": paris_str(int(r["ts"])), "type": r["kind"], "gravite": r["severity"],
+                    "message": str(r["message"])[:240]} for r in database.q(
+                    "SELECT ts, kind, severity, message FROM notifications WHERE kind<>'transaction' ORDER BY ts DESC "
+                    "LIMIT 10")]
+        n_arret = database.one("SELECT COUNT(*) n FROM notifications WHERE kind='arret_protection' AND ts>=?", (jour,))
+        protections = {"positions_suivies": len(prot), "non_protegees": non_prot,
+                       "alertes_arret_protection_24h": int(n_arret["n"]) if n_arret else 0}
+        du = shutil.disk_usage(s.display_file.parent if s.display_file.parent.exists() else Path("."))
+        maj = lire_etat_maj(Path(os.environ.get("NELYQOR_MAJ_ETAT", "/maj/etat.json")))
+        installee = (maj.get("installee") or {}) if isinstance(maj.get("installee"), dict) else {}
+        c_inst = str(installee.get("commit") or "")
+        version = {"version": VERSION, "commit_en_service": COMMIT[:12],
+                   "commit_du_depot": c_inst[:12] or None,
+                   "coherent": None if COMMIT == "inconnu" or not c_inst else c_inst.startswith(COMMIT[:12])
+                   or COMMIT.startswith(c_inst[:12]),
+                   "mise_a_jour_en_cours": bool(maj.get("en_cours")),
+                   "agent_installe": bool(maj.get("service_installe"))}
+        return {"t": paris_str(now), "version": version, "moteur_principal": moteur, "donnees_de_marche": donnees,
+                "bitvavo": bitvavo, "moteur_essai": essai, "protections": protections,
+                "ressources": {"disque_libre_go": round(du.free / 1e9, 2), "disque_total_go": round(du.total / 1e9, 2),
+                               "charge_1min": round(os.getloadavg()[0], 2) if hasattr(os, "getloadavg") else None,
+                               "memoire_go": _meminfo()},
+                "reel": {"autorise_cote_serveur": s.real_trading_server_flag, "mode": mode},
+                "dernieres_alertes": alertes,
+                "note": "Diagnostic en lecture seule. Aucun mot de passe, aucune clé ni phrase n'est jamais affiché."}
 
     # ------------------------------------------------------------ PATCH 8 : mises à jour depuis l'iPhone
     @app.get("/api/mises_a_jour")

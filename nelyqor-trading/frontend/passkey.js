@@ -2,7 +2,7 @@
 // La clé publique est extraite ICI de la réponse de l'authentificateur (CBOR), puis son empreinte est signée par la
 // phrase de signature : une API compromise ne peut pas substituer sa propre clé. Chaque autorisation est un objet
 // canonique {action, commit, ts, nonce, defi, rp_id} dont le SHA-256 est le défi signé après Face ID.
-import { canonical } from "./sig.js?v=20261206-2";
+import { canonical } from "./sig.js?v=20261206-17";
 
 export const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 export const unb64u = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4)), (c) => c.charCodeAt(0));
