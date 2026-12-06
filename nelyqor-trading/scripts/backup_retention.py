@@ -15,7 +15,7 @@ import re
 import sys
 from pathlib import Path
 
-PAT = re.compile(r"^(engine|api|etat-moteur|caddy-pki)-(\d{8}T\d{6}Z)\.(db|tar)\.enc(\.sha256|\.hmac)?$")
+PAT = re.compile(r"^(engine|api|etat-moteur|caddy-pki|essai)-(\d{8}T\d{6}Z)\.(db|tar)\.enc(\.sha256|\.hmac)?$")
 REQUIRED = {"engine", "etat-moteur"}
 
 

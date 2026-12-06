@@ -16,6 +16,8 @@ API_DB="${NELYQOR_API_DB:-$VOL/nelyqor_api_data/_data/api.db}"
 PASS="${NELYQOR_BACKUP_PASS_FILE:-secrets/backup_passphrase}"
 # phase 7 : autorité INTERNE de Caddy (mode NELYQOR_TLS=internal) : la perdre oblige à refaire confiance sur l'iPhone
 CADDY_PKI="${NELYQOR_CADDY_PKI_HOST_DIR:-$VOL/nelyqor_caddy_data/_data/caddy/pki}"
+# Version 2026.12 : résultats du moteur d'essai (portefeuilles expérimentaux) — facultatif, jamais bloquant
+ESSAI_DIR="${NELYQOR_ESSAI_HOST_DIR:-$VOL/nelyqor_essai_data/_data}"
 [ -f "$DB" ] || { echo "REFUS : base du moteur absente : $DB (définir NELYQOR_DB)" >&2; exit 1; }
 [ -f "$STATE_DIR/etat_moteur.json" ] || { echo "REFUS : magasin d'état absent : $STATE_DIR/etat_moteur.json (définir NELYQOR_ENGINE_STATE_HOST_DIR)" >&2; exit 1; }
 [ -f "$PASS" ] || { echo "REFUS : phrase de passe absente : $PASS" >&2; exit 1; }
@@ -46,6 +48,37 @@ if [ -d "$CADDY_PKI/authorities/local" ]; then
   sha256sum "$DEST/caddy-pki-$TS.tar.enc" > "$DEST/caddy-pki-$TS.tar.enc.sha256"
   python3 scripts/backup_mac.py sign "$PASS" "$DEST/caddy-pki-$TS.tar.enc"
   echo "OK $DEST/caddy-pki-$TS.tar.enc"
+fi
+# Version 2026.12 : portefeuilles EXPÉRIMENTAUX (volume essai_data) — copie COHÉRENTE de chaque base SQLite (API
+# backup) + fichiers d'état, chiffrée et authentifiée. Facultatif : une erreur ici n'invalide jamais la sauvegarde du
+# moteur. Les graphiques (données publiques retéléchargeables) ne sont pas sauvegardés.
+if [ -d "$ESSAI_DIR" ] && [ -n "$(ls -A "$ESSAI_DIR" 2>/dev/null)" ]; then
+  ESSAI_TMP="$(mktemp -d)"
+  if python3 - "$ESSAI_DIR" "$ESSAI_TMP" <<'PY'
+import shutil, sqlite3, sys
+from pathlib import Path
+src, dst = Path(sys.argv[1]), Path(sys.argv[2])
+for p in sorted(src.rglob("*")):
+    if p.is_dir() or p.name.endswith(("-wal", "-shm", ".tmp")):
+        continue
+    q = dst / p.relative_to(src)
+    q.parent.mkdir(parents=True, exist_ok=True)
+    if p.suffix == ".db":
+        a = sqlite3.connect(f"file:{p}?mode=ro", uri=True); b = sqlite3.connect(q); a.backup(b); b.close(); a.close()
+        if sqlite3.connect(q).execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+            sys.exit(f"intégrité en échec : {p}")
+    else:
+        shutil.copy2(p, q)
+PY
+  then
+    tar -C "$ESSAI_TMP" -cf - . | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -out "$DEST/essai-$TS.tar.enc" -pass "file:$PASS"
+    sha256sum "$DEST/essai-$TS.tar.enc" > "$DEST/essai-$TS.tar.enc.sha256"
+    python3 scripts/backup_mac.py sign "$PASS" "$DEST/essai-$TS.tar.enc"
+    echo "OK $DEST/essai-$TS.tar.enc"
+  else
+    echo "ATTENTION : portefeuilles expérimentaux non sauvegardés (copie impossible) ; sauvegarde du moteur valable"
+  fi
+  rm -rf "$ESSAI_TMP"
 fi
 # rétention (clôture phase 7, remarque 3) : par JEU d'horodatage, et non par type de fichier. On garde les
 # NELYQOR_BACKUP_KEEP (30) jeux COMPLETS les plus récents (moteur + magasin d'état : la paire exigée par restore.sh),

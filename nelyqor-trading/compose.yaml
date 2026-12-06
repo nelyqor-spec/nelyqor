@@ -30,6 +30,7 @@ services:
     command: ["python", "-m", "backend.runner"]
     environment:
       NELYQOR_ROLE: engine
+      NELYQOR_DOMAIN: ${NELYQOR_DOMAIN:-}   # PATCH 14.2 : RP ID et origine des clés d'accès (Face ID)
       NELYQOR_REAL_TRADING_ALLOWED: ${NELYQOR_REAL_TRADING_ALLOWED:-false}
       BITVAVO_OPERATOR_ID: ${BITVAVO_OPERATOR_ID:-1}
       NELYQOR_HOSTING_EUR: ${NELYQOR_HOSTING_EUR:-7.19}
@@ -74,6 +75,7 @@ services:
               "--forwarded-allow-ips", "172.30.57.10"]
     environment:
       NELYQOR_ROLE: api
+      NELYQOR_DOMAIN: ${NELYQOR_DOMAIN:-}   # PATCH 14.2 : RP ID et origine des clés d'accès (Face ID)
       NELYQOR_COOKIE_SECURE: "true"
       NELYQOR_LAB_REPORT: /lab/reports/lab_report_bitvavo.json
       NELYQOR_REAL_TRADING_ALLOWED: ${NELYQOR_REAL_TRADING_ALLOWED:-false}
@@ -81,6 +83,7 @@ services:
       NELYQOR_COMMANDS_DB: /commands/commandes.db
       NELYQOR_DISPLAY_DB: /display/affichage.db
       NELYQOR_API_DB: /apidata/api.db
+      NELYQOR_ESSAI_DIR: /essai
     volumes:
       - display:/display:ro   # copie d'affichage du moteur : LECTURE SEULE (phase 5)
       - commands:/commands    # seul canal écrit vers le moteur (table control_commands)
@@ -88,6 +91,9 @@ services:
       - news_data:/news:ro    # actualités du service « news » : LECTURE SEULE (refonte graphique)
       - lab:/lab:ro  # rapport du laboratoire, lecture seule
       - laboratoire_data:/laboratoire:ro  # laboratoire continu (mise à jour « Stratégies ») : LECTURE SEULE
+      - graphiques_data:/graphiques:ro  # PATCH 15b : bougies longues du service « graphiques » : LECTURE SEULE
+      - graphiques_demandes:/graphiques_demandes  # PATCH 15b : demandes prioritaires (fichiers vides nommés par marché)
+      - essai_data:/essai:ro  # Version 2026.12 : résultats du moteur d'essai (portefeuilles expérimentaux) : LECTURE SEULE
       # PATCH 8 : état publié par l'agent de mise à jour de l'HÔTE — LECTURE SEULE (aucun socket Docker, aucun accès système)
       - ${NELYQOR_MAJ_DIR:-/var/lib/nelyqor/maj}:/maj:ro
     # aucun accès à engine_data (base du moteur) ni à engine_state
@@ -145,6 +151,47 @@ services:
     deploy:
       resources:
         limits: {cpus: "0.5", memory: 900M}
+
+  graphiques:
+    # PATCH 15b — plateforme graphique : historiques LONGS (depuis la première cotation) de tous les marchés EUR, via
+    # l'API PUBLIQUE de Bitvavo (aucune clé). ISOLÉ : réseau propre, aucun accès au moteur, à sa base, aux commandes
+    # ni à l'affichage. Le moteur ne lit jamais ces données : une panne ou une lenteur ici n'affecte pas le trading.
+    <<: *common
+    command: ["nice", "-n", "19", "python", "-m", "backend.graphiques.service"]
+    environment:
+      NELYQOR_ROLE: graphiques
+      NELYQOR_GRAPHIQUES_DIR: /graphiques
+      NELYQOR_GRAPHIQUES_DEMANDES: /demandes
+      NELYQOR_GRAPHIQUES_INTERVALLE_S: ${NELYQOR_GRAPHIQUES_INTERVALLE_S:-300}
+    volumes:
+      - graphiques_data:/graphiques
+      - graphiques_demandes:/demandes:ro   # demandes déposées par l'API : lues seulement
+    networks: [graphiques]
+    deploy:
+      resources:
+        limits: {cpus: "0.3", memory: 300M}
+
+  essai:
+    # PATCH 16 — moteur d'essai EN DIRECT : 14 portefeuilles SIMULÉS isolés (7 méthodes expérimentales et témoins ×
+    # 100 € / 500 €) sur les données PUBLIQUES de Bitvavo (bougies 1 min / 15 min, carnets). Aucune clé, aucun ordre
+    # réel, aucun accès au moteur, à sa base, aux commandes ni à l'affichage ; le moteur ne lit jamais ses résultats.
+    <<: *common
+    command: ["nice", "-n", "19", "python", "-m", "backend.essai.direct", "--dossier", "/essai"]
+    environment:
+      NELYQOR_ROLE: lab
+      NELYQOR_ESSAI_CYCLE_S: ${NELYQOR_ESSAI_CYCLE_S:-60}
+    volumes:
+      - essai_data:/essai
+    networks: [essai]
+    deploy:
+      resources:
+        limits: {cpus: "0.5", memory: 500M}
+    healthcheck:   # état publié récemment (≤ 5 cycles)
+      test: ["CMD", "python", "-c", "import os,sys,time;sys.exit(0 if time.time()-os.path.getmtime('/essai/etat.json')<300 else 1)"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 180s
 
   caddy:
     image: caddy:2.8-alpine
@@ -220,6 +267,8 @@ networks:
       config: [{subnet: 172.30.57.0/24}]   # adresse fixe de Caddy (--forwarded-allow-ips de l'API)
   actualites: {}   # service « news » seul (isolé du moteur et de l'API)
   laboratoire: {}  # service « laboratoire » seul (isolé du moteur et de l'API)
+  graphiques: {}   # PATCH 15b : service « graphiques » seul (isolé du moteur et de l'API)
+  essai: {}        # PATCH 16 : moteur d'essai seul (isolé du moteur et de l'API)
 
 volumes:
   engine_state:
@@ -229,6 +278,9 @@ volumes:
   api_data:
   news_data:
   laboratoire_data:
+  graphiques_data:
+  graphiques_demandes:
+  essai_data:
   market:
   lab:
   caddy_data:

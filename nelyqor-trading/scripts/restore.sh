@@ -13,6 +13,7 @@ STATE_DIR="${NELYQOR_ENGINE_STATE_HOST_DIR:-$VOL/nelyqor_engine_state/_data}"
 API_DB="${NELYQOR_API_DB:-$VOL/nelyqor_api_data/_data/api.db}"
 PASS="${NELYQOR_BACKUP_PASS_FILE:-secrets/backup_passphrase}"
 OWNER="${NELYQOR_RESTORE_OWNER:-10001:10001}"
+ESSAI_DIR="${NELYQOR_ESSAI_HOST_DIR:-$VOL/nelyqor_essai_data/_data}"   # Version 2026.12 : facultatif
 CADDY_PKI="${NELYQOR_CADDY_PKI_HOST_DIR:-$VOL/nelyqor_caddy_data/_data/caddy/pki}"   # « - » : ne pas changer le propriétaire (tests uniquement)
 case "$(basename "$SRC")" in engine-*.db.enc) ;; *) echo "REFUS : attendu engine-<horodatage>.db.enc" >&2; exit 1 ;; esac
 TS="$(basename "$SRC" .db.enc)"; TS="${TS#engine-}"
@@ -84,6 +85,28 @@ if [ -f "$PKI_SRC" ]; then
     echo "Restauré : autorité interne de Caddy $CADDY_PKI"
   else
     echo "ATTENTION : volume de Caddy absent ($CADDY_PKI) : autorité interne non restaurée"
+  fi
+fi
+ESSAI_SRC="$(dirname "$SRC")/essai-$TS.tar.enc"
+if [ -f "$ESSAI_SRC" ]; then
+  # portefeuilles expérimentaux : restaurés seulement si le service « essai » est ARRÊTÉ (sinon : laissés tels quels)
+  if command -v docker > /dev/null && [ -n "$(docker ps -q --filter label=com.docker.compose.project=nelyqor \
+      --filter label=com.docker.compose.service=essai 2>/dev/null)" ]; then
+    echo "ATTENTION : service « essai » en marche : portefeuilles expérimentaux NON restaurés (docker compose stop essai, puis relancer)"
+  elif [ -d "$ESSAI_DIR" ]; then
+    sha256sum -c "$ESSAI_SRC.sha256"
+    authentifier "$ESSAI_SRC"
+    ESSAI_SAFE="$ESSAI_DIR/../essai-avant-restauration.$STAMP.tar"
+    if tar -C "$ESSAI_DIR" -cf "$ESSAI_SAFE" . && [ -f "$ESSAI_SAFE" ]; then
+      find "$ESSAI_DIR" -mindepth 1 -delete
+      openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in "$ESSAI_SRC" -pass "file:$PASS" | tar -C "$ESSAI_DIR" -xf -
+      own -R "$ESSAI_DIR"
+      echo "Restauré : portefeuilles expérimentaux $ESSAI_DIR (copie de sécurité : $ESSAI_SAFE)"
+    else
+      echo "ATTENTION : copie de sécurité de l'essai impossible (disque ?) : portefeuilles expérimentaux NON restaurés, rien n'a été modifié"
+    fi
+  else
+    echo "ATTENTION : volume de l'essai absent ($ESSAI_DIR) : portefeuilles expérimentaux non restaurés"
   fi
 fi
 echo "Au redémarrage, le moteur repasse par la réconciliation si le réel était actif (ordres ouverts rapprochés)."

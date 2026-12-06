@@ -5,8 +5,9 @@ Protocole FIXÉ À L'AVANCE (avant de voir les résultats) :
 - découpage chronologique : les `warmup` premières bougies servent seulement à amorcer les indicateurs ; la période
   d'ÉVALUATION est la dernière moitié de l'historique restant (`test_frac` = 0,5). Les seuils des filtres sont fixés
   dans le code (backend/analyse/filtres.py) et ne sont JAMAIS ajustés sur ces données ;
-- simulation : `backend/research/backtest.run_backtest` (moteur figé), frais preneur 0,25 % à l'achat et à la vente,
-  glissement 10 points de base, latence d'une bougie, stops ATR, réserve et minimum d'ordre ;
+- simulation (PATCH 15) : comptabilité de portefeuille `backend/research/portefeuille.py` sur les CYCLES COMPLETS de
+  `cycle.simuler` — mêmes entrées, stops, invalidations, durées maximales et renouvellement que le moteur ; frais
+  preneur, écart, glissement, latence d'une bougie, réserve et minimum d'ordre Bitvavo ;
 - comparaison appariée sur les MÊMES marchés et la même période : variante filtrée contre stratégie d'origine ;
 - critère de validation (tous requis) :
     1. borne basse de l'IC95 (bootstrap par blocs de 5 jours) de la différence de résultat JOURNALIER > 0 ;
@@ -29,8 +30,10 @@ import pandas as pd
 
 from ..analyse.filtres import FILTRES, AvecFiltre
 from ..learning.bilan import max_drawdown
-from ..research.backtest import BTConfig, run_backtest
+from ..research.backtest import BTConfig
+from ..research.portefeuille import Parametres, simuler_portefeuille
 from ..strategies.base import Strategy
+from ..strategies.cycle import Regles
 
 DAY = 86_400_000
 CRITERE = {"ic95_basse_diff_journaliere": "> 0", "baisse_max_tolerance_points": 5, "resultat_net_variante": "> 0",
@@ -61,8 +64,17 @@ def bootstrap_lower(xs: list[float], n_boot: int = 2000, seed: int = 7, block: i
 
 
 def _run(df: pd.DataFrame, strat: Strategy, start: int, cfg: BTConfig) -> tuple[list[Any], pd.Series]:
-    res = run_backtest({"m": df}, strat, cfg, trade_start=start)
-    return res.trades, res.equity
+    """PATCH 15 : même politique que le moteur (cycle complet) dans une comptabilité de portefeuille réelle."""
+    regles = Regles(frais=cfg.fee_taker * cfg.fee_multiplier, glissement=cfg.slippage_bps / 1e4,
+                    demi_ecart=0.0005 + cfg.spread_extra_bps / 2e4, latence=cfg.latency_bars, stop_atr=cfg.atr_stop_mult,
+                    min_hold=cfg.min_hold_bars)
+    res = simuler_portefeuille({"m": df}, {"m": strat.signals(df)}, regles,
+                               Parametres(capital=cfg.initial_eur, reserve=cfg.reserve_fraction,
+                                          min_ordre=cfg.min_order_eur, max_positions=cfg.max_positions),
+                               debut=int(df.index[start]))
+    eq = res["valeur"].reindex(df.index.astype("int64")).ffill().fillna(cfg.initial_eur) if res.get("disponible") \
+        else pd.Series(cfg.initial_eur, index=df.index)
+    return res.get("trades", []), eq
 
 
 def _daily_pnl(trades: list[Any]) -> dict[int, float]:
@@ -87,7 +99,7 @@ def evaluate(data: dict[str, pd.DataFrame], strategies: list[Strategy], *, warmu
         start = warmup + int((len(df) - warmup) * (1 - test_frac))
         days_span[m] = (int(df.index[start]), int(df.index[-1]))
         for s in strategies:
-            variants: list[tuple[str, Strategy]] = [("origine", s)] + [(f, AvecFiltre(s, f, rt_cost)) for f in FILTRES]
+            variants: list[tuple[str, Strategy]] = [("origine", s)] + [(f, AvecFiltre(s, f, Regles(frais=max(0.0, rt_cost / 2 - 0.0015)))) for f in FILTRES]
             for vname, vs in variants:
                 trades, eq = _run(df, vs, start, cfg)
                 acc = per.setdefault((s.name, vname), {"trades": [], "dd": [], "marches": 0})

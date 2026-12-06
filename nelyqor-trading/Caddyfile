@@ -24,7 +24,7 @@
 		Referrer-Policy "no-referrer"
 		# « ? » : posée seulement si absente — les en-têtes sont différés et ce bloc extérieur s'applique EN DERNIER :
 		# sans « ? », il écrasait la CSP « sandbox » des réponses /api/* (défaut mesuré en phase 7)
-		?Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'"
+		?Content-Security-Policy "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self' wss://{$NELYQOR_DOMAIN}; frame-ancestors 'none'"
 		-Server
 	}
 	# limite basique de taille de requête

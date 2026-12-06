@@ -108,7 +108,7 @@ export PORT ROOT_DIR
 
 cleanup() {
   dc logs --no-color --timestamps > "$OUT/compose_logs.txt" 2>&1 || true
-  for s in engine api caddy fakebitvavo news laboratoire; do dc logs --no-color "$s" > "$OUT/log_$s.txt" 2>&1 || true; done
+  for s in engine api caddy fakebitvavo news laboratoire graphiques essai; do dc logs --no-color "$s" > "$OUT/log_$s.txt" 2>&1 || true; done
   if [ "$KEEP" = 0 ]; then dc down -v --remove-orphans > /dev/null 2>&1 || true; fi
   docker run --rm --user 0 -v "$WORK:/w" "$IMAGE" sh -c 'rm -rf /w/secrets' > /dev/null 2>&1 || true
   rm -rf "$WORK"
@@ -171,6 +171,15 @@ services:
   laboratoire:   # mise à jour « Stratégies » : un seul passage SANS téléchargement (aucun appel à Bitvavo en test)
     image: $IMAGE
     command: ["sh", "-c", "python -m backend.laboratoire.service --une-fois --sans-telechargement && exec sleep infinity"]
+  graphiques:   # PATCH 15b : service des graphiques au repos (aucun appel à Bitvavo en test)
+    image: $IMAGE
+    command: ["sh", "-c", "exec sleep infinity"]
+  essai:   # PATCH 16 : moteur d'essai contre le faux Bitvavo (cycles courts)
+    image: $IMAGE
+    environment:
+      BITVAVO_REST_URL: http://fakebitvavo:8080/v2
+      NELYQOR_ESSAI_CYCLE_S: "10"
+    depends_on: [fakebitvavo]
   caddy:
     ports: !override ["127.0.0.1:${PORT}:80"]
     volumes:
@@ -185,6 +194,7 @@ services:
     cap_drop: ["ALL"]
     environment:
       NELYQOR_ROLE: lab
+    networks: [default, essai]   # le moteur d'essai (réseau propre) n'atteint que le faux Bitvavo
 secrets:
   bitvavo_api_key: {file: $WORK/secrets/bitvavo_api_key}
   bitvavo_api_secret: {file: $WORK/secrets/bitvavo_api_secret}
@@ -346,6 +356,53 @@ for h,p in (('api',8000),('engine',8000),('caddy',80),('172.30.57.10',80)):
 sys.exit(1 if bad else 0)"; }
 check "laboratoire : réseau isolé (API, moteur et Caddy injoignables)" labo_cannot_reach_stack
 api_json() { curl -s -H "Cookie: nq_session=$SID_A" "http://localhost:$PORT$1"; }
+# PATCH 15b : service des graphiques ISOLÉ (aucun secret, aucune base du moteur, réseau propre), lu par l'API
+graph_isolated() { local c m; c=$(cid graphiques); [ -n "$c" ] && running graphiques || return 1
+  m=$(docker inspect -f '{{range .Mounts}}{{.Destination}}:{{.RW}} {{end}}' "$c")
+  ! echo "$m" | grep -qE '/run/secrets|/engine|/commands|/state|/display' && echo "$m" | grep -q '/demandes:false'; }
+check "graphiques : service isolé, sans secret ni base du moteur, demandes en lecture seule" graph_isolated
+graph_cannot_reach_stack() {
+  dc exec -T graphiques python -c "import socket,sys
+bad=[]
+for h,p in (('api',8000),('engine',8000),('caddy',80),('172.30.57.10',80)):
+    try:
+        socket.create_connection((h,p),timeout=3).close(); bad.append(h)
+    except OSError:
+        pass
+sys.exit(1 if bad else 0)"; }
+check "graphiques : réseau isolé (API, moteur et Caddy injoignables)" graph_cannot_reach_stack
+graph_api() { api_json "/api/graphique/BTC-EUR?unite=1d" | python3 -c "import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get('disponible') is False and d['bougies']==[] else 1)" \
+  && dc exec -T graphiques test -e /demandes/BTC-EUR; }
+check "graphiques : historique absent annoncé (jamais inventé), demande transmise au service" graph_api
+# PATCH 16 : moteur d'essai ISOLÉ (aucun secret, aucune base du moteur, réseau propre), cycles en direct
+essai_isolated() { local c m; c=$(cid essai); [ -n "$c" ] && running essai || return 1
+  m=$(docker inspect -f '{{range .Mounts}}{{.Destination}} {{end}}' "$c")
+  ! echo "$m" | grep -qE '/run/secrets|/engine|/commands|/state|/display' && echo "$m" | grep -q '/essai'; }
+check "essai : service isolé, sans secret ni base du moteur" essai_isolated
+essai_cannot_reach_stack() {
+  dc exec -T essai python -c "import socket,sys
+bad=[]
+for h,p in (('api',8000),('engine',8000),('caddy',80),('172.30.57.10',80)):
+    try:
+        socket.create_connection((h,p),timeout=3).close(); bad.append(h)
+    except OSError:
+        pass
+sys.exit(1 if bad else 0)"; }
+check "essai : réseau isolé (API, moteur et Caddy injoignables)" essai_cannot_reach_stack
+essai_cycles() { dc exec -T essai python -c "import json,sys
+d=json.load(open('/essai/etat.json')); m=d['mesures']
+sys.exit(0 if d['trading_reel'] is False and m['cycles']>=2 and m['erreurs_source']==0 and len(d['bras'])==14 else 1)"; }
+check "essai : cycles en direct publiés, 14 portefeuilles simulés, aucune erreur de source" wait_for 120 essai_cycles
+check "essai : vérification indépendante des portefeuilles (aucune anomalie)" \
+  dc exec -T essai python scripts/verifier_essai.py /essai
+# Version 2026.12 : l'API lit l'essai en LECTURE SEULE (onglet IA), sans jamais l'additionner au portefeuille principal
+essai_api_ro() { ! dc exec -T api sh -c 'touch /essai/x' 2>/dev/null && api_json /api/essai | python3 -c "import json,sys
+d=json.load(sys.stdin); sys.exit(0 if d['disponible'] and len(d['portefeuilles'])==14 and d['additionne_au_principal'] is False else 1)" \
+  && api_json "/api/portefeuilles?periode=24h" | python3 -c "import json,sys
+d=json.load(sys.stdin); sys.exit(0 if [p['cle'] for p in d['portefeuilles']]==['principal'] else 1)"; }
+check "essai : lu par l'API en lecture seule (/api/essai), jamais additionné au portefeuille principal" essai_api_ro
+version_ok() { curl -s "http://localhost:$PORT/api/health" | python3 -c "import json,sys; sys.exit(0 if json.load(sys.stdin).get('version')=='2026.12.0' else 1)"; }
+check "version officielle 2026.12.0 annoncée par /api/health" version_ok
 labo_api_ok() { api_json /api/laboratoire > "$WORK/labo.json"; python3 -c "import json,sys; d=json.load(open(sys.argv[1]))
 sys.exit(0 if d.get('laboratoire') and d['laboratoire'].get('version') and 'filtres' in d else 1)" "$WORK/labo.json"; }
 check "laboratoire : rapport lu par l'API en lecture seule (/api/laboratoire)" wait_for 90 labo_api_ok

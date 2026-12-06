@@ -3,17 +3,20 @@ vendre partiellement, réallouer. Chaque action reçoit une espérance NETTE (fr
 une incertitude (erreur-type) et une borne basse prudente ; l'action retenue doit battre « rester en euros »
 (espérance 0, coût d'opportunité) d'une marge d'incertitude.
 
-Les espérances sont estimées sur les signaux PASSÉS de la même règle (non chevauchants), y compris pour
-l'ordre limité : seuls les remplissages réellement possibles (traversée stricte du prix) sont comptés, et
-l'espérance est calculée sur les trades REMPLIS — ce qui mesure la sélection adverse (un limité se remplit
-surtout quand le prix baisse). Aucune probabilité de succès n'est inventée ni affichée."""
+Les espérances sont estimées sur les CYCLES COMPLETS passés de la même règle (`cycle.simuler` : mêmes entrées,
+protections et sorties que le moteur), y compris pour l'ordre limité : seuls les remplissages réellement possibles
+(traversée stricte du prix) sont comptés — ce qui mesure la sélection adverse (un limité se remplit surtout quand le
+prix baisse). Aucune probabilité de succès n'est inventée ni affichée."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import numpy as np
 import pandas as pd
+
+from ..strategies.base import Signals
+from ..strategies.cycle import Regles
 
 
 @dataclass
@@ -35,56 +38,30 @@ def _stats(x: np.ndarray) -> tuple[float, float, int]:
     return float(np.mean(x)), float(np.std(x, ddof=1) / np.sqrt(len(x))), int(len(x))
 
 
-def entry_outcomes(df: pd.DataFrame, entry: np.ndarray, horizon: int, fee_taker: float, fee_maker: float,
-                   half_spread: float, slip: float, limit_offset: float, ttl: int, through: float = 0.0002,
-                   delay: int = 0) -> dict[str, np.ndarray | int]:
-    """Issues historiques nettes pour : marché (ouverture t+1+delay), limité (prix = clôture t x (1-offset),
-    rempli seulement si un plus bas ultérieur TRAVERSE le prix dans `ttl` bougies), sortie au même instant
-    (clôture t+1+delay+horizon) pour rendre les actions comparables."""
-    o, lo, c = (df[k].to_numpy(float) for k in ("open", "low", "close"))
-    n = len(c)
-    mkt, lim = [], []
-    signals = fills = 0
-    nxt = 0
-    exit_cost = fee_taker + half_spread + slip
-    for i in np.flatnonzero(entry):
-        if i < nxt or i + 1 + delay + horizon >= n:
-            continue
-        signals += 1
-        nxt = int(i) + horizon + 1
-        ex = c[i + 1 + delay + horizon] * (1 - exit_cost)
-        px_m = o[i + 1 + delay] * (1 + half_spread + slip)
-        if np.isfinite(px_m) and np.isfinite(ex):
-            mkt.append(ex / (px_m * (1 + fee_taker)) - 1)  # achat : prix x (1 + frais) ; vente : déjà nette
-        lim_px = c[i] * (1 - limit_offset)
-        for k in range(1, ttl + 1):
-            j = i + k + delay
-            if j >= n:
-                break
-            if lo[j] < lim_px * (1 - through):
-                fills += 1
-                lim.append(ex / (lim_px * (1 + fee_maker)) - 1)
-                break
-    return {"marche": np.asarray(mkt), "limite": np.asarray(lim), "signaux": signals, "remplis": fills}
+def compare_entry(df: pd.DataFrame, sig: Signals, regles: Regles, fin: int | None = None,
+                  atr_v: np.ndarray | None = None) -> list[ActionEstimate]:
+    """PATCH 15 (contre-expertise) : actions d'entrée comparées sur le CYCLE COMPLET (`cycle.simuler`), avec les
+    règles de sortie réellement appliquées (stop ATR, invalidation, durée maximale, renouvellement) — plus aucune
+    sortie fictive à horizon fixe. Le limité est estimé PAR SIGNAL : taux de remplissage × espérance des cycles remplis
+    (non rempli = rester en euros), ce qui mesure la sélection adverse ; attendre = latence d'une bougie de plus."""
+    from ..strategies.cycle import simuler
 
-
-def compare_entry(df: pd.DataFrame, entry: np.ndarray, horizon: int, fee_taker: float = 0.0025,
-                  fee_maker: float = 0.0015, half_spread: float = 0.0005, slip: float = 0.0005,
-                  limit_offset: float = 0.001, ttl: int = 2, wait_bars: int = 1) -> list[ActionEstimate]:
-    now = entry_outcomes(df, entry, horizon, fee_taker, fee_maker, half_spread, slip, limit_offset, ttl)
-    later = entry_outcomes(df, entry, horizon, fee_taker, fee_maker, half_spread, slip, limit_offset, ttl, delay=wait_bars)
-    m, se_m, n_m = _stats(now["marche"])  # type: ignore[arg-type]
-    lim = now["limite"]
-    p_fill = float(now["remplis"]) / float(now["signaux"]) if now["signaux"] else 0.0  # type: ignore[arg-type]
-    ml, se_l, n_l = _stats(lim)  # type: ignore[arg-type]
-    w, se_w, n_w = _stats(later["marche"])  # type: ignore[arg-type]
+    fin = len(df) - 1 if fin is None else fin
+    m = [p["net"] for p in simuler(df, sig, replace(regles, ordre="marche"), fin=fin, atr_v=atr_v)]
+    cpt: dict[str, int] = {}
+    lim = [p["net"] for p in simuler(df, sig, replace(regles, ordre="limite"), fin=fin, atr_v=atr_v, compteurs=cpt)]
+    w = [p["net"] for p in simuler(df, sig, replace(regles, ordre="marche", latence=regles.latence + 1), fin=fin,
+                                   atr_v=atr_v)]
+    mm, se_m, n_m = _stats(np.asarray(m))
+    ml, se_l, n_l = _stats(np.asarray(lim))
+    mw, se_w, n_w = _stats(np.asarray(w))
+    p_fill = (len(lim) / cpt["signaux"]) if cpt.get("signaux") else 0.0
     return [
         ActionEstimate("attendre_en_euros", 0.0, 0.0, 0, {"cout_opportunite": "référence : 0 % (euros)"}),
-        ActionEstimate("acheter_marche", m, se_m, n_m),
-        # limité : espérance par SIGNAL = p(remplissage) x espérance des trades remplis (non rempli = euros)
+        ActionEstimate("acheter_marche", mm, se_m, n_m, {"methode": "cycle complet"}),
         ActionEstimate("acheter_limite", p_fill * ml, se_l * p_fill, n_l,
-                       {"taux_remplissage": p_fill, "esperance_si_rempli": ml}),
-        ActionEstimate(f"attendre_{wait_bars}_bougie", w, se_w, n_w),
+                       {"taux_remplissage": p_fill, "esperance_si_rempli": ml, "methode": "cycle complet"}),
+        ActionEstimate("attendre_1_bougie", mw, se_w, n_w, {"methode": "cycle complet"}),
     ]
 
 

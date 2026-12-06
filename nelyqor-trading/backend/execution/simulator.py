@@ -185,6 +185,20 @@ class SimulatedExchange:
             if book[price] <= 0:
                 del book[price]
 
+    def _plan_achat_quote(self, m: MarketInfo, ob: OrderBook, budget: Decimal
+                         ) -> list[tuple[Decimal, Decimal]]:
+        """Remplissages exacts du carnet papier courant, sans mutation ni arrondi de budget vers le haut."""
+        plan: list[tuple[Decimal, Decimal]] = []
+        gross = ZERO
+        for prix, profondeur in ob.levels("asks", 1000):
+            restant = (budget - gross * (1 + self.taker_fee)) / (prix * (1 + self.taker_fee))
+            qty = m.round_amount(min(profondeur, restant))
+            if qty <= 0:
+                break
+            plan.append((prix, qty))
+            gross += prix * qty
+        return plan
+
     # --- API compatible BitvavoREST
     async def get_markets(self) -> list[dict[str, Any]]:
         return [m.raw or {"market": m.market, "status": m.status} for m in self.markets.values()]
@@ -205,7 +219,7 @@ class SimulatedExchange:
     async def withdrawal_history(self, start: int | None = None) -> list[dict[str, Any]]:
         return list(self.withdrawals)
 
-    async def create_order(self, body: dict[str, Any]) -> dict[str, Any]:
+    async def create_order(self, body: dict[str, Any], *, stop_papier: Decimal | None = None) -> dict[str, Any]:
         self.create_calls += 1
         mode, self.fail_next = self.fail_next, None
         if mode == "timeout_before_accept":
@@ -238,6 +252,23 @@ class SimulatedExchange:
         notional = amount_q if amount_q is not None else (amount or ZERO) * ref
         if notional < m.min_order_quote or (amount is not None and amount < m.min_order_base):
             raise BitvavoError(400, 217, "Minimum order size not met")
+        plan = None
+        if stop_papier is not None:
+            if side != "buy" or otype != "market" or amount_q is None or amount is not None or ob is None:
+                raise BitvavoError(400, 203, "précontrôle papier réservé aux achats au marché en euros")
+            bid = ob.best_bid()
+            if m.quote != "EUR" or not stop_papier.is_finite() or stop_papier <= 0:
+                raise BitvavoError(400, 203, "précontrôle papier : stop ou devise non admissible")
+            if not m.supports("stopLoss"):
+                raise BitvavoError(400, 203, "précontrôle papier : stopLoss indisponible sur ce marché")
+            stop = m.round_price(stop_papier, up=True)
+            plan = self._plan_achat_quote(m, ob, amount_q)
+            qty = sum((q for _, q in plan), ZERO)
+            brut = sum((p * q for p, q in plan), ZERO)
+            if brut < m.min_order_quote or qty < m.min_order_base:
+                raise BitvavoError(400, 217, "précontrôle papier : quantité ou valeur achetable sous minimum")
+            if bid is None or stop >= bid or qty * stop < m.min_order_quote * D("1.01"):
+                raise BitvavoError(400, 217, "précontrôle papier : minimum au stop non atteint ou stop déjà franchi")
         o = SimOrder(str(uuid.uuid4()), cid, m.market, side, otype, amount, amount_q, price, post_only,
                      created=self._now(), trigger_amount=trigger,
                      trigger_reference=body.get("triggerReference", "lastTrade"))
@@ -257,7 +288,15 @@ class SimulatedExchange:
         if cid:
             self.by_client[cid] = o.order_id
         if otype == "market":
-            self._sweep(o, None)
+            if plan is None:
+                self._sweep(o, None)
+            else:
+                assert ob is not None
+                for p, q in plan:
+                    self._fill(o, q, p, taker=True)
+                    ob.asks[p] -= q
+                    if ob.asks[p] <= 0:
+                        del ob.asks[p]
             self._finish_or_cancel_remaining(o, final=True)
         elif otype == "limit":
             self._place_limit(o)

@@ -10,13 +10,14 @@ Réglages → **Mises à jour** affiche :
 
 | Étape | Qui | Contrôles |
 |---|---|---|
-| Demande | iPhone | mot de passe + code à 6 chiffres + **phrase de signature** (jamais envoyée) + « INSTALLER » |
+| Demande | iPhone | **Face ID** (clé d'accès inscrite avec la phrase de signature, PATCH 14.2) — ou, en secours, mot de passe + code à 6 chiffres + **phrase de signature** (jamais envoyée) + « INSTALLER » |
 | Relais | API | session, jeton CSRF, **ré-authentification** ; commit = 40 hexadécimaux. Aucun accès à Docker, au terminal ni au système |
-| Validation | moteur | signature HMAC du propriétaire, anti-rejeu, **une seule demande** à la fois (15 min) ; la demande est gardée dans sa base |
+| Validation | moteur | signature HMAC du propriétaire OU autorisation Face ID (clé inscrite par la phrase, action + commit exacts), anti-rejeu, **une seule demande** à la fois (15 min) ; la demande est gardée dans sa base |
 | Exécution | agent de l'hôte (`nelyqor-maj.timer`, chaque minute) | voir ci-dessous |
 
 L'agent revérifie tout lui-même avant d'installer :
-1. la signature, sa fraîcheur (5 min) et le rejeu ;
+1. la signature (ou l'autorisation Face ID : inscription signée par la phrase, origine, domaine, Face ID, action et
+   commit exacts), sa fraîcheur (5 min) et le rejeu — voir docs/RAPPORT_PATCH_14_2.md ;
 2. que la version est **un commit de `origin/main`** (récupéré de GitHub en HTTPS) ;
 3. que **les tests GitHub Actions de ce commit exact** ont réussi :
    - `nelyqor-trading` est obligatoire ;

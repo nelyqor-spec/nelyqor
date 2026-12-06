@@ -101,6 +101,7 @@ export function chandeliers(canvas, bougies0, niveaux0, opts = {}) {
   const C = { up: "#22c55e", down: "#ef4444", grid: "rgba(148,163,184,.12)", txt: "#94a3b8", blue: "#3b82f6",
     green: "#22c55e", red: "#ef4444", cur: "#34d399", stat: "#86efac" };
   let bougies = preparerBougies(bougies0), niveaux = niveaux0;
+  let lignes = opts.indicateurs ? opts.indicateurs(bougies) : [];
   const st = { n: Math.min(opts.n || 60, bougies.length), fin: opts.fin && opts.fin <= bougies.length ? opts.fin : bougies.length, cx: null };
   const FONT = "11px -apple-system, system-ui, sans-serif";
   let AXE = 60;
@@ -119,11 +120,13 @@ export function chandeliers(canvas, bougies0, niveaux0, opts = {}) {
     const decCur = Math.max(gp.dec, cur ? opts.dec(cur.prix) : 0);
     // largeur de l'axe MESURÉE : aucune valeur coupée, en plein écran comme en portrait
     AXE = Math.ceil(Math.max(44, ...gp.ticks.map((p) => ctx.measureText(fmt(p)).width), cur ? ctx.measureText(fmt(cur.prix, decCur)).width : 0)) + 14;
-    const pw = W - AXE, ph = H - 24, TOP = 10, Y = (p) => TOP + (ph - TOP) - ((p - lo) / (hi - lo)) * (ph - TOP), bw = pw / st.n;
+    // PATCH 15b : panneau des volumes (bas du graphique) si demandé ; les prix occupent le reste
+    const pw = W - AXE, ph = H - 24, TOP = 10, volH = opts.volumes ? Math.round((ph - TOP) * 0.18) : 0, pb = ph - volH;
+    const Y = (p) => TOP + (pb - TOP) - ((p - lo) / (hi - lo)) * (pb - TOP), bw = pw / st.n;
     const yCur = cur ? Y(cur.prix) : null;
     // étiquettes des niveaux : jamais superposées (écartées d'au moins 20 px), la ligne reste au vrai prix
     const pos = new Map(), tri = lv.slice().sort((a, b) => Y(a.prix) - Y(b.prix));
-    tri.forEach((l, i) => { let y = Y(l.prix); if (i) y = Math.max(y, pos.get(tri[i - 1]) + 20); pos.set(l, Math.min(y, ph - 9)); });
+    tri.forEach((l, i) => { let y = Y(l.prix); if (i) y = Math.max(y, pos.get(tri[i - 1]) + 20); pos.set(l, Math.min(y, pb - 9)); });
     for (let i = tri.length - 2; i >= 0; i--) pos.set(tri[i], Math.min(pos.get(tri[i]), pos.get(tri[i + 1]) - 20));
     let yPrec = -1e9;
     for (const p of gp.ticks) { // grille + axe des prix ; pas de chevauchement avec l'étiquette du cours
@@ -131,12 +134,29 @@ export function chandeliers(canvas, bougies0, niveaux0, opts = {}) {
       if (Math.abs(y - yPrec) < 22) continue;
       yPrec = y;
       ctx.strokeStyle = C.grid; ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(pw, y); ctx.stroke();
-      if (y > 6 && y < ph - 2 && (yCur === null || Math.abs(y - (cur ? pos.get(cur) : yCur)) > 15)) { ctx.fillStyle = C.txt; ctx.fillText(fmt(p), pw + 7, y); }
+      if (y > 6 && y < pb - 2 && (yCur === null || Math.abs(y - (cur ? pos.get(cur) : yCur)) > 15)) { ctx.fillStyle = C.txt; ctx.fillText(fmt(p), pw + 7, y); }
     }
     const ent = lv.find((l) => l.type === "entree"), cible = lv.find((l) => l.type === "tp" || l.type === "stat"), sl = lv.find((l) => l.type === "stop");
     if (ent && cible) { ctx.fillStyle = "rgba(34,197,94,.10)"; ctx.fillRect(0, Y(Math.max(ent.prix, cible.prix)), pw, Math.abs(Y(ent.prix) - Y(cible.prix))); }
     if (ent && sl) { ctx.fillStyle = "rgba(239,68,68,.10)"; ctx.fillRect(0, Y(ent.prix), pw, Math.abs(Y(sl.prix) - Y(ent.prix))); }
     const dur = DUREES[opts.unite] || 36e5, maint = opts.maintenant ? opts.maintenant() : Date.now();
+    const i0 = Math.max(0, st.fin - st.n);
+    if (volH) { // volumes RÉELS de Bitvavo (devise de base), échelle propre à la fenêtre visible
+      const vmax = Math.max(...vis.map((b) => Number(b[5]) || 0)) || 1;
+      vis.forEach((b, i) => { const hv = ((Number(b[5]) || 0) / vmax) * (volH - 4), x = i * bw + bw / 2, w = Math.max(1, bw * 0.64);
+        ctx.fillStyle = b[4] >= b[1] ? "rgba(34,197,94,.35)" : "rgba(239,68,68,.35)"; ctx.fillRect(x - w / 2, ph - hv, w, hv); });
+      ctx.fillStyle = C.txt; ctx.fillText("Volume", 4, pb + 10);
+    }
+    if (lignes.length) { // indicateurs (moyennes mobiles) calculés sur TOUTES les bougies chargées, tracés sur la fenêtre
+      ctx.save(); ctx.beginPath(); ctx.rect(0, TOP, pw, pb - TOP); ctx.clip();
+      for (const l of lignes) {
+        ctx.strokeStyle = l.couleur; ctx.lineWidth = 1.3; ctx.beginPath(); let on = false;
+        vis.forEach((_, i) => { const v = l.v[i0 + i]; if (!Number.isFinite(v)) { on = false; return; }
+          const x = i * bw + bw / 2, y = Y(v); if (on) ctx.lineTo(x, y); else { ctx.moveTo(x, y); on = true; } });
+        ctx.stroke();
+      }
+      ctx.restore(); ctx.lineWidth = 1;
+    }
     vis.forEach((b, i) => {
       const x = i * bw + bw / 2, up = b[4] >= b[1], enCours = b[0] + dur > maint;
       ctx.strokeStyle = ctx.fillStyle = up ? C.up : C.down;
@@ -149,9 +169,9 @@ export function chandeliers(canvas, bougies0, niveaux0, opts = {}) {
       ctx.globalAlpha = 1;
     });
     for (const l of lv) { // niveaux : pointillés, étiquette à droite
-      const y = Y(l.prix), ye = Math.max(9, pos.get(l)), col = { entree: C.blue, tp: C.green, stat: C.stat, stop: C.red, prix: C.cur }[l.type];
+      const y = Y(l.prix), ye = Math.max(9, pos.get(l)), col = { entree: C.blue, tp: C.green, stat: C.stat, stop: C.red, prix: C.cur, support: "#38bdf8", resistance: "#f59e0b" }[l.type];
       ctx.strokeStyle = col; ctx.lineWidth = l.type === "prix" ? 1 : 1.4;
-      ctx.setLineDash(l.type === "prix" ? [2, 3] : l.actif === false || l.type === "stat" ? [2, 4] : [6, 4]);
+      ctx.setLineDash(l.type === "prix" ? [2, 3] : l.actif === false || l.type === "stat" || l.type === "support" || l.type === "resistance" ? [2, 4] : [6, 4]);
       ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(pw, y); ctx.stroke(); ctx.setLineDash([]); ctx.lineWidth = 1;
       const val = fmt(l.prix, Math.max(gp.dec, opts.dec(l.prix)));
       const t = l.type === "prix" ? val : `${l.label} ${val}`, tw = ctx.measureText(t).width + 10;
@@ -207,11 +227,33 @@ export function chandeliers(canvas, bougies0, niveaux0, opts = {}) {
     maj(nb, nn) {
       const auBout = st.fin === bougies.length;
       bougies = nb ? preparerBougies(nb) : bougies; niveaux = nn || niveaux;
+      lignes = opts.indicateurs ? opts.indicateurs(bougies) : [];
       st.n = Math.min(st.n, bougies.length) || Math.min(60, bougies.length);
       st.fin = auBout ? bougies.length : Math.min(st.fin, bougies.length);
       redessiner();
     },
   };
+}
+
+// PATCH 15b — moyenne mobile exponentielle (NaN tant que la fenêtre n'est pas remplie : rien d'inventé)
+export function mme(valeurs, n) {
+  const k = 2 / (n + 1), out = new Array(valeurs.length).fill(NaN);
+  let m = null, cpt = 0, somme = 0;
+  valeurs.forEach((v, i) => {
+    if (!Number.isFinite(v)) { m = null; cpt = 0; somme = 0; return; }
+    if (m === null) { somme += v; cpt += 1; if (cpt === n) { m = somme / n; out[i] = m; } return; }
+    m = v * k + m * (1 - k); out[i] = m;
+  });
+  return out;
+}
+// RSI 14 (Wilder) de la dernière bougie, null si historique insuffisant
+export function rsiDernier(cl, n = 14) {
+  if (cl.length <= n) return null;
+  let g = 0, p = 0;
+  for (let i = 1; i <= n; i++) { const d = cl[i] - cl[i - 1]; if (d > 0) g += d; else p -= d; }
+  g /= n; p /= n;
+  for (let i = n + 1; i < cl.length; i++) { const d = cl[i] - cl[i - 1]; g = (g * (n - 1) + Math.max(d, 0)) / n; p = (p * (n - 1) + Math.max(-d, 0)) / n; }
+  return p === 0 ? 100 : 100 - 100 / (1 + g / p);
 }
 
 export const nomStrategie = (s) => (s ? String(s).replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase()) : "—");
