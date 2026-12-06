@@ -1,0 +1,53 @@
+# Nelyqor Trading — PATCH 18 (P0) : cycle d'ACHAT du moteur principal contre le VRAI Bitvavo (API PUBLIQUE), en
+# SIMULATION ISOLÉE. Aucune clé, aucun ordre réel, aucune base de production : base et portefeuille fictifs jetables.
+# 13 positions ≈ 61 % investis, cycles complets du moteur, motifs de refus, capital disponible, achat puis vente,
+# historique affiché comparé au journal comptable.
+name: nelyqor-achats-bitvavo
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - "nelyqor-trading/backend/runner.py"
+      - "nelyqor-trading/backend/portfolio/**"
+      - "nelyqor-trading/backend/guardian/**"
+      - "nelyqor-trading/backend/execution/**"
+      - "nelyqor-trading/scripts/verifier_achats_bitvavo.py"
+      - ".github/workflows/nelyqor-achats-bitvavo.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nelyqor-achats-bitvavo-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: nelyqor-trading
+
+env:
+  NELYQOR_REAL_TRADING_ALLOWED: "false"
+  TZ: UTC
+
+jobs:
+  achats:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13", cache: pip, cache-dependency-path: nelyqor-trading/requirements.lock}
+      - run: pip install -r requirements.lock
+      - name: Cycle d'achat — moteur réel, données Bitvavo publiques, simulation isolée
+        run: python scripts/verifier_achats_bitvavo.py --cycles 6 --pause-s 20 --out ../achats.json | tee ../achats.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nelyqor-achats-bitvavo
+          path: |
+            achats.txt
+            achats.json
+          retention-days: 30

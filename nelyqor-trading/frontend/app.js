@@ -1,14 +1,14 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261206-19";
-import { ICON, LOGO } from "./icons.js?v=20261206-19";
-import { signCommand } from "./sig.js?v=20261206-19";
-import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261206-19";
-import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261206-19";
-import { DUREE_PERIODE, PERIODES_COURBE, courbe as courbePrix, fenetre, fusionBougies, fusionTransactions } from "./courbe.js?v=20261206-19";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios } from "./position.js?v=20261206-19";
-import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261206-19";
-import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261206-19";
+import { DEMO } from "./demo.js?v=20261206-20";
+import { ICON, LOGO } from "./icons.js?v=20261206-20";
+import { signCommand } from "./sig.js?v=20261206-20";
+import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261206-20";
+import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261206-20";
+import { DUREE_PERIODE, PERIODES_COURBE, courbe as courbePrix, fenetre, fusionBougies, fusionTransactions } from "./courbe.js?v=20261206-20";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios } from "./position.js?v=20261206-20";
+import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261206-20";
+import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261206-20";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1755,6 +1755,9 @@ function diagnosticHtml(d) {
     ${ligne("Mode", m.mode === "real" ? "RÉEL" : "simulation", m.mode === "real" ? "bad" : "")}${ligne("Marchés suivis", m.marches_suivis)}
     ${ligne("Dernière erreur", m.derniere_erreur ? `${m.derniere_erreur.type} · ${m.derniere_erreur.date}` : "aucune", m.derniere_erreur ? "warn" : "good")}
     ${m.bougies_non_relues ? ligne("Relectures de bougies en échec (depuis le démarrage)", m.bougies_non_relues, "warn") : ""}
+    ${ligne("Dernière décision d'achat évaluée", m.derniere_decision_age_s == null ? "aucune depuis le démarrage" : `il y a ${s(m.derniere_decision_age_s)}`, m.derniere_decision_age_s == null || m.derniere_decision_age_s > 300 ? "bad" : "good")}
+    ${(m.erreurs_isolees?.positions || []).length ? ligne("Positions en erreur (gestion)", m.erreurs_isolees.positions.join(", "), "warn") : ""}
+    ${(m.erreurs_isolees?.analyse || []).length ? ligne("Marchés non analysés (erreur)", m.erreurs_isolees.analyse.join(", "), "warn") : ""}
     ${ligne("Disque du moteur", m.disque && m.disque.niveau ? `${m.disque.niveau} · ${m.disque.libre_mo ?? "?"} Mo libres` : "—", m.disque && m.disque.ecritures_suspendues ? "bad" : "")}
     <h3>Données de marché et Bitvavo</h3>${ligne("Données", dn.donnees_fraiches ? "fraîches" : "PÉRIMÉES", dn.donnees_fraiches ? "good" : "bad")}
     ${ligne("Âge de la dernière donnée", s(dn.donnees_age_s))}${ligne("Seuil de fraîcheur", s(dn.seuil_fraicheur_s))}

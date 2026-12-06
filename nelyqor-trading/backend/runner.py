@@ -78,6 +78,16 @@ RAFRAICHIR_MAX_CHARGES = 60
 RAFRAICHIR_MAX_NOUVEAUX = 10
 
 
+def erreur_generale(e: BaseException) -> bool:
+    """PATCH 18 (P0) : panne GÉNÉRALE de l'accès à Bitvavo (réseau, délai dépassé, erreur serveur, limite de requêtes,
+    bannissement temporaire), par opposition à une erreur propre à UN marché (suspendu, retiré, réponse 4xx)."""
+    import httpx
+
+    if isinstance(e, (httpx.TransportError, OSError)):
+        return True
+    return isinstance(e, BitvavoError) and (e.status == 429 or e.status >= 500 or e.code == 105)
+
+
 def selection_rafraichissement(stale: list[str], deja: set[str]) -> list[str]:
     """Marchés à relire ce cycle, dans l'ordre de priorité reçu (positions détenues d'abord, puis volume)."""
     charges = [m for m in stale if m in deja][:RAFRAICHIR_MAX_CHARGES]
@@ -216,6 +226,11 @@ class Engine:
         self._echec_carnets = False  # PATCH 17 : dernière lecture des carnets en échec -> données non fraîches
         self.derniere_erreur: dict[str, Any] | None = None  # PATCH 17 : erreur de boucle, distincte de la fraîcheur
         self.erreurs_bougies = 0  # PATCH 17 : relectures de bougies en échec (marché ignoré ce cycle, jamais décidé)
+        # PATCH 18 (P0) : erreurs ISOLÉES du dernier cycle de décision (une position, l'analyse d'un marché). Elles ne
+        # bloquent plus la décision des autres marchés ; elles sont publiées (battement de cœur, diagnostic), jamais tues.
+        self.erreurs_isolees: dict[str, Any] = {"positions": {}, "analyse": {}, "ms": 0}
+        self.cycles_decision = 0  # PATCH 18 (P0) : cycles de décision RÉELLEMENT exécutés (preuve que decide tourne)
+        self.dernier_decide_ms = 0
         self.last_snapshot_ms = 0
         self.last_fee_refresh_ms = 0
         self.clock_skew_ms = 0  # heure de l'échange − heure locale (D2) ; 0 tant que non mesuré
@@ -632,7 +647,13 @@ class Engine:
             self.erreurs_bougies += len(echecs)
             log.warning("bougies non relues : marchés ignorés ce cycle (aucune décision sur eux)",
                         extra={"data": {"n": len(echecs), "marches": echecs[:10], "err": type(derniere).__name__}})
-            if derniere is not None and len(echecs) == len(markets):
+            # PATCH 18 (P0) : avant, si TOUS les marchés demandés échouaient, le cycle entier échouait. Entre deux heures,
+            # la liste ne contient souvent qu'UN marché (le seul encore en retard, par ex. une position sur un marché
+            # suspendu) : son échec annulait CHAQUE cycle de décision (aucun achat, nulle part) pendant que les stops
+            # continuaient de vendre. Ces marchés gardent leurs bougies en retard : `decide` les refuse (« bougies
+            # horaires en retard ») ; les autres sont décidés normalement. Seule une panne GÉNÉRALE (Bitvavo injoignable,
+            # erreur serveur, limite de requêtes) sur TOUS les marchés demandés fait encore échouer le cycle, comme avant.
+            if derniere is not None and len(echecs) == len(markets) and erreur_generale(derniere):
                 raise derniere
 
     async def refresh_fees(self) -> None:
@@ -1904,8 +1925,11 @@ class Engine:
 
         INVARIANT (phase 6) : à la sortie, toute position détenue a un stop confirmé par l'échange, ou figure dans
         `protections_<mode>` avec `protege: False` ET une notification `arret_protection` est émise. Une exception
-        sur un marché (réseau, réponse inattendue) le marque non protégé ; les autres marchés sont traités, puis
-        la première exception est relancée (comptage des pannes de la boucle)."""
+        sur un marché (réseau, réponse inattendue) le marque non protégé ; les autres marchés sont traités.
+        PATCH 18 (P0) : la première exception n'est relancée (comptage des pannes de la boucle) que si TOUTES les
+        positions ont échoué, au moins deux (panne générale). Avant, l'échec d'UNE seule position sur 13 annulait chaque cycle de
+        décision : plus aucun achat, alors que les autres positions étaient vendues normalement. L'erreur isolée reste
+        signalée : position « non protégée » notifiée, `erreurs_isolees` publié, aucun achat sur ce marché."""
         mode = ex.mode
         self._exits[mode] = []
         led = self._ledger(mode)
@@ -1915,12 +1939,15 @@ class Engine:
         meta = self._kv_get(f"position_meta_{mode}", {}, mode)
         statuses: dict[str, dict[str, Any]] = {}
         first_error: Exception | None = None
-        for mk, h in self.held_positions(mode).items():
+        detenues0 = self.held_positions(mode)
+        en_echec: dict[str, str] = {}
+        for mk, h in detenues0.items():
             try:
                 done = await self._manage_one(ex, mk, h, meta, statuses, equity, cash)
             except Exception as e:  # noqa: BLE001 — P1/P2 : jamais une position laissée « protégée » par défaut
                 log.exception("gestion de position en échec", extra={"data": {"market": mk, "mode": mode}})
                 first_error = first_error or e
+                en_echec[mk] = type(e).__name__
                 done = False
                 statuses[mk] = self._unprotected("ERREUR", f"gestion en échec ({type(e).__name__}) : état du stop "
                                                  f"incertain ; {str(e)[:200]}")
@@ -1938,8 +1965,10 @@ class Engine:
             statuses.pop(mk, None)
         self._kv_set(f"position_meta_{mode}", meta, mode)
         self._publish_protections(mode, statuses)
-        if first_error is not None:
-            raise first_error
+        self.erreurs_isolees["positions"] = {f"{mode}:{m}": e for m, e in en_echec.items()}
+        self.erreurs_isolees["ms"] = self.clock.now_ms()
+        if first_error is not None and len(en_echec) >= max(2, len(detenues0)):
+            raise first_error            # panne GÉNÉRALE (toutes les positions, au moins 2) : comportement inchangé
 
     @staticmethod
     def _unprotected(state: str, reason: str) -> dict[str, Any]:
@@ -2114,6 +2143,7 @@ class Engine:
         seuil_t = seuil_tests_multiples(max(1, len(self.decider.strategies) * len(self.states)))
         derniers_achats = dict(self.db.kv_get(f"derniers_achats_{mode}", {}) or {})
         candidats: list[dict[str, Any]] = []
+        analyse_echec: dict[str, str] = {}
         for mk, st in self.states.items():
             el = check_eligibility(st, self.limits, now, self.s.quote_currency, self.clock_skew_ms)
             ws = self.ws_feed.status(mk, st.best_bid, st.best_ask, now) if self.ws_feed is not None else None
@@ -2124,44 +2154,62 @@ class Engine:
                                    "spread_bps": float(spread_bps(st.best_bid, st.best_ask) or 0),
                                    "volume_24h_eur": float(st.quote_volume_24h), **display_fields(st, self.candles.get(mk))}
             df = self.candles.get(mk)
+            if el.eligible and f"{mode}:{mk}" in self.erreurs_isolees["positions"]:
+                # PATCH 18 (P0) : gestion de la position de ce marché en échec ce cycle -> aucun achat SUR CE MARCHÉ
+                el.eligible = False
+                el.reasons.append("gestion de la position en échec ce cycle : aucun achat sur ce marché")
+                row["eligible"], row["reasons"] = False, el.reasons
             if el.eligible and df is not None and int(df.index[-1]) + 2 * INTERVAL_MS <= now:
                 # PATCH 16 (P0) : dernière bougie horaire clôturée pas encore relue -> aucune décision sur données en retard
                 el.eligible = False
                 el.reasons.append("bougies horaires en retard (relecture en cours) : aucune décision")
                 row["eligible"], row["reasons"] = False, el.reasons
             if el.eligible and df is not None:
-                ob = self.paper.books.get(mk) if self.paper else None
-                depth = ob.depth_quote("asks", D(50)) if ob else ZERO
-                held_rets = {h: returns[h] for h in held if h in returns and h != mk}
-                # exposition ENGAGÉE pour le dimensionnement : positions du journal + achats encore en attente
-                # (phase 6 ; l'exécuteur refait ce calcul de façon atomique au contrôle)
-                committed = self._exposure(mode, px) + ex.pending_buy_quote()
-                props = self.decider.evaluate_entry(st.info, st, df, equity, cash, committed, held.get(mk), depth,
-                                                    held_returns=held_rets, profil=profil, filtres=filtres,
-                                                    seuil_t=seuil_t, dernier_achat=derniers_achats.get(mk))
-                pil = self._piliers(mk, df, rt_cost)
-                if pil.get("disponible"):
-                    row["piliers"] = {k: pil[k]["lecture"] for k in ("technique", "statistique", "historique")}
-                    row["piliers"]["synthese"] = pil["synthese"]["lecture"]
-                for p in props:
-                    row.setdefault("propositions", []).append({"strategy": p.strategy, "action": p.action,
-                                                               "risk": p.risk, "confidence": p.confidence,
-                                                               "edge": p.edge, "reasons": p.reasons,
-                                                               "label": "estimation non calibrée"})
-                    ent = {"market": mk, "strategy": p.strategy, "action": p.action, "accepted": False,
-                           "reasons": list(p.reasons), "risk": p.risk, "edge": p.edge, "confidence": p.confidence,
-                           "objectifs": p.details.get("objectifs")}
-                    entrees.append(ent)
-                    if p.action != "acheter":
-                        if p.strategy != "-":
-                            self._record_decision(mode, p, False, p.reasons, True)
-                            if p.details.get("contrainte_liante") == "disponible_apres_reserve" and held:
-                                self._consider_reallocation(mode, p, held)
-                        continue
-                    # PATCH 16 (P0) : aucun ordre ici. Toutes les opportunités du cycle sont d'abord évaluées, puis
-                    # CLASSÉES (ci-dessous) : la trésorerie va aux meilleures, plus à l'ordre alphabétique de la cote.
-                    candidats.append({"market": mk, "st": st, "p": p, "ent": ent, "cash_eval": cash,
-                                      "args": (st.info, st, df, depth, held_rets)})
+                try:
+                    ob = self.paper.books.get(mk) if self.paper else None
+                    depth = ob.depth_quote("asks", D(50)) if ob else ZERO
+                    held_rets = {h: returns[h] for h in held if h in returns and h != mk}
+                    # exposition ENGAGÉE pour le dimensionnement : positions du journal + achats encore en attente
+                    # (phase 6 ; l'exécuteur refait ce calcul de façon atomique au contrôle)
+                    committed = self._exposure(mode, px) + ex.pending_buy_quote()
+                    props = self.decider.evaluate_entry(st.info, st, df, equity, cash, committed, held.get(mk), depth,
+                                                        held_returns=held_rets, profil=profil, filtres=filtres,
+                                                        seuil_t=seuil_t, dernier_achat=derniers_achats.get(mk))
+                    pil = self._piliers(mk, df, rt_cost)
+                    if pil.get("disponible"):
+                        row["piliers"] = {k: pil[k]["lecture"] for k in ("technique", "statistique", "historique")}
+                        row["piliers"]["synthese"] = pil["synthese"]["lecture"]
+                    for p in props:
+                        row.setdefault("propositions", []).append({"strategy": p.strategy, "action": p.action,
+                                                                   "risk": p.risk, "confidence": p.confidence,
+                                                                   "edge": p.edge, "reasons": p.reasons,
+                                                                   "label": "estimation non calibrée"})
+                        ent = {"market": mk, "strategy": p.strategy, "action": p.action, "accepted": False,
+                               "reasons": list(p.reasons), "risk": p.risk, "edge": p.edge, "confidence": p.confidence,
+                               "objectifs": p.details.get("objectifs")}
+                        entrees.append(ent)
+                        if p.action != "acheter":
+                            if p.strategy != "-":
+                                self._record_decision(mode, p, False, p.reasons, True)
+                                if p.details.get("contrainte_liante") == "disponible_apres_reserve" and held:
+                                    self._consider_reallocation(mode, p, held)
+                            continue
+                        # PATCH 16 (P0) : aucun ordre ici. Toutes les opportunités du cycle sont d'abord évaluées, puis
+                        # CLASSÉES (ci-dessous) : la trésorerie va aux meilleures, plus à l'ordre alphabétique de la cote.
+                        candidats.append({"market": mk, "st": st, "p": p, "ent": ent, "cash_eval": cash,
+                                          "args": (st.info, st, df, depth, held_rets)})
+                except Exception as e:  # noqa: BLE001
+                    # PATCH 18 (P0) : une analyse en échec sur UN marché (donnée dégénérée, calcul impossible) annulait tout
+                    # le cycle de décision : aucun achat sur aucun marché. Ce marché est refusé, motif publié ; les autres
+                    # sont décidés normalement.
+                    log.exception("analyse d'un marché en échec", extra={"data": {"market": mk}})
+                    analyse_echec[mk] = type(e).__name__
+                    row["eligible"] = False
+                    row["reasons"] = list(el.reasons) + [f"analyse impossible ce cycle ({type(e).__name__}) : aucune décision "
+                                                         "sur ce marché"]
+                    row.pop("propositions", None)
+                    candidats = [c for c in candidats if c["market"] != mk]
+                    entrees = [x for x in entrees if x["market"] != mk]
             scanner.append(row)
         # ---- PATCH 16 (P0) : classement de TOUTES les opportunités avant d'engager le capital
         # Une seule entrée par marché et par cycle : la meilleure proposition du marché. Clé de classement : borne basse
@@ -2216,6 +2264,9 @@ class Engine:
                 auth_spent += p.amount_quote
         self._kv_set(f"position_meta_{mode}", meta, mode)
         self.db.kv_set("scanner", {"ts": now, "rows": scanner}, now)
+        self.erreurs_isolees["analyse"] = analyse_echec
+        self.cycles_decision += 1
+        self.dernier_decide_ms = now
         self.last_decision_ms = now
         self._publish_explanation(mode, now, scanner, entrees, equity, px)
 
@@ -2582,6 +2633,11 @@ class Engine:
                                             "max_stale_ms": self.limits.max_stale_ms,
                                             "derniere_erreur": self.derniere_erreur,
                                             "erreurs_bougies": self.erreurs_bougies,
+                                            # PATCH 18 (P0) : preuve que la décision tourne + erreurs isolées
+                                            "cycles_decision": self.cycles_decision,
+                                            "dernier_decide_ms": self.dernier_decide_ms,
+                                            "erreurs_isolees": {"positions": sorted(self.erreurs_isolees["positions"]),
+                                                                "analyse": sorted(self.erreurs_isolees["analyse"])},
                                             "real_exec": self.real_exec is not None,
                                             "positions_reelles_ouvertes": reelles,
                                             "last_cycle_ms": self.last_cycle_ms, "boucle_figee": frozen,

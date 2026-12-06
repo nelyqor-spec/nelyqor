@@ -1072,6 +1072,12 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                   "boucle_figee": bool(hbd.get("boucle_figee")), "mode": hbd.get("mode", "simulation"),
                   "marches_suivis": hbd.get("n_markets"), "derniere_erreur": etats.get("derniere_erreur"),
                   "bougies_non_relues": etats.get("bougies_non_relues", 0),
+                  # PATCH 18 (P0) : la décision d'achat tourne-t-elle vraiment ? (âge de la dernière décision évaluée)
+                  "derniere_decision_age_s": round((now - int(hbd["dernier_decide_ms"])) / 1000, 1)
+                  if hbd.get("dernier_decide_ms") else None,
+                  "cycles_decision": hbd.get("cycles_decision"),
+                  "erreurs_isolees": {k: [str(x)[:40] for x in (hbd.get("erreurs_isolees") or {}).get(k, [])][:20]
+                                      for k in ("positions", "analyse")},
                   "disque": {k: (hbd.get("disque") or {}).get(k) for k in ("niveau", "libre_mo", "ecritures_suspendues")}}
         donnees = {k: etats.get(k) for k in ("etat_donnees", "donnees_fraiches", "donnees_age_s", "seuil_fraicheur_s")}
         donnees["derniere_donnee"] = paris_str(int(hbd["last_data_ms"])) if hbd.get("last_data_ms") else None
