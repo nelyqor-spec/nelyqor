@@ -1,13 +1,13 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261206-17";
-import { ICON, LOGO } from "./icons.js?v=20261206-17";
-import { signCommand } from "./sig.js?v=20261206-17";
-import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261206-17";
-import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261206-17";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios } from "./position.js?v=20261206-17";
-import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261206-17";
-import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261206-17";
+import { DEMO } from "./demo.js?v=20261206-18";
+import { ICON, LOGO } from "./icons.js?v=20261206-18";
+import { signCommand } from "./sig.js?v=20261206-18";
+import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261206-18";
+import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261206-18";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios } from "./position.js?v=20261206-18";
+import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261206-18";
+import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261206-18";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -38,11 +38,29 @@ const SANS_CACHE = [/^\/api\/commands\//, /^\/api\/command_salt/, /^\/api\/expor
 let rapide = false;             // pendant la construction d'une page : réponses en mémoire acceptées
 let aRelire = [];               // relectures déclenchées par la page en cours de construction
 let ageAffiche = 0;             // âge de la donnée la plus ancienne affichée depuis le cache (ms)
+// PATCH 17 (P0) : aucune requête ne peut rester en attente indéfiniment (avant : pas de délai ; une API lente laissait
+// l'onglet sur l'animation de chargement sans fin). Au-delà du délai : erreur explicite et nouvel essai automatique.
+const DELAI_REQUETE_MS = 15000;
+// PATCH 17 (P0) : une donnée SECONDAIRE ne retarde jamais l'affichage de plus de `ms` : passé ce délai, la page
+// s'affiche sans elle (signalé) ; la requête continue et remplit la mémoire pour la prochaine actualisation
+function avecDelai(pr, ms, defaut) {
+  return Promise.race([pr.catch(() => defaut), new Promise((ok) => setTimeout(() => ok(defaut), ms))]);
+}
+// PATCH 17 (P0) : retour du réseau -> la page en erreur est relue immédiatement (sans attendre le prochain essai)
+window.addEventListener("online", () => { if ($("#err-relire") && visible()) render({ frais: true }); });
+function visible() { return document.visibilityState !== "hidden"; }
 async function reseau(path, opts = {}) {
-  const r = await fetch(path, {
-    credentials: "same-origin", ...opts,
-    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf, ...(opts.headers || {}) },
-  });
+  const ctl = new AbortController();
+  const minuteur = setTimeout(() => ctl.abort(), opts.delai || DELAI_REQUETE_MS);
+  let r;
+  try {
+    r = await fetch(path, {
+      credentials: "same-origin", ...opts, signal: ctl.signal,
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf, ...(opts.headers || {}) },
+    });
+  } catch (e) {
+    throw new Error(e && e.name === "AbortError" ? "le serveur ne répond pas (délai dépassé)" : "connexion au serveur impossible (réseau)");
+  } finally { clearTimeout(minuteur); }
   if (r.status === 401) { showLogin(csrf ? "Votre session a expiré (2 h sans activité ou 12 h depuis la connexion) : reconnectez-vous." : ""); throw new Error("auth"); }
   const ct = r.headers.get("content-type") || "";
   const body = ct.includes("json") ? await r.json() : await r.text();
@@ -236,12 +254,45 @@ function suivreDirect(marche, unite, cb) {
   ui.flux = f;
 }
 setInterval(() => { if (document.visibilityState !== "hidden") pastilleDirect(); }, 1000);
+// PATCH 17 (P0) — graphiques : mémoire par marché et unité ; marché pas encore téléchargé -> nouvelle lecture
+// automatique toutes les 2 s (le service des graphiques sert la demande prioritaire en quelques secondes), jamais
+// d'attente manuelle ni de chargement infini (arrêt après 3 min, message explicite).
+const GCACHE = new Map();
+async function chargerGraphique(m, u) {
+  const d = await api(`/api/graphique/${encodeURIComponent(m)}?unite=${u}&n=500`, { frais: true, delai: 20000 });
+  if (d.disponible) { GCACHE.set(`${m}|${u}`, { t: Date.now(), d }); if (GCACHE.size > 24) GCACHE.delete(GCACHE.keys().next().value); }
+  return d;
+}
+async function relireGraphique(m, u) {
+  try {
+    const d = await chargerGraphique(m, u);
+    if (tab === "graphique" && ui.gMk === m && (ui.gUnite || "1d") === u && d.disponible && !utilisateurOccupe()) { ui.gData = d; render(); }
+  } catch (_) { /* la version en mémoire reste affichée */ }
+}
+let attenteGraphique = null;
+function attendreGraphique(m, u) {
+  if (attenteGraphique && attenteGraphique.k === `${m}|${u}`) return;
+  const debut = Date.now(), k = `${m}|${u}`;
+  attenteGraphique = { k };
+  const tour = async () => {
+    if (!attenteGraphique || attenteGraphique.k !== k || tab !== "graphique" || ui.gMk !== m || (ui.gUnite || "1d") !== u) { if (attenteGraphique && attenteGraphique.k === k) attenteGraphique = null; return; }
+    const ecoule = Math.round((Date.now() - debut) / 1000);
+    if (ecoule > 180) { attenteGraphique = null; const a = $("#g-attente"); if (a) a.textContent = "Historique toujours indisponible après 3 minutes : le service des graphiques ne répond pas. Voir Réglages › Diagnostic."; return; }
+    try {
+      const d = visible() ? await chargerGraphique(m, u) : null;
+      if (d && d.disponible) { attenteGraphique = null; if (tab === "graphique" && ui.gMk === m) { ui.gData = d; ui.gVue = null; render(); } return; }
+      const a = $("#g-attente"); if (a) a.textContent = `En attente du téléchargement prioritaire depuis ${ecoule} s…`;
+    } catch (_) { /* réseau : on réessaie */ }
+    setTimeout(tour, 2000);
+  };
+  setTimeout(tour, 2000);
+}
 // PATCH 15b — liaison du graphique de marché (unités, indicateurs, historique plus ancien, plein écran)
 const DUREES_MS = { "15m": 9e5, "1h": 36e5, "4h": 144e5, "1d": 864e5 };
 function bindGraphiqueMarche() {
   document.querySelectorAll("[data-gunite]").forEach((b) => { b.onclick = () => { ui.gUnite = b.dataset.gunite; render({ frais: true }); }; });
   document.querySelectorAll("[data-gind]").forEach((b) => { b.onclick = () => { ui.gInd[b.dataset.gind] = !ui.gInd[b.dataset.gind]; dernierHtml = ""; render(); }; });
-  const rl = $("#g-relire"); if (rl) rl.onclick = () => { ui.gData = null; render({ frais: true }); };
+  const rl = $("#g-relire"); if (rl) rl.onclick = () => { ui.gData = null; attenteGraphique = null; render({ frais: true }); };
   const cv = $("#g-chart");
   if (!cv || !ui.gData || !ui.gData.disponible) return;
   const d = ui.gData, u = d.unite, ind = ui.gInd, tip = $("#g-tip");
@@ -1081,7 +1132,9 @@ const views = {
     // /api/portfolio (positions, protections, alertes, bénéfice) + /api/portefeuilles (vue des trois portefeuilles) :
     // autant de requêtes qu'avant (la courbe du principal est incluse dans /api/portefeuilles), aucune en double
     const [st, pf, rp, mk, inc] = await Promise.all([api("/api/status"), api("/api/portfolio"),
-      api(`/api/portefeuilles?periode=${encodeURIComponent(periodePf())}`),
+      // PATCH 17 (P0) : une vue secondaire en échec n'empêche plus l'affichage de l'accueil (valeurs du portefeuille
+      // principal reprises de /api/portfolio ; courbe absente, signalée)
+      avecDelai(api(`/api/portefeuilles?periode=${encodeURIComponent(periodePf())}`), 3000, { portefeuilles: [], indisponible: true }),
       api("/api/markets").catch(() => ({})), api("/api/incidents").catch(() => ({})), noms()]);
     lastStatus = st; banner(st); ui.mkCache = mk;
     ui.held = positionRows(pf).map((r) => r.marche);
@@ -1091,6 +1144,7 @@ const views = {
     return `${pageHead(`<span class="logo">${LOGO}</span>`, "Nelyqor", "Tableau de bord", `${statePill(st.etat)}<a class="icon-btn" href="#alerts" aria-label="Alertes">${ICON.bell}${nAl ? `<span class="dot"></span>` : ""}</a>`)}
     ${alertsCard(st, pf, inc)}
     ${portefeuillePrincipal(pp, pf, reel)}
+    ${rp.indisponible ? `<p class="reason" id="pf-indispo">Courbe du portefeuille momentanément indisponible : nouvel essai à la prochaine actualisation.</p>` : ""}
     <div class="card pf-moteur"><div class="row"><span>${ICON.robot} <b>Moteur de trading</b></span><b class="${st.moteur_vivant !== false && !st.moteur_perime ? "good" : "bad"}">${st.moteur_vivant !== false && !st.moteur_perime ? "En ligne" : "Hors ligne"}</b></div>
       <p class="mute">Un seul portefeuille · ${reel ? "argent réel" : "trading réel désactivé"} · stratégies validées coopérant sur le même capital (aucun double comptage)</p></div>
     ${positionsCard(pf, mk)}
@@ -1127,9 +1181,15 @@ const views = {
     const m = ui.gMk, u = ui.gUnite || "1d";
     if (!m) return views.marches();
     if (!ui.gData || ui.gData.marche !== m || ui.gData.unite !== u) {
-      ui.gData = await api(`/api/graphique/${encodeURIComponent(m)}?unite=${u}&n=500`, { frais: true });
+      // PATCH 17 (P0) : un graphique déjà consulté s'affiche AUSSITÔT depuis la mémoire, puis est relu
+      const k = `${m}|${u}`, c = GCACHE.get(k);
+      if (c && Date.now() - c.t < 600000) {
+        ui.gData = c.d;
+        if (Date.now() - c.t > 20000) setTimeout(() => relireGraphique(m, u), 0);
+      } else ui.gData = await chargerGraphique(m, u);
       ui.gVue = null;
     }
+    if (!ui.gData.disponible) attendreGraphique(m, u);
     const d = ui.gData, ind = ui.gInd || (ui.gInd = { volume: true, mm: true, sr: true });
     const bs = d.bougies || [], der = bs.length ? bs[bs.length - 1] : null;
     const rsi = bs.length ? rsiDernier(bs.map((b) => Number(b[4]))) : null;
@@ -1145,7 +1205,8 @@ const views = {
       ${d.disponible ? `<div class="pos-chart-wrap" id="g-chart-wrap"><canvas id="g-chart" aria-label="graphique en chandeliers de ${esc(m)}"></canvas><button type="button" class="fs-close" id="g-fs-x" aria-label="Quitter le plein écran">✕</button>
         <div class="pos-tip" id="g-tip">Touchez pour lire une bougie ; pincez pour zoomer, glissez pour remonter le temps.</div></div>
         ${d.plus_ancien_disponible ? `<button class="btn ghost" id="g-ancien">Charger l'historique plus ancien</button>` : `<p class="mute">${d.historique_complet ? (d.limite ? `Historique limité à ${esc(d.limite)}.` : "Début de l'historique : première cotation sur Bitvavo.") : "Historique plus ancien en cours de téléchargement."}</p>`}`
-        : `<div class="card empty"><p>${esc(d.note || "Historique indisponible.")}</p><button class="btn ghost" id="g-relire">Réessayer</button></div>`}
+        : `<div class="card empty" aria-busy="true"><p>Téléchargement prioritaire de l'historique en cours : le graphique s'affichera automatiquement dès réception.</p>
+          <p class="mute" id="g-attente">Vérification toutes les 2 secondes.</p><button class="btn ghost" id="g-relire">Vérifier maintenant</button></div>`}
       ${ind.mm && d.disponible ? `<p class="reason"><span style="color:#facc15">━</span> MM 20 · <span style="color:#a78bfa">━</span> MM 50 · <span style="color:#f472b6">━</span> MM 200 (moyennes mobiles exponentielles des clôtures chargées)${rsi !== null ? ` · RSI 14 : <b>${rsi.toFixed(0)}</b>` : ""}</p>` : ""}
       ${ind.sr && d.disponible ? `<div class="card dl"><h3>Supports et résistances</h3>
         ${(n.resistances || []).slice().reverse().map((x) => `<div class="drow"><span class="pill inc">Résistance</span><span>${esc(x.touches)} contacts</span><b>${prixFmt(x.prix)}</b></div>`).join("")}
@@ -1555,6 +1616,7 @@ async function run(fn) { try { await fn(); } catch (e) { if (e.message !== "auth
 const scrollPar = {};
 let dernierHtml = "";
 let generation = 0;
+let essaisErreur = 0;
 function go(t) {
   if (tab !== t) scrollPar[tab] = window.scrollY;
   tab = t;
@@ -1574,9 +1636,21 @@ async function render(o = {}) {
   let html;
   try { html = await views[t](); } catch (e) {
     clearTimeout(attente); rapide = false;
-    if (gen === generation && e.message !== "auth") { dernierHtml = ""; $("#view").innerHTML = `<div class="card bad">Erreur : ${esc(e.message)}</div>`; }
+    if (gen === generation && e.message !== "auth") {
+      // PATCH 17 (P0) : jamais d'écran bloqué — l'erreur est affichée et un nouvel essai part tout seul (2, 3, 5 puis 8 s ;
+      // aussitôt quand le réseau revient)
+      essaisErreur = Math.min(essaisErreur + 1, 4);
+      const dans = [2, 3, 5, 8][essaisErreur - 1];
+      dernierHtml = "";
+      $("#view").innerHTML = `<div class="card bad" role="alert"><p>Impossible d'afficher cette page : ${esc(e.message)}.</p>
+        <p class="mute">Nouvel essai automatique dans ${dans} s. Les autres onglets restent utilisables.</p>
+        <button class="btn ghost" id="err-relire">Réessayer maintenant</button></div>`;
+      const b = $("#err-relire"); if (b) b.onclick = () => render({ frais: true });
+      setTimeout(() => { if (gen === generation && tab === t && visible()) render({ frais: true }); }, dans * 1000);
+    }
     return;
   }
+  essaisErreur = 0;
   clearTimeout(attente);
   const relire = aRelire, age = ageAffiche; rapide = false;
   if (gen !== generation) return;                          // une navigation plus récente a eu lieu : on l'ignore

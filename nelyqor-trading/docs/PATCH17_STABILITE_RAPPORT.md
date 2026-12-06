@@ -8,6 +8,79 @@ Garde-fous respectés :
 - stratégies, seuils financiers, minimums et protections inchangés ;
 - aucune donnée supprimée ; fichiers figés non modifiés.
 
+## 0. Complément urgent P0 — application bloquée (constats du 6 décembre 2026)
+
+Symptômes signalés : Accueil et Marchés bloqués sur les animations de chargement, graphique BTC-EUR indisponible même
+en 4 h, historique non téléchargé, demandes prioritaires sans effet, « données de marché périmées » malgré un moteur
+actif.
+
+### 0.1 Méthode : reproduire avant de corriger
+
+`scripts/banc_vps.py` monte une pile proche du VPS, sans aucun accès à Bitvavo :
+- le moteur principal tourne **en temps réel** : 120 marchés synthétiques, 120 ms de latence par requête, 30 jours
+  d'historique (un instantané par minute), dans un processus à part sur 2 cœurs ;
+- la **vraie API** tourne avec uvicorn sur 1 cœur et lit la même base d'affichage ;
+- le magasin des graphiques est rempli : BTC-EUR depuis 2019.
+
+Chaque route des onglets est mesurée seule, puis avec 4 utilisateurs simultanés pendant 60 s.
+`scripts/scenarios_pwa_vps.cjs` rejoue les gestes réels sur iPhone 13 émulé, sur cette pile.
+`scripts/mesure_graphiques.py` mesure le service des graphiques. Toutes les mesures « avant » portent sur
+`a0c5a14` (2026.12.0) ; les mesures « après » sont prises sur le même banc.
+
+### 0.2 Causes réelles
+
+| # | Cause | Preuve | Correction |
+|---|---|---|---|
+| P0-1 | **Courbe du capital quadratique** : la jointure sur la sous-requête agrégée (sans index) compare chaque instantané à chaque intervalle. `/api/portefeuilles` en dépend, et l'Accueil l'attend. | Avec 30 jours d'instantanés : 13 s sur 24 h, plus de 80 s sur 7 j, plus de 200 s sur « max ». La rétention est de 730 jours, donc la lenteur augmente chaque jour. | Requête `IN (SELECT MAX(ts) …)` : **4 ms**. Les points sont strictement identiques à l'ancienne requête (vérifié sur le banc et par test contre une référence indépendante). |
+| P0-2 | **La lecture lente de l'API bloquait le moteur.** La base d'affichage est en journal DELETE, partagée en lecture seule. Pendant la requête de P0-1, l'API tenait le verrou ; le moteur attendait **10 s à chaque publication**, puis échouait (« database is locked »). L'affichage restait alors figé sur un ancien battement de cœur. **C'est la cause de « Données de marché périmées » alors que le moteur tourne.** | 46 à 47 publications refusées en quelques minutes. Cycles du moteur : 24 sur 33 au-dessus de 5 s (jusqu'à 36 s), contre 0,13 s normalement. | Le moteur attend au plus **250 ms**, puis republie au cycle suivant. Une lecture de l'API de plus de **3 s est interrompue** et renvoie une erreur 503 explicite (« nouvel essai automatique »), au lieu de garder la base occupée. |
+| P0-3 | **Toutes les requêtes de l'API passent par une connexion SQLite verrouillée.** Une requête lente fait donc patienter toutes les autres, onglets compris. | En charge, **toutes** les routes dépassent 30 s, avec 32 échecs en 60 s. Le Statut attend 20 s derrière les Portefeuilles. | Corrigé par P0-1 et P0-2 : plus aucune lecture longue, et un plafond de 3 s. |
+| P0-4 | **Demandes prioritaires des graphiques lues seulement au début d'un cycle**, qui peut durer jusqu'à 15 min (budget de 3 × 300 s). Elles sont aussi traitées après les quatre unités complètes du marché en cours. | Une demande déposée pendant un cycle n'est **toujours pas servie après 180 s**. | Les demandes sont vérifiées **avant chaque requête**. Une passe rapide (1 requête par unité, soit les 1440 dernières bougies) rend le graphique affichable, puis l'historique complet suit. Le téléchargement interrompu reprend au cycle suivant. Demande servie en **1,0 s**. |
+| P0-5 | **Quota de Bitvavo partagé par l'adresse IP** (1000 unités par minute). Les services graphiques, essai et laboratoire peuvent l'épuiser au détriment du moteur, dont les requêtes publiques ne sont pas signées. | Le service graphiques consomme à lui seul environ 27 % du quota, avec une latence de 80 ms. | Les services secondaires s'arrêtent dès qu'il reste moins de 400 unités (graphiques, laboratoire) ou de 300 (essai). Le moteur garde sa réserve de 100. La stratégie et le rythme d'analyse ne changent pas. |
+| P0-6 | **Application** : aucun délai maximal sur les requêtes ; un Accueil « tout ou rien » (une seule route lente bloque toute la page) ; un graphique indisponible exigeait d'appuyer sur « Réessayer » ; aucune relance automatique après une erreur. | Avant : affichage initial de 13,8 s ; Réglages en chargement infini (plus de 20 s) ; graphique non affiché en 20 s. | Délai maximal de 15 s par requête (20 s pour un graphique), avec un message clair. Nouvel essai automatique après 2, 3, 5 puis 8 s, et immédiatement au retour du réseau. Les Portefeuilles ne retardent plus l'Accueil de plus de 3 s. Le graphique est relu toutes les 2 s pendant le téléchargement prioritaire, avec un message explicite au-delà de 3 min. Un graphique déjà consulté s'affiche depuis la mémoire. |
+| P0-7 | **Flux en direct** : une connexion WebSocket « ouverte » mais muette après une coupure (fréquent sur iPhone) n'était jamais refermée. **Service Worker** : un réseau muet laissait un écran blanc. | Analyse du code. | Le flux est refermé et rouvert après 35 s sans message (le serveur envoie un signe de vie toutes les 15 s), et rouvert dès le retour du réseau. Le Service Worker affiche la copie en cache après 6 s sans réponse. |
+
+**Vérifiés et écartés comme cause :**
+- **Service Worker et versions** : réseau d'abord, aucune donnée `/api/` en cache. Le numéro de version des fichiers
+  passe à `20261206-18`, pour que l'iPhone recharge le nouveau code.
+- **Migrations** : aucune migration n'est ajoutée par ce patch.
+- **Écriture des fichiers de prix en direct** (`direct.json`) : 34 ms de CPU par seconde pour 380 marchés, ce qui est
+  négligeable.
+
+### 0.3 Mesures avant et après (même banc, mêmes données)
+
+| Mesure | 2026.12.0 | Patch 17 | Objectif |
+|---|---|---|---|
+| `/api/portefeuilles` (Accueil), seul | aucune réponse en 30 s (80 s mesurées) | **16 ms** | — |
+| `/api/status`, seul | 20 s (bloqué derrière la précédente) | **3 ms** | — |
+| Toutes les routes, 4 clients pendant 60 s | toutes au-delà de 30 s, 32 échecs | p95 ≤ **103 ms**, 0 échec | — |
+| Publications de l'affichage refusées | 46 | **0** | — |
+| Cycles du moteur de plus de 5 s | 24 sur 33 (jusqu'à 36 s) | 12 sur 201 (cycles de décision, au plus 8,7 s ; médiane 0,16 s) | — |
+| Affichage initial (connexion → Accueil) | 13,8 s | **0,6 s** | < 2 s |
+| Navigation entre onglets | Réglages : chargement infini (plus de 20 s) | **38 à 129 ms** | < 300 ms |
+| Graphique déjà téléchargé, première ouverture | non affiché en 20 s | **0,1 à 0,45 s** | — |
+| Graphique déjà en mémoire | — | **58 ms** (profil navigateur : 57 ms) | < 1 s |
+| Graphique jamais téléchargé | « Réessayer dans une minute », manuel | **affiché tout seul 6,7 s après l'ouverture**, dont 4 s de téléchargement simulé | — |
+| Demande prioritaire pendant un cycle | non servie après 180 s | **1,0 s** | — |
+| Accueil avec `/api/portefeuilles` bloquée | page bloquée | **0,1 s** (courbe signalée indisponible) | — |
+| Coupure réseau de 15 s | — | message explicite, **reprise immédiate** au retour | reconnexion automatique |
+| Redémarrage de l'API (10 s d'arrêt) | — | **reprise 10,1 s après**, sans aucun clic | reconnexion automatique |
+| Erreurs JavaScript, chargements infinis | — | **0, 0** | aucun |
+
+**Actualisation des cours à la seconde** : la chaîne du flux en direct (Bitvavo → service graphiques → API →
+application) est inchangée. Le service écrit au plus une fois par seconde, et l'API relit toutes les 0,25 s. Elle n'a
+pas pu être mesurée contre le vrai Bitvavo, inaccessible dans l'environnement de développement.
+
+### 0.4 Tests
+
+`tests/test_patch17_p0.py` contient 13 tests. Ils vérifient :
+- que la courbe est identique à une référence indépendante et prend moins de 2 s avec 30 jours d'historique ;
+- que le moteur n'attend jamais plus de 1,5 s quand un lecteur tient la base ;
+- qu'une lecture trop longue est interrompue ;
+- que l'API renvoie une erreur 503 explicite ;
+- qu'une demande prioritaire est servie en moins de 5 s pendant un cycle ;
+- que les services secondaires cèdent le quota au moteur ;
+- les garde-fous de l'application : délai maximal, nouvel essai, Accueil, graphique, flux en direct, Service Worker.
+
 ## 1. Défauts trouvés, causes réelles, corrections
 
 ### 1.1 « Données de marché périmées » alors que le moteur est actif

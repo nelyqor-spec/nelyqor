@@ -15,6 +15,7 @@ import argparse
 import asyncio
 import os
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -25,11 +26,14 @@ log = get_logger("graphiques")
 LIMITE = 1440
 PROFONDEUR_15M_J = 180
 ORDRE = ("1d", "4h", "1h", "15m")
+RESERVE_QUOTA_IP = 400   # PATCH 17 (P0) : cède le quota IP de Bitvavo au moteur principal
 
 
 async def remplir(rest: Any, mag: Magasin, marche: str, unite: str, now: int, budget_req: int = 60,
-                  pause_s: float = 0.1) -> dict[str, Any]:
-    """Mise à jour incrémentale (vers le présent) puis remontée vers la première cotation. Reprenable."""
+                  pause_s: float = 0.1, interrompre: Callable[[], bool] | None = None) -> dict[str, Any]:
+    """Mise à jour incrémentale (vers le présent) puis remontée vers la première cotation. Reprenable.
+    PATCH 17 (P0) : `interrompre()` est consulté avant chaque requête (une demande prioritaire est arrivée) ; l'état
+    déjà téléchargé est enregistré et la suite reprend au cycle suivant."""
     pas = UNITES_MS[unite]
     meta = mag.meta(marche)
     m = meta.setdefault("unites", {}).setdefault(unite, {})
@@ -39,7 +43,7 @@ async def remplir(rest: Any, mag: Magasin, marche: str, unite: str, now: int, bu
     cotation = (meta.get("unites", {}).get("1d") or {}).get("premiere_cotation_ms")
     # 1) vers le présent
     curseur = (derniere + pas) if derniere is not None else (now // pas * pas - LIMITE * pas)
-    while curseur + pas <= now and req < budget_req:
+    while curseur + pas <= now and req < budget_req and not (interrompre and interrompre()):
         fin = min(curseur + LIMITE * pas, now // pas * pas + pas)
         r = mag.ajouter(marche, unite, await rest.candles(marche, unite, limit=LIMITE, start=curseur, end=fin), now)
         m["rejetees"] = int(m.get("rejetees", 0)) + r["rejetees"]
@@ -48,7 +52,8 @@ async def remplir(rest: Any, mag: Magasin, marche: str, unite: str, now: int, bu
         await asyncio.sleep(pause_s)
     premiere, derniere = mag.bornes(marche, unite)
     # 2) vers la première cotation
-    while not m.get("historique_complet") and premiere is not None and req < budget_req:
+    while not m.get("historique_complet") and premiere is not None and req < budget_req \
+            and not (interrompre and interrompre()):
         if plancher is not None and premiere <= plancher:
             m["historique_complet"], m["limite"] = True, f"{PROFONDEUR_15M_J} jours (volume de données)"
             break
@@ -90,27 +95,71 @@ def demandes(dossier: Path, mag: Magasin) -> list[str]:
     return out[:20]
 
 
+async def servir_demandes(rest: Any, mag: Magasin, dossier_demandes: Path, deja: set[str]) -> int:
+    """PATCH 17 (P0) — demandes prioritaires servies AUSSITÔT (vérifiées avant chaque requête du cycle) : une passe
+    RAPIDE (une requête par unité : les 1440 dernières bougies, de quoi afficher le graphique en quelques secondes),
+    puis l'historique complet de ce marché (lui-même interrompu par une demande plus récente). Avant : demandes lues
+    seulement au DÉBUT d'un cycle qui pouvait durer 15 min."""
+    n = 0
+    while True:
+        neufs = [mk for mk in demandes(dossier_demandes, mag) if mk not in deja]
+        if not neufs:
+            return n
+        deja.update(neufs)
+        nouvelle = _nouvelle_demande(dossier_demandes, mag, deja)
+        for budget, interrompre in ((1, None), (60, nouvelle)):   # passe rapide de TOUS, puis historique complet
+            for mk in neufs:
+                for u in ORDRE:
+                    try:
+                        await remplir(rest, mag, mk, u, int(time.time() * 1000), budget_req=budget,
+                                      interrompre=interrompre)
+                    except Exception as e:  # noqa: BLE001 — un marché en échec n'arrête pas le service
+                        log.warning("graphique : téléchargement en échec", extra={"data": {
+                            "market": mk, "unite": u, "err": type(e).__name__}})
+        for mk in neufs:
+            meta = mag.meta(mk)
+            meta["demande_servie_ms"] = int(time.time() * 1000)
+            mag.ecrire_meta(mk, meta)
+        n += len(neufs)
+
+
+def _nouvelle_demande(dossier: Path, mag: Magasin, deja: set[str]) -> Callable[[], bool]:
+    """Vrai dès qu'un marché demandé n'a pas encore été servi (consultation bornée : au plus une fois par 0,5 s)."""
+    etat = {"t": 0.0, "v": False}
+
+    def f() -> bool:
+        if time.monotonic() - etat["t"] >= 0.5:
+            etat["t"], etat["v"] = time.monotonic(), any(mk not in deja for mk in demandes(dossier, mag))
+        return bool(etat["v"])
+    return f
+
+
 async def cycle(rest: Any, mag: Magasin, dossier_demandes: Path, marches: list[str] | None, budget_s: float) -> None:
     t0 = time.monotonic()
     if marches is None:
         tous = [m["market"] for m in await rest.markets() if m.get("quote") == "EUR" and MARCHE_RE.match(m["market"])]
     else:
         tous = marches
-    ordre = demandes(dossier_demandes, mag) + [m for m in tous]
     vus: set[str] = set()
-    for mk in ordre:
+    for mk in tous:
+        await servir_demandes(rest, mag, dossier_demandes, vus)   # priorité absolue, vérifiée avant chaque marché
         if mk in vus or time.monotonic() - t0 > budget_s:
             continue
         vus.add(mk)
+        nouvelle = _nouvelle_demande(dossier_demandes, mag, vus)
         for u in ORDRE:
+            if nouvelle():
+                await servir_demandes(rest, mag, dossier_demandes, vus)
+                nouvelle = _nouvelle_demande(dossier_demandes, mag, vus)
             try:
-                await remplir(rest, mag, mk, u, int(time.time() * 1000))
+                await remplir(rest, mag, mk, u, int(time.time() * 1000), interrompre=nouvelle)
             except Exception as e:  # noqa: BLE001 — un marché en échec n'arrête pas le service
                 log.warning("graphique : téléchargement en échec", extra={"data": {"market": mk, "unite": u,
                                                                                    "err": type(e).__name__}})
         meta = mag.meta(mk)
         meta["demande_servie_ms"] = int(time.time() * 1000)
         mag.ecrire_meta(mk, meta)
+    await servir_demandes(rest, mag, dossier_demandes, vus)
 
 
 def main() -> None:
@@ -126,7 +175,10 @@ def main() -> None:
     marches = a.marches.split(",") if a.marches else None
 
     async def boucle() -> None:
-        rest = BitvavoREST()       # PUBLIC : aucune clé
+        rest = BitvavoREST(os.environ.get("NELYQOR_GRAPHIQUES_BITVAVO_URL", "https://api.bitvavo.com/v2"))  # PUBLIC
+        # PATCH 17 (P0) : la limite de Bitvavo (1000 / min) est PAR ADRESSE IP, partagée avec le moteur principal ; ce
+        # service s'arrête dès qu'il reste moins de 400 unités, pour laisser la priorité au moteur (réserve : 100)
+        rest.budget.reserve = RESERVE_QUOTA_IP
         direct = None
         url_ws = os.environ.get("NELYQOR_GRAPHIQUES_WS_URL", "wss://ws.bitvavo.com/v2/")
         if not a.une_fois and url_ws and os.environ.get("NELYQOR_GRAPHIQUES_DIRECT", "1") != "0":

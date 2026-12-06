@@ -20,7 +20,7 @@ export function fluxDirect(marche, unite, surMessage, surEtat = () => {}) {
   const ouvrir = () => {
     if (ferme) return;
     try { ws = new WebSocket(url); } catch (_) { planifier(); return; }
-    ws.onopen = () => { attente = 1000; surEtat("connecte"); };
+    ws.onopen = () => { attente = 1000; dernier = Date.now(); surEtat("connecte"); };
     ws.onmessage = (ev) => {
       dernier = Date.now();
       try { const m = JSON.parse(ev.data); if (m && m.type === "direct") surMessage(m); } catch (_) { /* message ignoré */ }
@@ -38,9 +38,14 @@ export function fluxDirect(marche, unite, surMessage, surEtat = () => {}) {
   // l'iPhone suspend les connexions en arrière-plan : reconnexion dès le retour au premier plan
   const visible = () => { if (document.visibilityState === "visible" && !ws && !ferme) { attente = 1000; ouvrir(); } };
   document.addEventListener("visibilitychange", visible);
+  // PATCH 17 (P0) : connexion « ouverte » mais muette (coupure réseau non signalée, fréquente sur iPhone) : le serveur
+  // envoie un signe de vie toutes les 15 s ; sans message depuis 35 s, la connexion est fermée puis rouverte
+  const garde = setInterval(() => { if (ws && ws.readyState === 1 && dernier && Date.now() - dernier > 35000) { try { ws.close(); } catch (_) { /* déjà fermé */ } } }, 5000);
+  const enLigne = () => { if (!ws && !ferme) { attente = 1000; clearTimeout(minuteur); ouvrir(); } };
+  window.addEventListener("online", enLigne);
   ouvrir();
   return {
-    fermer() { ferme = true; clearTimeout(minuteur); document.removeEventListener("visibilitychange", visible); try { ws && ws.close(); } catch (_) { /* déjà fermé */ } },
+    fermer() { ferme = true; clearTimeout(minuteur); clearInterval(garde); window.removeEventListener("online", enLigne); document.removeEventListener("visibilitychange", visible); try { ws && ws.close(); } catch (_) { /* déjà fermé */ } },
     vivant() { return !!ws && ws.readyState === 1 && Date.now() - dernier < 20000; },
   };
 }

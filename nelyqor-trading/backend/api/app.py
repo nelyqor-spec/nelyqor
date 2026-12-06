@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import time
 from datetime import datetime
 from decimal import Decimal
@@ -29,12 +30,15 @@ from ..accounting.fiscal import Acquisition, Cession, compute_2086, rows_to_csv
 from ..accounting.ledger import twr
 from ..core.clock import PARIS, new_id, paris_str, utc_iso
 from ..core.config import ROOT, Settings
+from ..core.logging import get_logger
 from ..core.num import D
 from ..guardian.guardian import REAL_CONFIRMATION_PHRASE
 from ..storage.channels import ReadOnlyView, open_api_db, open_command_writer
 from ..storage.db import Database
 from ..version import COMMIT, VERSION
 from .auth import AuthManager, device_label, parse_owner_secret
+
+log = get_logger("api")
 
 COOKIE = "nq_session"
 FRONTEND = Path(os.environ.get("NELYQOR_FRONTEND", ROOT / "frontend"))
@@ -417,9 +421,12 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         # pas être affiché plus grossièrement en 24 h qu'en 1 h : mêmes instantanés réels, même précision)
         depuis = max(start, int((first or {"t": None})["t"] or start))
         bucket = max(60_000, (now - depuis) // COURBE_POINTS)
-        rows = database.q("SELECT e.ts, e.equity_eur FROM equity_snapshots e JOIN (SELECT MAX(ts) m FROM equity_snapshots "
-                          "WHERE mode=? AND ts>=? GROUP BY ts / ?) x ON e.ts = x.m WHERE e.mode=? ORDER BY e.ts",
-                          (mode, start, bucket, mode))
+        # PATCH 17 (P0) : même résultat, coût LINÉAIRE. Avant, la jointure sur la sous-requête agrégée (sans index)
+        # comparait chaque instantané à chaque intervalle : 13 s sur 24 h, plus de 80 s sur 7 j avec 30 jours
+        # d'historique (1 instantané par minute) — l'accueil restait sur l'animation de chargement
+        rows = database.q("SELECT ts, equity_eur FROM equity_snapshots WHERE mode=? AND ts IN (SELECT MAX(ts) FROM "
+                          "equity_snapshots WHERE mode=? AND ts>=? GROUP BY ts / ?) ORDER BY ts",
+                          (mode, mode, start, bucket))
         flows = database.q("SELECT ts, kind, value_eur FROM external_flows WHERE mode=? AND identified=1 ORDER BY ts", (mode,))
         initial = s.initial_capital_eur if mode == "simulation" else D(0)
         pts, net, i = [], D(0), 0
@@ -1191,6 +1198,14 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
     @app.post("/api/control/ack_flow")
     def ack_flow(body: AckFlowBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
         return command("ack_flow", body.model_dump(), request)
+
+    @app.exception_handler(sqlite3.OperationalError)
+    async def _base_occupee(_: Request, exc: sqlite3.OperationalError) -> JSONResponse:
+        """PATCH 17 (P0) : lecture interrompue (trop longue) ou base momentanément occupée -> 503 EXPLICITE, que
+        l'application affiche et réessaie ; jamais une attente sans fin."""
+        log.warning("lecture de l'affichage impossible", extra={"data": {"err": str(exc)[:80]}})
+        return JSONResponse({"error": "données momentanément indisponibles (serveur occupé) : nouvel essai automatique"},
+                            status_code=503, headers={"Retry-After": "2", "Cache-Control": "no-store"})
 
     @app.exception_handler(HTTPException)
     async def http_exc(_: Request, exc: HTTPException) -> JSONResponse:

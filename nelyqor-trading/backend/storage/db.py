@@ -5,6 +5,7 @@ import contextlib
 import json
 import sqlite3
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -116,7 +117,7 @@ class Database:
     volume monté `:ro` (un lecteur WAL a besoin d'écrire le fichier -shm, impossible sur un montage `:ro`)."""
 
     def __init__(self, path: Path | str, readonly: bool = False, migrations: list[str] | None = None,
-                 journal_mode: str = "WAL") -> None:
+                 journal_mode: str = "WAL", busy_timeout_ms: int = 10_000, max_read_s: float | None = None) -> None:
         self.path = str(path)
         self.readonly = readonly
         self.migrations = MIGRATIONS if migrations is None else migrations
@@ -126,9 +127,17 @@ class Database:
         uri = f"file:{self.path}?mode=ro" if readonly else self.path
         self.conn = sqlite3.connect(uri, uri=readonly, check_same_thread=False, isolation_level=None)
         self.conn.row_factory = sqlite3.Row
-        self.conn.execute("PRAGMA busy_timeout=10000")  # sérialise les écrivains inter-processus
+        # sérialise les écrivains inter-processus. PATCH 17 (P0) : réglable — l'écrivain de la copie d'affichage
+        # (moteur) n'attend plus jamais 10 s un lecteur de l'API ; il réessaie au cycle suivant
+        self.conn.execute(f"PRAGMA busy_timeout={int(busy_timeout_ms)}")
         if readonly:
             self.conn.execute("PRAGMA query_only=1")
+            if max_read_s:
+                # PATCH 17 (P0) : une lecture plus longue que `max_read_s` est INTERROMPUE (erreur visible) au lieu de
+                # garder la base occupée : une requête lente de l'API ne peut plus bloquer la publication du moteur
+                self._debut_lecture = 0.0
+                self.conn.set_progress_handler(
+                    lambda: int(self._debut_lecture > 0 and time.monotonic() - self._debut_lecture > max_read_s), 10_000)
         else:
             if journal_mode not in ("WAL", "DELETE"):
                 raise ValueError(journal_mode)
@@ -172,6 +181,12 @@ class Database:
 
     def q(self, sql: str, args: tuple[Any, ...] = ()) -> list[sqlite3.Row]:
         with self._lock:
+            if hasattr(self, "_debut_lecture"):
+                self._debut_lecture = time.monotonic()
+                try:
+                    return list(self.conn.execute(sql, args).fetchall())
+                finally:
+                    self._debut_lecture = 0.0
             return list(self.conn.execute(sql, args).fetchall())
 
     def one(self, sql: str, args: tuple[Any, ...] = ()) -> sqlite3.Row | None:

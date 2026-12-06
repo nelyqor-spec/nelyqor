@@ -66,6 +66,7 @@ async def refresh_data(root: Path, n_markets: int, days: int) -> list[str]:
 
     store = CandleStore(root / "marche")
     rest = BitvavoREST()  # PUBLIC : aucune clé
+    rest.budget.reserve = 400  # PATCH 17 (P0) : quota IP de Bitvavo partagé ; priorité au moteur principal
     try:
         markets = await select_markets(rest, n_markets)
         for m in markets:
