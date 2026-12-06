@@ -22,13 +22,18 @@ def size_buy(*, equity: Decimal, available_quote: Decimal, current_exposure: Dec
              depth_quote: Decimal, stress_loss_frac: Decimal, max_stress_loss_eur: Decimal,
              optimizer_target: Decimal | None = None, reserve_fraction: Decimal | None = None,
              cap_base_fraction: Decimal = D("0.5"), exposure_fraction: Decimal | None = None,
-             round_up_to_min: bool = False, min_protegeable: Decimal | None = None) -> SizingResult:
+             round_up_to_min: bool = False, min_protegeable: Decimal | None = None,
+             budget_arrondi: Decimal | None = None) -> SizingResult:
     """`reserve_fraction` et `exposure_fraction` (profil) ne peuvent que DURCIR les bornes immuables.
 
     PATCH 6 — `min_protegeable` : montant d'achat minimal pour que la quantité reçue puisse être PROTÉGÉE par un stop
     valide chez Bitvavo (quantité × déclencheur ≥ minimum de l'ordre, après glissement et arrondi de la quantité) et
     revendue. Le minimum effectif est le plus grand du minimum d'achat et de ce minimum protégeable : un achat
-    « acceptable à l'achat » mais impossible à protéger n'est plus jamais passé."""
+    « acceptable à l'achat » mais impossible à protéger n'est plus jamais passé.
+
+    PATCH 19 (P0) — l'arrondi au minimum respecte AUSSI le budget de risque : le plafond de risque (score, règle des
+    45/100, confiance) et, s'il est fourni, `budget_arrondi` (½ Kelly plein et objectif J > 0, decision.py). Avant, seuls
+    les plafonds « durs » étaient vérifiés : un montant réduit par le risque pouvait être presque doublé."""
     reasons: list[str] = []
     reserve = equity * max(limits.min_reserve_fraction, reserve_fraction or ZERO)
     expo = min(limits.max_total_exposure_fraction, exposure_fraction) if exposure_fraction is not None \
@@ -63,10 +68,17 @@ def size_buy(*, equity: Decimal, available_quote: Decimal, current_exposure: Dec
         # position max, exposition, ordre max, profondeur, perte de stress, max Bitvavo) le permettent.
         hard = [v for k, v in caps.items() if k not in ("plafond_risque", "optimiseur")]
         fits = all(v >= mn for v in hard) and (available_quote - reserve) / (1 + fee_rate) >= mn
+        up = _ceil_quote(market, mn)
+        dans_budget = caps["plafond_risque"] >= up and (budget_arrondi is None or budget_arrondi >= up)
+        if round_up_to_min and amt >= mn / 2 and fits and not dans_budget:
+            budget = min(caps["plafond_risque"], budget_arrondi if budget_arrondi is not None else caps["plafond_risque"])
+            reasons.append(f"minimum {up} € au-dessus du budget de risque {market.round_quote(max(ZERO, budget))} € "
+                           f"(plafond de risque, ½ Kelly, objectif J > 0) : achat refusé, aucun arrondi vers le haut")
+            return SizingResult(ZERO, reasons, "budget_risque")
         if round_up_to_min and amt >= mn / 2 and fits:
-            up = _ceil_quote(market, mn)
             quoi = "minimum Bitvavo" if mn == market.min_order_quote else "minimum protégeable (achat + stop valide)"
-            reasons.append(f"montant {amt} porté au {quoi} {up} : plafonds durs et perte de stress respectés")
+            reasons.append(f"montant {amt} porté au {quoi} {up} : plafonds durs, perte de stress et budget de risque "
+                           f"respectés")
             return SizingResult(up, reasons, "minimum_bitvavo" if mn == market.min_order_quote else "minimum_protegeable")
         if mn > market.min_order_quote:
             lim = min(hard + [(available_quote - reserve) / (1 + fee_rate)])

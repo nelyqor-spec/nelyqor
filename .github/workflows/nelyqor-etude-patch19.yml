@@ -1,0 +1,51 @@
+# Nelyqor Trading — PATCH 19 : sécurisation des bénéfices (stop suiveur, prix de revient frais compris) et qualité des
+# entrées, sur bougies 1 h RÉELLES publiques de Bitvavo. Laboratoire uniquement : aucune clé, aucun ordre, aucune base de
+# production, aucune activation. Protocole : nelyqor-trading/scripts/etude_patch19.py (calibration puis validation).
+name: nelyqor-etude-patch19
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - "nelyqor-trading/scripts/etude_patch19.py"
+      - "nelyqor-trading/backend/strategies/cycle.py"
+      - ".github/workflows/nelyqor-etude-patch19.yml"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: nelyqor-trading
+
+env:
+  NELYQOR_REAL_TRADING_ALLOWED: "false"
+  NELYQOR_ROLE: lab
+
+jobs:
+  etude:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13", cache: pip, cache-dependency-path: nelyqor-trading/requirements.lock}
+      - run: pip install -r requirements.lock
+      - name: Téléchargement des bougies 1 h publiques (730 jours, 24 marchés EUR)
+        run: |
+          python scripts/download_candles.py --interval 1h --days 730 --pause 0.05 --time-budget 1800 \
+            --markets BTC-EUR,ETH-EUR,SOL-EUR,XRP-EUR,ADA-EUR,DOGE-EUR,LTC-EUR,DOT-EUR,LINK-EUR,AVAX-EUR,NEAR-EUR,BCH-EUR,TRX-EUR,XLM-EUR,ATOM-EUR,UNI-EUR,AAVE-EUR,SHIB-EUR,ETC-EUR,HBAR-EUR,ALGO-EUR,FIL-EUR,INJ-EUR,TAO-EUR
+          python scripts/download_candles.py --report --interval 1h > ../couverture_1h.json || true
+      - name: Étude (protocole figé)
+        run: python scripts/etude_patch19.py --out ../etude_patch19.json | tee ../etude_patch19.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nelyqor-etude-patch19
+          path: |
+            etude_patch19.json
+            etude_patch19.txt
+            couverture_1h.json
+          retention-days: 30
