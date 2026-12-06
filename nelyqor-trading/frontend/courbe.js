@@ -194,8 +194,7 @@ export function courbe(canvas, data0, opts = {}) {
     // niveaux de la position (entrée, stop, objectif) : tirets + étiquette à gauche
     // étiquettes jamais superposées (écartées d'au moins 18 px) ; la ligne reste au VRAI prix
     const tri = niveaux.slice().sort((a, b) => Y(a.prix) - Y(b.prix)), pos = new Map();
-    tri.forEach((l, i) => { let y = Y(l.prix); if (i) y = Math.max(y, pos.get(tri[i - 1]) + 18); pos.set(l, Math.min(y, TOP + ph - 8)); });
-    for (let i = tri.length - 2; i >= 0; i--) pos.set(tri[i], Math.min(pos.get(tri[i]), pos.get(tri[i + 1]) - 18));
+    placerEtiquettes(tri.map((l) => Y(l.prix)), TOP + 8, TOP + ph - 8, 18).forEach((y, i) => pos.set(tri[i], y));
     for (const l of tri) {
       const y = Y(l.prix), ye = pos.get(l); ctx.strokeStyle = l.couleur || C.txt; ctx.setLineDash([6, 4]); ctx.lineWidth = 1.2;
       ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(pw, y); ctx.stroke(); ctx.setLineDash([]);
@@ -263,4 +262,20 @@ export function courbe(canvas, data0, opts = {}) {
     donnees: () => data,
     detruire() { if (ro) ro.disconnect(); cancelAnimationFrame(rq); },
   };
+}
+
+// PATCH 19 — positions VERTICALES des étiquettes de niveaux (entrée, objectif, stop) : jamais superposées (écart minimal
+// `ecart`, réduit seulement si la hauteur ne suffit pas), toujours dans [haut, bas], ordre des prix conservé, aussi
+// près que possible du vrai prix. Les LIGNES restent tracées au vrai prix : seule l'étiquette se décale.
+export function placerEtiquettes(ys, haut, bas, ecart = 18) {
+  const n = ys.length;
+  if (!n) return [];
+  const e = n > 1 ? Math.min(ecart, (bas - haut) / (n - 1)) : ecart;
+  const out = ys.map((y) => Math.min(bas, Math.max(haut, y)));
+  for (let i = 1; i < n; i++) out[i] = Math.max(out[i], out[i - 1] + e);
+  if (out[n - 1] > bas) {
+    out[n - 1] = bas;
+    for (let i = n - 2; i >= 0; i--) out[i] = Math.min(out[i], out[i + 1] - e);
+  }
+  return out;
 }

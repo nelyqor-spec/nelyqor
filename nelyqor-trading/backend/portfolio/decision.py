@@ -196,6 +196,14 @@ def objectifs_prix(net: np.ndarray, last: float, cout_rt: float = 0.0) -> dict[s
             "note": "issues nettes de frais des cycles complets passés (entrée, stop, invalidation, durée)"}
 
 
+def perte_au_stop(prix_achat: float, stop: float, cout_ordre: float, frais: float) -> float:
+    """PATCH 19 — part du montant engagé perdue si le stop est exécuté : achat à prix × (1 + coût) avec frais, revente
+    au stop × (1 − coût) avec frais (pas de saut de prix supposé : estimation, pas une garantie)."""
+    if prix_achat <= 0:
+        return 1.0
+    return 1 - stop * (1 - cout_ordre) * (1 - frais) / (prix_achat * (1 + cout_ordre) * (1 + frais))
+
+
 def correlation_haircut(rets: pd.Series, held_returns: dict[str, Any] | None, window: int = 500) -> tuple[float, float]:
     """Réduction de taille si le candidat est fortement corrélé à des positions déjà détenues.
     Renvoie (facteur multiplicatif dans [0.5, 1], corrélation max)."""
@@ -408,7 +416,27 @@ class DecisionEngine:
                           min_protegeable=min_prot, budget_arrondi=budget)
             p.reasons += sz.reasons
             p.details["contrainte_liante"] = sz.binding
+            p.details["montant_optimiseur"] = round(float(equity) * f, 2)
             if sz.amount_quote <= 0:
+                out.append(p)
+                continue
+            # PATCH 19 (P0) — revérification FINALE après tout ajustement du montant (arrondi au minimum compris) :
+            # perte au stop visé, frais d'achat et de vente, demi-écart et glissement des deux ordres inclus, comparée au
+            # budget de perte du profil (perte de stress maximale). Aucun ajustement ne peut le dépasser silencieusement.
+            g = float(spread_frac) / 2 + regles.glissement
+            perte_frac = perte_au_stop(float(prix_ref), stop_vise, g, float(self.fee_taker))
+            perte_eur = float(sz.amount_quote) * perte_frac
+            budget_perte = float(equity * (profil.perte_stress_max if profil is not None else D("0.05")))
+            p.details.update({"prix_reference_achat": float(prix_ref), "perte_estimee_au_stop": round(perte_frac, 6),
+                              "perte_estimee_au_stop_eur": round(perte_eur, 4), "budget_perte_eur": round(budget_perte, 4)})
+            if stop_vise <= 0 or stop_vise >= float(prix_ref):
+                p.reasons.append(f"stop visé {stop_vise:.8g} non situé sous le prix d'entrée {float(prix_ref):.8g} : "
+                                 "achat refusé")
+                out.append(p)
+                continue
+            if perte_eur > budget_perte:
+                p.reasons.append(f"perte estimée au stop {perte_eur:.2f} € (frais et glissement compris) > budget de "
+                                 f"perte {budget_perte:.2f} € : achat refusé")
                 out.append(p)
                 continue
             # Comparaison systématique : marché / limité / attendre / rester en euros (espérances nettes historiques)

@@ -208,7 +208,9 @@ def statistiques(liste: list[dict[str, Any]]) -> dict[str, Any]:
             "rebond_apres_sortie_au_stop": (sum(x["rebond_apres_sortie"] for x in sorties_protection) /
                                             len(sorties_protection)) if sorties_protection else None,
             "duree_mediane_h": float(np.median([x["barres"] for x in liste])),
-            "par_raison": pd.Series([x["raison"] for x in liste]).value_counts().to_dict(), "par_regime": par_regime}
+            "par_raison": pd.Series([x["raison"] for x in liste]).value_counts().to_dict(), "par_regime": par_regime,
+            "par_marche": {m: {"trades": int(len(g)), "esperance": float(g.mean()), "gagnants": float((g > 0).mean())}
+                           for m, g in pd.Series(net, index=[x["marche"] for x in liste]).groupby(level=0)}}
 
 
 def evaluer(liste: list[dict[str, Any]], bornes: dict[str, int]) -> dict[str, Any]:
@@ -328,6 +330,25 @@ def resume(r: dict[str, Any]) -> str:
                   f"{_p(-n['perte_maximale_realisee'])} | {_p(rc['rendement_net'])} / {_p(-rc['perte_maximale_realisee'])} | "
                   f"{rc['frais_et_couts_eur']} | {_p(s.get('benefices_rendus_moyens'))} | "
                   f"{'—' if s.get('rebond_apres_sortie_au_stop') is None else f'{s['rebond_apres_sortie_au_stop']:.0%}'} |")
+    li += ["", "| Variante | Calibration : trades / espérance | Validation : t / espérance en R / durée médiane h | "
+           "Validation haussier | neutre | baissier | BCH-EUR (validation) | Sorties (validation) |",
+           "|---|---|---|---|---|---|---|---|"]
+    for k, v in r["variantes"].items():
+        c, s = v["calibration"]["statistiques"], v["validation"]["statistiques"]
+        if not s.get("trades"):
+            li.append(f"| {k} | {c.get('trades')} / {_p(c.get('esperance_nette'))} | — | — | — | — | — | — |")
+            continue
+        g = s.get("par_regime", {})
+        reg = [f"{g[x]['trades']} / {_p(g[x]['esperance'])}" if x in g else "—" for x in ("haussier", "neutre", "baissier")]
+        b = s.get("par_marche", {}).get("BCH-EUR")
+        bch = f"{b['trades']} / {_p(b['esperance'])} / {b['gagnants']:.0%}" if b else "—"
+        t = "—" if s.get("t") is None else f"{s['t']:.2f}"
+        li.append(f"| {k} | {c.get('trades')} / {_p(c.get('esperance_nette'))} | {t} / {s['esperance_en_R']:+.2f} R / "
+                  f"{s['duree_mediane_h']:.0f} | {' | '.join(reg)} | {bch} | {json.dumps(s.get('par_raison'))} |")
+    li += ["", "Données : " + "; ".join(f"{m} {d['debut'][:10]}→{d['fin'][:10]} ({d['bougies']} bougies, "
+                                      f"{d['ruptures_de_grille']} ruptures, validation dès {d['debut_validation'][:10]})"
+                                      for m, d in r["marches"].items()),
+           "", "Limites : " + " ; ".join(r["limites"])]
     li.append(f"\nDurée {r['duree_s']} s")
     return "\n".join(li)
 

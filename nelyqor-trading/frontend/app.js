@@ -1,14 +1,14 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261206-20";
-import { ICON, LOGO } from "./icons.js?v=20261206-20";
-import { signCommand } from "./sig.js?v=20261206-20";
-import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261206-20";
-import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261206-20";
-import { DUREE_PERIODE, PERIODES_COURBE, courbe as courbePrix, fenetre, fusionBougies, fusionTransactions } from "./courbe.js?v=20261206-20";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios } from "./position.js?v=20261206-20";
-import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261206-20";
-import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261206-20";
+import { DEMO } from "./demo.js?v=20261206-21";
+import { ICON, LOGO } from "./icons.js?v=20261206-21";
+import { signCommand } from "./sig.js?v=20261206-21";
+import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261206-21";
+import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261206-21";
+import { DUREE_PERIODE, PERIODES_COURBE, courbe as courbePrix, fenetre, fusionBougies, fusionTransactions } from "./courbe.js?v=20261206-21";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios, objectifPrix } from "./position.js?v=20261206-21";
+import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261206-21";
+import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261206-21";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1105,14 +1105,19 @@ const views = {
     const cur = (ui.posDirect && ui.posDirect.prix) || g.prix || pxOf(ui.mkCache, m), avg = Number(det.cout_moyen_eur || 0), qte = Number(det.quantite || 0);
     const actif = !!(row && row.statut === "actif");
     const stopPx = actif ? Number(row.declencheur) : Number((d.meta || {}).stop || od.stop || 0);
-    const objectif = od.objectifs && od.objectifs.prix_favorable ? Number(od.objectifs.prix_favorable) : null;
+    // PATCH 19 : l'objectif statistique est un rendement NET (frais, écart, glissement déduits). Avant la formule 2,
+    // le prix enregistré valait dernier × (1 + net) : il est corrigé ici du coût aller-retour enregistré À L'ACHAT
+    // (sinon les frais étaient déduits deux fois). Valeur enregistrée à l'achat, jamais recalculée pendant la détention.
+    const objectif = objectifPrix(od);
     const sc = scenarios({ qte, cout: det.cout_eur || (qte && avg ? qte * avg : null), frais: d.frais_taux, stop: stopPx, stopActif: actif, tp: null, objectif });
     const lat = cur && avg ? cur / avg - 1 : null, latEur = cur && qte ? qte * cur - Number(det.cout_eur || 0) : null;
     const tabs = [["graphique", "Graphique"], ["details", "Détails"], ["analyse", "Analyse"], ["historique", "Historique"]];
     const t = ui.posTab || "graphique";
     const age = o ? Math.max(0, Date.now() - o.ts) : null;
     const duree = age === null ? "—" : age < 3600e3 ? `${Math.round(age / 60e3)} min` : age < 86400e3 ? `${(age / 3600e3).toFixed(1).replace(".", ",")} h` : `${(age / 86400e3).toFixed(1).replace(".", ",")} j`;
-    const ln = (ic, k, v) => `<div class="drow">${ic}<span>${k}</span><b>${v}</b></div>`;
+    // PATCH 19 : une ligne sans icône plaçait son LIBELLÉ dans la colonne de 22 px réservée à l'icône (texte affiché
+    // verticalement, une lettre par ligne, sur iPhone) : la colonne reçoit désormais toujours un élément
+    const ln = (ic, k, v) => `<div class="drow">${ic || `<i aria-hidden="true"></i>`}<span>${k}</span><b>${v}</b></div>`;
     let body = "";
     if (t === "graphique") {
       // PATCH 18 : courbe du marché (mêmes 11 périodes que la page graphique), niveaux de la position superposés
@@ -1126,7 +1131,7 @@ const views = {
       body = `<div class="card dl">
         ${ln(ICON.markets, "Prix d'entrée (moyen)", prixFmt(avg))}${ln(ICON.coins, "Prix actuel", prixFmt(cur))}
         ${ln(ICON.target, "Sortie prévue (Take Profit)", "aucune · sortie dynamique")}
-        ${objectif ? ln(ICON.target, "Objectif statistique (non actif)", prixFmt(objectif)) : ""}
+        ${objectif ? ln(ICON.target, "Objectif statistique indicatif (à l'achat, non actif)", prixFmt(objectif)) : ""}
         ${ln(ICON.shield, `Sortie de sécurité (Stop Loss)`, stopPx ? `${prixFmt(stopPx)} ${actif ? "· actif" : "· NON actif"}` : "—")}
         ${ln(ICON.wallet, "Montant engagé (frais inclus)", eur(det.cout_eur))}${ln(ICON.layers, "Quantité", det.quantite ? Number(det.quantite).toLocaleString("fr-FR", { maximumFractionDigits: 8 }) : "—")}
         ${ln(ICON.scale, "Gain / perte latent", latEur !== null ? `<span class="${cls(latEur)}">${eur(latEur)} (${spct(lat)})</span>` : "—")}
@@ -1141,6 +1146,10 @@ const views = {
         <div class="card dl"><h3>Indicateurs enregistrés à l'achat</h3>
           ${ln("", "Espérance nette par signal (après frais)", od.esperance_nette !== undefined ? spct(od.esperance_nette) : "—")}
           ${ln("", "Signaux passés indépendants", esc(od.n_signaux_independants ?? "—"))}${ln("", "Solidité statistique (t)", esc(od.t_statistique ?? "—"))}
+          ${ln("", "Seuil t exigé à l'achat", od.seuil_t !== undefined ? esc(od.seuil_t) : "non enregistré")}
+          ${od.perte_estimee_au_stop !== undefined ? ln("", "Perte estimée au stop (à l'achat, frais compris)", `${spct(-od.perte_estimee_au_stop)} · budget ${eur(od.budget_perte_eur)}`) : ""}
+          ${od.contrainte_liante ? ln("", "Contrainte de taille", esc(od.contrainte_liante)) : ""}
+          ${o.version_regles ? ln("", "Règles de décision", `${esc(o.version_regles)} · ${paris(o.instantane_ms || o.ts)}`) : ln("", "Règles de décision", "version non enregistrée (achat antérieur au patch 19)")}
           ${ln("", "Régime du marché", esc(od.regime ?? "—"))}${ln("", "Coût aller-retour estimé", od.cout_aller_retour !== undefined ? pct(od.cout_aller_retour) : "—")}
           ${ln("", "Niveau de risque (expérimental)", o.risque !== null && o.risque !== undefined ? `${Math.round(o.risque)}/100` : "—")}
           ${ln("", "Confiance (expérimentale)", o.confiance !== null && o.confiance !== undefined ? `${Math.round(o.confiance)}/100` : "—")}
@@ -1163,9 +1172,10 @@ const views = {
       ${!actif && row ? `<p class="reason bad">⚠ NON PROTÉGÉE : ${esc(row.raison || "raison non publiée")}</p>` : ""}
       <div class="ptabs">${tabs.map(([k, l]) => `<button type="button" class="${k === t ? "on" : ""}" data-ptab="${k}">${l}</button>`).join("")}</div>
       ${body}
-      ${sc ? `<div class="scens">${scard("sc-fav", "Meilleur scénario", sc.fav ? `<b class="good">${spct(sc.fav.pct)}</b>` : "<b>—</b>", sc.fav ? `(${sc.fav.eur >= 0 ? "+" : ""}${eur(sc.fav.eur)})` : "", sc.fav ? "objectif statistique, pas un ordre" : "aucun objectif fixe")}
-        ${scard("sc-def", "Pire scénario", sc.def ? `<b class="bad">${spct(sc.def.pct)}</b>` : "<b>—</b>", sc.def ? `(${eur(sc.def.eur)})` : "", sc.def ? (sc.def.actif ? "au stop actif ; non garanti (glissement)" : "au stop visé NON actif ; non garanti") : "stop inconnu")}
-        ${scard("sc-rat", "Ratio Risque / Gain", `<b>${sc.ratio ? "1 : " + sc.ratio.toFixed(2).replace(".", ",") : "—"}</b>`, "", "frais de vente inclus")}</div>` : ""}`;
+      ${sc ? `<div class="scens">${scard("sc-fav", "Objectif statistique indicatif", sc.fav ? `<b class="${sc.fav.pct >= 0 ? "good" : "bad"}">${spct(sc.fav.pct)}</b>` : "<b>—</b>", sc.fav ? `(${sc.fav.eur >= 0 ? "+" : ""}${eur(sc.fav.eur)})` : "", sc.fav ? "75e centile des cycles passés, à l'achat ; pas un ordre" : "aucun objectif fixe")}
+        ${scard("sc-def", "Perte estimée au stop", sc.def ? `<b class="bad">${spct(sc.def.pct)}</b>` : "<b>—</b>", sc.def ? `(${eur(sc.def.eur)})` : "", sc.def ? (sc.def.actif ? "stop actuel, actif ; non garanti (glissement)" : "stop actuel, NON actif ; non garanti") : "stop inconnu")}
+        ${scard("sc-rat", "Rapport objectif / perte", `<b>${sc.ratio ? "1 : " + sc.ratio.toFixed(2).replace(".", ",") : "—"}</b>`, "", "indicatif ; frais de vente inclus")}</div>
+        <p class="reason">Position entière (${esc(qte ? Number(qte).toLocaleString("fr-FR", { maximumFractionDigits: 8 }) : "—")} unités, coût frais d'achat inclus), comparée à l'objectif enregistré à l'achat et au stop ACTUEL. Ce rapport n'est pas le critère d'achat : l'achat exige une espérance nette positive et démontrée sur TOUS les cycles passés (espérance et t enregistrés dans l'onglet Analyse).</p>` : ""}`;
   },
   async accueil() {
     // PATCH 14 (accueil) : /api/portefeuilles fournit AUSSI le portefeuille principal complet (aucune requête en double)

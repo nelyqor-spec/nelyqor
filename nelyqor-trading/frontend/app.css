@@ -2,6 +2,8 @@
 /* Refonte graphique : bleu nuit et cyan (sombre, défaut), version claire équivalente ; « Auto » suit l'iPhone.
    Couleurs de sens INCHANGÉES : bleu = SIMULATION, ROUGE = ARGENT RÉEL, vert = gain, rouge = perte. */
 :root {
+  /* PATCH 19 : zones de sécurité iOS centralisées (encoche, île dynamique, barre d'accueil) */
+  --sat: env(safe-area-inset-top); --sab: env(safe-area-inset-bottom); --sal: env(safe-area-inset-left); --sar: env(safe-area-inset-right);
   --bg: #050b18; --bg-glow: rgba(34, 211, 238, .10); --bg-glow2: rgba(59, 130, 246, .12);
   --card: #0b1830; --card-glass: rgba(12, 26, 52, .82); --card2: #11234a; --line: rgba(110, 170, 255, .16);
   --line-strong: rgba(34, 211, 238, .38); --text: #eaf3ff; --mute: #9db0cc; --accent: #22d3ee; --accent2: #3b82f6;
@@ -37,7 +39,7 @@ html, body { margin: 0; color: var(--text); background-color: var(--bg);
   font: 15px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif; -webkit-text-size-adjust: 100%; }
 body { background-image: radial-gradient(120% 60% at 100% 0%, var(--bg-glow2), transparent 60%),
   radial-gradient(90% 50% at 0% 30%, var(--bg-glow), transparent 65%); background-attachment: fixed;
-  padding: 0 env(safe-area-inset-right) calc(80px + env(safe-area-inset-bottom)) env(safe-area-inset-left); min-height: 100vh; }
+  padding: 0 var(--sar) calc(80px + var(--sab)) var(--sal); min-height: 100vh; }
 .view { max-width: 640px; margin: 0 auto; padding: 10px 16px 104px; }
 .view > * { animation: rise .32s ease both; }
 @keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
@@ -48,7 +50,8 @@ h1 { font-size: 28px; line-height: 1.15; margin: 10px 0 4px; letter-spacing: -.0
 h2 { font-size: 13px; margin: 22px 2px 8px; color: var(--mute); font-weight: 700; text-transform: uppercase; letter-spacing: .07em; }
 h3 { font-size: 17px; margin: 0; font-weight: 700; letter-spacing: -.01em; }
 .page-head { display: flex; align-items: center; gap: 12px; margin: 6px 0 12px; }
-.page-head .grow { flex: 1; min-width: 0; }
+.page-head .grow { flex: 1 1 8em; min-width: 8em; }
+.page-head { flex-wrap: wrap; }
 .page-head .sub { color: var(--mute); font-size: 13px; margin-top: 2px; }
 .logo { width: 40px; height: 40px; flex: none; border-radius: 12px; display: grid; place-items: center;
   background: linear-gradient(145deg, #0e3a6e, #071a36); box-shadow: inset 0 0 0 1px rgba(34, 211, 238, .45), 0 0 18px rgba(34, 211, 238, .25); }
@@ -88,7 +91,10 @@ h3 { font-size: 17px; margin: 0; font-weight: 700; letter-spacing: -.01em; }
 .chip.info { background: var(--chip); color: var(--chip-text); border-color: transparent; }
 
 /* ---------------------------------------------------------------- bandeau de MODE (permanent) et bandeau d'état */
-.top { position: sticky; top: 0; z-index: 7; padding: env(safe-area-inset-top) 12px 0; background: linear-gradient(var(--bg) 70%, transparent); }
+.top { position: sticky; top: 0; z-index: 7; padding: var(--sat) 12px 0;
+  /* PATCH 19 : la zone de la barre d'état reste OPAQUE (avant : dégradé transparent sur 30 % de la hauteur, le contenu
+     défilant apparaissait sous l'heure quand le bandeau était court) */
+  background: linear-gradient(var(--bg) calc(100% - 10px), transparent); }
 .mode { display: flex; align-items: center; justify-content: center; gap: 8px; flex-wrap: wrap; padding: 7px 12px; margin: 6px auto 0; max-width: 616px;
   border-radius: 14px; font-size: 13px; color: #fff; text-align: center; box-shadow: 0 6px 18px rgba(0, 0, 0, .25); }
 .mode:empty { display: none; }
@@ -103,7 +109,7 @@ body.mode-real::after { content: ""; position: fixed; inset: 0; border: 4px soli
 
 /* ---------------------------------------------------------------- barre d'onglets (verre) + STOP toujours visible */
 .tabs { position: fixed; bottom: 0; left: 0; right: 0; display: flex; align-items: stretch; background: var(--tabs-bg); border-top: 1px solid var(--line);
-  padding: 4px calc(6px + env(safe-area-inset-right)) env(safe-area-inset-bottom) calc(6px + env(safe-area-inset-left));
+  padding: 4px calc(6px + var(--sar)) var(--sab) calc(6px + var(--sal));
   backdrop-filter: blur(16px) saturate(1.4); -webkit-backdrop-filter: blur(16px) saturate(1.4); z-index: 6; border-radius: 22px 22px 0 0; box-shadow: 0 -8px 24px rgba(0, 0, 0, .25); }
 .tabs button { flex: 1; min-width: 0; background: none; border: 0; color: var(--mute); font-size: 10.5px; font-weight: 600; padding: 7px 0 9px;
   display: flex; flex-direction: column; align-items: center; gap: 3px; min-height: 56px; position: relative; }
@@ -209,7 +215,7 @@ th { color: var(--mute); font-weight: 650; }
 .scroll { overflow-x: auto; }
 .sheet { position: fixed; inset: 0; background: rgba(1, 6, 16, .62); z-index: 40; display: flex; align-items: flex-end; backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px); }
 .sheet > div { background: var(--card); width: 100%; max-width: 640px; margin: 0 auto; border-radius: 24px 24px 0 0; border: 1px solid var(--line); border-bottom: 0;
-  padding: 20px calc(16px + env(safe-area-inset-right)) calc(18px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left)); max-height: 90vh; overflow: auto;
+  padding: 20px calc(16px + var(--sar)) calc(18px + var(--sab)) calc(16px + var(--sal)); max-height: 90vh; overflow: auto;
   animation: up .25s ease both; box-shadow: 0 -12px 40px rgba(0, 0, 0, .4); }
 @keyframes up { from { transform: translateY(24px); opacity: .6; } to { transform: none; opacity: 1; } }
 .sheet h2 { margin-top: 0; }
@@ -255,13 +261,14 @@ button.btn svg, a.btn svg, .link svg, .back svg { width: 20px; height: 20px; fle
 .card[data-mk] { padding: 12px 12px 12px 14px; }
 @media (max-width: 360px) { svg.spark { width: 54px; } .mk .px { min-width: 74px; } }
 /* positions : en-tête lisible (crypto, puis état de protection sur sa propre ligne) */
-.pos-head { display: flex; align-items: center; gap: 10px; }
+.pos-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pos-head .pos-id { flex: 1 1 8em; min-width: 8em; }
 .pos-head b { font-size: 16px; }
 .pos .prot { margin: 6px 0 2px; }
 /* générations et stratégies : titre et statut sur une ligne qui peut se replier (jamais de texte écrasé) */
 .gen-t { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; }
 .gen-t b { display: inline; font-size: 15.5px; }
-.gen-t .pill { flex: none; }
+.gen-t .pill { flex: 0 1 auto; max-width: 100%; }
 .gen .grow > .mute, .gen .grow > .reason { display: block; margin-top: 3px; }
 .reason { overflow-wrap: anywhere; }
 /* montants : jamais coupés entre le nombre et « € » ou « % » */
@@ -329,7 +336,8 @@ button.tx { display: flex; background: none; border: 0; border-top: 1px solid va
 .pos { background: rgba(127,127,127,.06); border: 1.5px solid var(--line); border-radius: 16px; padding: 12px 14px; margin: 10px 0; }
 .pos.ok { border-color: rgba(34,197,94,.75); box-shadow: 0 0 0 1px rgba(34,197,94,.15), 0 0 18px rgba(34,197,94,.10); }
 .pos.ko { border-color: rgba(239,68,68,.8); box-shadow: 0 0 0 1px rgba(239,68,68,.15), 0 0 18px rgba(239,68,68,.12); background: rgba(239,68,68,.06); }
-.pos-head { display: flex; align-items: center; gap: 10px; }
+.pos-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pos-head .pos-id { flex: 1 1 8em; min-width: 8em; }
 .pos-head > svg:last-child { width: 18px; height: 18px; flex: none; color: var(--mute); }
 .pos-id { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .pos-id b { font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -338,10 +346,10 @@ button.tx { display: flex; background: none; border: 0; border-top: 1px solid va
 .pos-px { display: flex; gap: 14px; align-items: baseline; margin: 8px 0 2px; flex-wrap: wrap; }
 .pos-px b:first-child { font-size: 22px; font-variant-numeric: tabular-nums; } .pos-px b + b { font-size: 17px; }
 .pos .row { flex-wrap: wrap; gap: 4px 12px; }
-.pos-top { display: grid; grid-template-columns: 40px 1fr 40px; align-items: center; margin: 4px 0 10px; }
+.pos-top { display: grid; grid-template-columns: 40px minmax(0, 1fr) 40px; align-items: center; margin: 4px 0 10px; }
 .pos-top h1 { text-align: center; font-size: 18px; margin: 0; }
 .pos-hero { display: flex; gap: 12px; align-items: center; } .pos-hero .coin { width: 56px; height: 56px; font-size: 14px; }
-.pos-hero b { font-size: 20px; display: block; } .pos-hero .mute { font-size: 13px; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+.pos-hero > div { min-width: 0; flex: 1 1 auto; } .pos-hero b { font-size: 20px; display: block; } .pos-hero .mute { font-size: 13px; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .pos-hero svg { width: 14px; height: 14px; vertical-align: -2px; }
 .pos-price { display: flex; align-items: center; gap: 12px; margin: 10px 0; flex-wrap: wrap; } .pos-price b { font-size: 28px; font-variant-numeric: tabular-nums; }
 .ptabs { display: grid; grid-template-columns: repeat(4, 1fr); border-bottom: 1px solid var(--line); margin: 6px 0 10px; }
@@ -354,18 +362,19 @@ button.tx { display: flex; background: none; border: 0; border-top: 1px solid va
 .pos-chart-wrap { position: relative; } #pos-chart { width: 100%; height: 300px; display: block; border-radius: 12px; background: rgba(2,6,23,.35); }
 .pos-tip { font-size: 12px; color: var(--mute); min-height: 18px; margin-top: 4px; }
 .fs-close { display: none; }
-.pos-chart-wrap.fs { position: fixed; inset: 0; z-index: 60; background: #020617; padding: env(safe-area-inset-top) 8px 8px; }
+.pos-chart-wrap.fs { position: fixed; inset: 0; z-index: 60; background: #020617; padding: var(--sat) 8px 8px; }
 .pos-chart-wrap.fs #pos-chart { height: calc(100dvh - 70px); }
-.pos-chart-wrap.fs .fs-close { display: block; position: absolute; top: calc(env(safe-area-inset-top) + 6px); right: 12px; z-index: 61; width: 40px; height: 40px; border-radius: 50%; border: 0; background: rgba(148,163,184,.25); color: #fff; font-size: 18px; }
-.scens { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0; }
+.pos-chart-wrap.fs .fs-close { display: block; position: absolute; top: calc(var(--sat) + 6px); right: 12px; z-index: 61; width: 40px; height: 40px; border-radius: 50%; border: 0; background: rgba(148,163,184,.25); color: #fff; font-size: 18px; }
+.scens { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 104px), 1fr)); gap: 8px; margin: 12px 0; }
 .scen { border-radius: 14px; padding: 10px 6px; text-align: center; display: flex; flex-direction: column; gap: 2px; border: 1.5px solid var(--line); min-width: 0; }
-.scen span { font-size: 12px; font-weight: 600; } .scen b { font-size: 18px; } .scen small { font-size: 12px; color: var(--mute); }
+.scen span { font-size: 12px; font-weight: 600; overflow-wrap: break-word; hyphens: auto; } .scen b { font-size: 18px; } .scen small { font-size: 12px; color: var(--mute); }
 .scen em { font-size: 10.5px; color: var(--mute); font-style: normal; line-height: 1.25; }
 .scen.sc-fav { border-color: rgba(34,197,94,.7); background: rgba(34,197,94,.08); }
 .scen.sc-def { border-color: rgba(239,68,68,.7); background: rgba(239,68,68,.08); }
 .scen.sc-rat { border-color: rgba(59,130,246,.7); background: rgba(59,130,246,.08); }
 .dl .drow { display: grid; grid-template-columns: 22px minmax(0, 1.15fr) minmax(0, 1fr); gap: 8px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 14px; }
 .dl .drow:last-child { border-bottom: 0; } .dl .drow svg { width: 18px; height: 18px; color: var(--mute); }
+.dl .drow > span { min-width: 0; overflow-wrap: break-word; } .dl .drow > i { display: block; }
 .dl .drow b { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .raison { border: 1.5px solid rgba(59,130,246,.6); background: rgba(59,130,246,.08); }
 .raison h3, .dl h3 { display: flex; align-items: center; gap: 6px; font-size: 16px; margin: 0 0 6px; } .raison h3 svg { width: 20px; height: 20px; }
@@ -373,7 +382,7 @@ button.tx { display: flex; background: none; border: 0; border-top: 1px solid va
 
 /* PATCH 10 : plein écran sans défilement de la page ; graphique plus haut en paysage */
 body.no-scroll { overflow: hidden; }
-@media (orientation: landscape) { .pos-chart-wrap.fs { padding: 8px env(safe-area-inset-right) 8px env(safe-area-inset-left); } }
+@media (orientation: landscape) { .pos-chart-wrap.fs { padding: 8px var(--sar) 8px var(--sal); } }
 .periodes-g { margin-top: 2px; } .periodes-g .mute { flex: none; font-size: 12px; margin-right: 2px; }
 .periodes-g button:disabled { opacity: .35; }
 
@@ -390,7 +399,7 @@ button[aria-busy="true"] { opacity: .6; pointer-events: none; }
 @keyframes sq { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 @media (prefers-reduced-motion: reduce) { .squelette span { animation: none; } button:active { transform: none; } }
 .attente { font-weight: 600; }
-#toast { position: fixed; left: 12px; right: 12px; bottom: calc(env(safe-area-inset-bottom) + 92px); z-index: 70; padding: 10px 14px;
+#toast { position: fixed; left: 12px; right: 12px; bottom: calc(var(--sab) + 92px); z-index: 70; padding: 10px 14px;
   border-radius: 12px; background: rgba(15,23,42,.95); color: #f8fafc; box-shadow: 0 6px 24px rgba(0,0,0,.35); font-size: 14px; }
 #toast p { margin: 2px 0; }
 
@@ -398,7 +407,7 @@ button[aria-busy="true"] { opacity: .6; pointer-events: none; }
 .gen .grow { min-width: 0; }
 .gen-t b, .gen .mute { overflow-wrap: anywhere; }
 .gen .mute { display: block; }
-.gen-t .pill { flex: none; }
+.gen-t .pill { flex: 0 1 auto; max-width: 100%; }
 .row > span { min-width: 0; overflow-wrap: anywhere; }
 .row > b.warn, .row > b.bad { white-space: normal; overflow-wrap: anywhere; min-width: 0; }
 .radar-lien { display: block; width: 100%; text-align: left; font: inherit; color: inherit; cursor: pointer; }
@@ -496,6 +505,10 @@ button.card.pf-carte { display: block; width: 100%; text-align: left; color: var
 /* PATCH 18 — largeur mobile : AUCUN élément ne peut élargir la page (cause : canvas sans taille CSS, dont la largeur
    interne ×3 devenait la largeur affichée -> page de 900 à 72 900 px, dézoom iOS, boutons coupés, graphique vide). */
 html, body { max-width: 100%; overflow-x: hidden; }
+/* PATCH 19 : « hidden » sur html ET body fait de body un conteneur de défilement : le bandeau collant (#top) défilait
+   alors avec la page et le contenu passait SOUS l'heure et la barre d'état. « clip » coupe le débordement sans créer de
+   conteneur de défilement (iOS 16+) ; « hidden » reste en repli pour les versions plus anciennes. */
+@supports (overflow-x: clip) { html, body { overflow-x: clip; } }
 canvas, img, svg, video, table { max-width: 100%; }
 .view { min-width: 0; }
 /* PATCH 18 — courbe de prix (style « marché ») */
@@ -522,9 +535,9 @@ canvas, img, svg, video, table { max-width: 100%; }
 .cr-wrap { position: relative; width: 100%; min-width: 0; }
 .cr-wrap canvas { display: block; width: 100%; height: 280px; touch-action: pan-y; -webkit-user-select: none; user-select: none; }
 .cr-wrap .fs-close { display: none; }
-.cr-wrap.fs { position: fixed; inset: 0; z-index: 60; background: var(--bg); padding: calc(env(safe-area-inset-top) + 52px) calc(8px + env(safe-area-inset-right)) calc(8px + env(safe-area-inset-bottom)) calc(8px + env(safe-area-inset-left)); }
+.cr-wrap.fs { position: fixed; inset: 0; z-index: 60; background: var(--bg); padding: calc(var(--sat) + 52px) calc(8px + var(--sar)) calc(8px + var(--sab)) calc(8px + var(--sal)); }
 .cr-wrap.fs canvas { height: 100%; }
-.cr-wrap.fs .fs-close { display: block; position: absolute; top: calc(env(safe-area-inset-top) + 6px); right: 12px; z-index: 61; width: 40px; height: 40px; border-radius: 50%; border: 0; background: rgba(148,163,184,.25); color: var(--text); font-size: 18px; }
+.cr-wrap.fs .fs-close { display: block; position: absolute; top: calc(var(--sat) + 6px); right: 12px; z-index: 61; width: 40px; height: 40px; border-radius: 50%; border: 0; background: rgba(148,163,184,.25); color: var(--text); font-size: 18px; }
 .cr-res { font-size: 12px; margin: 6px 0 0; }
 .chip-btn { border: 1px solid var(--line); background: rgba(127,127,127,.08); color: inherit; font: inherit; font-size: 12.5px; border-radius: 999px; padding: 5px 10px; min-height: 32px; }
 .chip-btn.on { border-color: var(--accent); color: var(--accent); }

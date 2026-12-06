@@ -86,8 +86,10 @@ def test_equilibre_reproduit_exactement_les_parametres_d_origine():
     assert a.action == b.action == "acheter"
     assert a.amount_quote == b.amount_quote and a.reasons == b.reasons and a.order_type == b.order_type
     # PATCH 4 : avec un avantage NET (t >= k), Équilibré décide exactement comme la chaîne d'origine (mode réel)
-    da = {k: v for k, v in a.details.items() if k not in ("profil", "t_statistique")}
-    db = {k: v for k, v in b.details.items() if k not in ("profil", "t_statistique")}
+    # PATCH 19 : « budget_risque_arrondi » n'existe que pour un profil qui autorise l'arrondi au minimum (information)
+    hors = ("profil", "t_statistique", "budget_risque_arrondi")
+    da = {k: v for k, v in a.details.items() if k not in hors}
+    db = {k: v for k, v in b.details.items() if k not in hors}
     assert da == db and b.details["profil"] == "equilibre"
     assert P.DEFAULT == "equilibre"
 

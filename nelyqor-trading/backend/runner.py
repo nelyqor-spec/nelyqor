@@ -72,6 +72,28 @@ INTERVAL_MS = 3_600_000
 # achat. L'historique de décision est porté à 3000 bougies (≈ 125 jours), relu depuis la base du moteur et complété une
 # fois par marché auprès de Bitvavo (bougies publiques, fenêtres de 1440).
 HISTORY_BARS = 3000
+def invariants_achat(p: Any) -> str | None:
+    """PATCH 19 (P0) — invariants d'une proposition d'achat du moteur principal, revérifiés juste avant la soumission.
+    Renvoie le motif de l'incohérence, ou None."""
+    d = p.details or {}
+    if d.get("methode") != "cycle complet (PATCH 15)":
+        return None
+    t, k, m = d.get("t_statistique"), d.get("seuil_t"), d.get("esperance_nette")
+    if m is None or float(m) <= 0:
+        return "espérance nette non positive"
+    if t is None or k is None or float(t) < float(k):
+        return f"t = {t} sous le seuil {k}"
+    pe, bp = d.get("perte_estimee_au_stop_eur"), d.get("budget_perte_eur")
+    if pe is not None and bp is not None and float(pe) > float(bp) + 1e-9:
+        return f"perte au stop {pe} € > budget {bp} €"
+    stop, ref = d.get("stop"), d.get("prix_reference_achat")
+    if stop is not None and ref is not None and not 0 < float(stop) < float(ref):
+        return "stop non situé sous le prix d'entrée"
+    return None
+
+
+# PATCH 19 : version des règles de décision enregistrée dans chaque instantané d'achat (traçabilité)
+VERSION_REGLES_DECISION = "patch19-1"
 # PATCH 16 (P0) : rafraîchissement horaire borné en REQUÊTES (limite publique Bitvavo : 1000 points de poids par minute,
 # une bougie = 1 point) : jusqu'à 60 marchés déjà chargés (1 requête chacun) + 10 premiers chargements (≈ 3 requêtes)
 RAFRAICHIR_MAX_CHARGES = 60
@@ -1437,8 +1459,12 @@ class Engine:
             params = dict(getattr(strat, "p", {}) or {})
             garder = ("regime", "esperance_nette", "ecart_type", "n_signaux_independants", "cout_aller_retour",
                       "spread_bps", "t_statistique", "taille_reduite", "objectifs", "stop", "minimum_protegeable",
-                      "contrainte_liante", "profil", "fraction_retenue", "these", "horizon", "seuil_t", "methode")
+                      "contrainte_liante", "profil", "fraction_retenue", "these", "horizon", "seuil_t", "methode",
+                      "budget_risque_arrondi", "montant_optimiseur", "prix_reference_achat", "perte_estimee_au_stop",
+                      "perte_estimee_au_stop_eur", "budget_perte_eur", "rang_classement")
             rec = {"mode": mode, "marche": mk, "ts": now, "strategie": p.strategy, "action": p.action,
+                   # PATCH 19 : instantané TRAÇABLE de la décision d'achat (jamais réécrit ensuite)
+                   "version_regles": VERSION_REGLES_DECISION, "instantane_ms": now,
                    "intent_id": intent_id, "statut": "intention_acceptee (exécution à confirmer par le journal)",
                    "montant_eur": str(p.amount_quote), "type_ordre": p.order_type, "raisons": list(p.reasons)[-8:],
                    "risque": p.risk, "confiance": p.confidence, "avantage_prudent": p.edge,
@@ -2040,7 +2066,9 @@ class Engine:
         statuses[mk] = {"protege": ps.protected, "etat": ps.state, "declencheur": fmt(ps.trigger) if ps.trigger
                         else None, "quantite_couverte": fmt(ps.covered_qty),
                         "raison": ps.reason if h.stop > 0 or ps.protected else
-                        f"niveau de stop inconnu (méta ou bougies absentes) ; {ps.reason}"}
+                        f"niveau de stop inconnu (méta ou bougies absentes) ; {ps.reason}",
+                        # PATCH 19 : correspondance stop SOUHAITÉ (moteur) / stop ACCEPTÉ (échange) / quantité détenue
+                        "stop_souhaite": fmt(h.stop) if h.stop > 0 else None, "quantite_detenue": fmt(h.qty)}
         if not ps.protected:
             statuses[mk].update(etat_petite_position(st, h.qty, ps))
             # PATCH 13 — RÉCUPÉRATION d'une position non protégeable (ex. TIA-EUR) : aucune protection valide n'a pu être
@@ -2254,6 +2282,14 @@ class Engine:
                     continue
                 nouv[0].details["rang_classement"] = rang
                 p = nouv[0]
+            incoherence = invariants_achat(p)
+            if incoherence:
+                # PATCH 19 (P0) : garde-fou final — une proposition qui ne respecte pas les invariants de décision
+                # (espérance > 0, t ≥ seuil, perte au stop dans le budget) n'est JAMAIS soumise, quelle qu'en soit la cause
+                log.error("achat incohérent refusé", extra={"data": {"market": mk, "motif": incoherence}})
+                self._record_decision(mode, p, False, p.reasons + [f"incohérence : {incoherence}"], True)
+                ent["reasons"] = list(p.reasons) + [f"incohérence : {incoherence}"]
+                continue
             # exposition RECALCULÉE depuis le journal (un achat rempli dans ce cycle y figure déjà) ;
             # l'exécuteur ajoute les achats encore en attente dans sa transaction
             chk = self._check(st, "buy", p.amount_quote, True, equity, cash,
