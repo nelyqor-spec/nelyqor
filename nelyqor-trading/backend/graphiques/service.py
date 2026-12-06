@@ -127,6 +127,12 @@ def main() -> None:
 
     async def boucle() -> None:
         rest = BitvavoREST()       # PUBLIC : aucune clé
+        direct = None
+        url_ws = os.environ.get("NELYQOR_GRAPHIQUES_WS_URL", "wss://ws.bitvavo.com/v2/")
+        if not a.une_fois and url_ws and os.environ.get("NELYQOR_GRAPHIQUES_DIRECT", "1") != "0":
+            # V2026.12 : temps réel (ticker de tous les marchés EUR, bougies en formation des graphiques consultés)
+            from .direct import executer
+            direct = asyncio.create_task(executer(url_ws, rest, mag.racine, dem))
         try:
             while True:
                 try:
@@ -140,6 +146,8 @@ def main() -> None:
                     if demandes(dem, mag):
                         break
         finally:
+            if direct is not None:
+                direct.cancel()
             await rest.client.aclose()
 
     asyncio.run(boucle())

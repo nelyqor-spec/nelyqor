@@ -121,6 +121,11 @@ export function DEMO(path) {
   if (path.startsWith("/api/historique?")) { const q = new URLSearchParams(path.split("?")[1]); const r = structuredClone(q.get("onglet") === "vendus" ? HV : data["/api/historique"]);
     return Promise.resolve({ ...r, periode: q.get("periode") }); }
   if (path === "/api/positions/cloturees") return Promise.resolve({ positions: [] });
+  if (path === "/api/essai") return Promise.resolve({ disponible: true, isole: true, additionne_au_principal: false, trading_reel: false,
+    note: "DÉMO : portefeuilles expérimentaux fictifs, isolés, jamais additionnés au portefeuille principal.", age_ms: 4000, perime: false,
+    marches: ["BTC-EUR", "ETH-EUR"], mesures: { cycles: 42, surveillance_s: 1 },
+    portefeuilles: [{ nom: "MS_pre_100", methode: "MS_pre", capital: "100", valeur: "100.00", resultat: "0.00", tresorerie: "100.00", achats: 0, ventes: 0, frais_eur: "0.00", positions: [], evaluations: 42, signaux: 0, demarrages: 1 },
+      { nom: "HASARD_500", methode: "HASARD", capital: "500", valeur: "497.10", resultat: "-2.90", tresorerie: "397.10", achats: 1, ventes: 0, frais_eur: "0.25", positions: ["ETH-EUR"], evaluations: 42, signaux: 1, demarrages: 1 }] });
   if (path.startsWith("/api/positions/")) return Promise.resolve(structuredClone(POS));
   if (path === "/api/ia/recherche") return Promise.resolve({ analyse: { marches: {} }, apprentissage: [], observations: { total: 0, avec_issue: 0, refusees: 0 }, strategies_autorisees: [], etudes: null, note: "Mode démonstration." });
   if (path.startsWith("/api/graphique/")) { // PATCH 15b : courbe DÉMO explicitement étiquetée (aucune donnée de marché)

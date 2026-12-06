@@ -13,6 +13,8 @@ on:
     paths:
       - "nelyqor-trading/backend/essai/**"
       - "nelyqor-trading/scripts/verifier_essai.py"
+      - "nelyqor-trading/backend/graphiques/direct.py"
+      - "nelyqor-trading/scripts/verifier_graphiques_direct.py"
       - ".github/workflows/nelyqor-essai-direct.yml"
 
 permissions:
@@ -41,6 +43,8 @@ jobs:
       - uses: actions/setup-python@v5
         with: {python-version: "3.13", cache: pip, cache-dependency-path: nelyqor-trading/requirements.lock}
       - run: pip install -r requirements.lock
+      - name: Graphiques en temps réel (WebSocket public Bitvavo, 2 min)
+        run: python scripts/verifier_graphiques_direct.py --duree-s 120 --dossier ../graphiques_direct
       - name: Essai en direct (14 bras) + contrôle mécanique, arrêts et reprises
         run: |
           set -u

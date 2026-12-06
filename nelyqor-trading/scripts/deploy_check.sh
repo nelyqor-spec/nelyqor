@@ -395,6 +395,14 @@ sys.exit(0 if d['trading_reel'] is False and m['cycles']>=2 and m['erreurs_sourc
 check "essai : cycles en direct publiés, 14 portefeuilles simulés, aucune erreur de source" wait_for 120 essai_cycles
 check "essai : vérification indépendante des portefeuilles (aucune anomalie)" \
   dc exec -T essai python scripts/verifier_essai.py /essai
+# Version 2026.12 : l'API lit l'essai en LECTURE SEULE (onglet IA), sans jamais l'additionner au portefeuille principal
+essai_api_ro() { ! dc exec -T api sh -c 'touch /essai/x' 2>/dev/null && api_json /api/essai | python3 -c "import json,sys
+d=json.load(sys.stdin); sys.exit(0 if d['disponible'] and len(d['portefeuilles'])==14 and d['additionne_au_principal'] is False else 1)" \
+  && api_json "/api/portefeuilles?periode=24h" | python3 -c "import json,sys
+d=json.load(sys.stdin); sys.exit(0 if [p['cle'] for p in d['portefeuilles']]==['principal'] else 1)"; }
+check "essai : lu par l'API en lecture seule (/api/essai), jamais additionné au portefeuille principal" essai_api_ro
+version_ok() { curl -s "http://localhost:$PORT/api/health" | python3 -c "import json,sys; sys.exit(0 if json.load(sys.stdin).get('version')=='2026.12.0' else 1)"; }
+check "version officielle 2026.12.0 annoncée par /api/health" version_ok
 labo_api_ok() { api_json /api/laboratoire > "$WORK/labo.json"; python3 -c "import json,sys; d=json.load(open(sys.argv[1]))
 sys.exit(0 if d.get('laboratoire') and d['laboratoire'].get('version') and 'filtres' in d else 1)" "$WORK/labo.json"; }
 check "laboratoire : rapport lu par l'API en lecture seule (/api/laboratoire)" wait_for 90 labo_api_ok

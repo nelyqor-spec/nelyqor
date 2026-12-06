@@ -51,6 +51,57 @@ GARDE_15M = 800                                                   # > 8 jours : 
 PROFONDEUR = 25
 
 
+class SuiviPrix:
+    """Meilleurs prix en DIRECT (canal public « ticker » du WebSocket Bitvavo, aucune clé) pour la surveillance à la
+    seconde. Une coupure n'arrête rien : la surveillance repasse sur des carnets REST plus espacés."""
+
+    def __init__(self, url: str, marches: list[str], horloge: Any) -> None:
+        self.url, self.marches, self.horloge = url, marches, horloge
+        self.prix: dict[str, tuple[Decimal, Decimal, int]] = {}      # marché -> (bid, ask, reçu_ms)
+        self.connecte = False
+        self.messages = 0
+        self.connexions = 0
+        self._arret = False
+
+    def frais(self, m: str, t: int, max_ms: int = 2_000) -> tuple[Decimal, Decimal] | None:
+        p = self.prix.get(m)
+        if p is None or not self.connecte or t - p[2] > max_ms or p[2] > t:
+            return None
+        return p[0], p[1]
+
+    def recevoir(self, msg: dict[str, Any]) -> None:
+        if msg.get("event") != "ticker" or msg.get("market") not in self.marches:
+            return
+        try:
+            bid, ask = D(str(msg["bestBid"])), D(str(msg["bestAsk"]))
+        except (KeyError, ArithmeticError, ValueError):
+            return
+        if bid > 0 and ask > bid:
+            self.prix[msg["market"]] = (bid, ask, self.horloge())
+            self.messages += 1
+
+    async def executer(self) -> None:  # pragma: no cover - réseau réel
+        import websockets
+        attente = 1.0
+        while not self._arret:
+            try:
+                async with websockets.connect(self.url, ping_interval=20, ping_timeout=10) as ws:
+                    self.connexions += 1
+                    await ws.send(json.dumps({"action": "subscribe",
+                                              "channels": [{"name": "ticker", "markets": self.marches}]}))
+                    self.connecte, attente = True, 1.0
+                    async for brut in ws:
+                        self.recevoir(json.loads(brut))
+            except Exception as e:  # noqa: BLE001 — reconnexion sur toute erreur
+                log.warning("ticker WebSocket coupé", extra={"data": {"err": type(e).__name__}})
+            self.connecte = False
+            await asyncio.sleep(attente)
+            attente = min(60.0, attente * 2)
+
+    def arreter(self) -> None:
+        self._arret = True
+
+
 class CacheBougies:
     """Bougies clôturées, première réception conservée, révisions comptées (table ``candles``)."""
 
@@ -114,8 +165,15 @@ class ServiceEssai:
         self.marches: dict[str, MarketInfo] = {}
         self.mesures: dict[str, Any] = {"cycles": 0, "erreurs_source": 0, "durees_cycle_ms": [], "latences_ms": [],
                                         "revisions_bougies": 0, "livres_perimes": 0,
-                                        "collectes_ms": [], "ages_livres_ms": []}
+                                        "collectes_ms": [], "ages_livres_ms": [], "surveillances": 0,
+                                        "surveillances_ws": 0, "surveillances_rest": 0, "surveillance_ms": [],
+                                        "carnets_surveillance": 0}
         self._sem = asyncio.Semaphore(8)                              # requêtes simultanées vers la source
+        self._verrou = asyncio.Lock()                                  # cycle et surveillance jamais simultanés
+        self.suivi: SuiviPrix | None = None
+        self.surveillance_s = float(os.environ.get("NELYQOR_ESSAI_SURVEILLANCE_S", "1"))
+        self.repli_s = float(os.environ.get("NELYQOR_ESSAI_REPLI_S", "5"))
+        self._dernier_repli = float("-inf")
         self._arret = False
         self._cpu0 = time.process_time()
         self._debut = time.time()
@@ -188,7 +246,59 @@ class ServiceEssai:
         return Instantane(t, MappingProxyType(livres), MappingProxyType(b15), 15, MappingProxyType(b1), 1)
 
     # ------------------------------------------------------------ boucle
+    async def surveiller_une_fois(self) -> int:
+        """Une passe de surveillance : marchés DÉTENUS seulement. Avec un prix WebSocket frais (≤ 2 s), un carnet
+        complet n'est lu que si un stop peut se déclencher ou être relevé ; sans flux frais, carnets REST de tous les
+        marchés détenus toutes les ``repli_s`` secondes. Retourne le nombre de carnets lus."""
+        if self.moteur is None:
+            return 0
+        held = sorted(self.moteur.detenus())
+        if not held:
+            return 0
+        t = self.horloge()
+        besoin, source = [], "ws"
+        for m in held:
+            px = self.suivi.frais(m, t) if self.suivi is not None else None
+            if px is None:
+                source = "rest"
+                if time.monotonic() - self._dernier_repli >= self.repli_s:
+                    besoin.append(m)
+            elif self.moteur.a_verifier(m, px[0]):
+                besoin.append(m)
+        if source == "rest" and besoin:
+            self._dernier_repli = time.monotonic()
+        if not besoin:
+            return 0
+        t0 = time.perf_counter()
+        res = await asyncio.gather(*(self._avec_garde(m, self._livre(m)) for m in besoin))
+        livres = {m: lv for m, lv in zip(besoin, res, strict=True) if lv is not None}
+        if not livres:
+            return 0
+        inst = Instantane(self.horloge(), MappingProxyType(livres), MappingProxyType({}), 15)
+        async with self._verrou:
+            await self.moteur.surveiller(inst)
+        self.mesures["surveillances"] += 1
+        self.mesures[f"surveillances_{source}"] += 1
+        self.mesures["carnets_surveillance"] += len(livres)
+        self.mesures["surveillance_ms"].append(round((time.perf_counter() - t0) * 1000, 1))
+        del self.mesures["surveillance_ms"][:-1000]
+        return len(livres)
+
+    async def boucle_surveillance(self) -> None:
+        while not self._arret:
+            debut = time.monotonic()
+            try:
+                await self.surveiller_une_fois()
+            except Exception as e:  # noqa: BLE001 — la surveillance ne s'arrête jamais sur une erreur
+                log.warning("surveillance en échec", extra={"data": {"err": f"{type(e).__name__}: {str(e)[:200]}"}})
+            await asyncio.sleep(max(0.05, self.surveillance_s - (time.monotonic() - debut)))
+
     async def cycle(self) -> Instantane:
+        assert self.moteur is not None
+        async with self._verrou:
+            return await self._cycle()
+
+    async def _cycle(self) -> Instantane:
         assert self.moteur is not None
         t0 = time.perf_counter()
         inst = await self.instantane()
@@ -225,7 +335,16 @@ class ServiceEssai:
                             "decision_ms_max": max(lat),
                             "collecte_ms_mediane": _q(self.mesures["collectes_ms"], 0.5),
                             "collecte_ms_p95": _q(self.mesures["collectes_ms"], 0.95),
-                            "age_livre_max_ms_p95": _q(self.mesures["ages_livres_ms"], 0.95), "memoire_max_mo": round(ru.ru_maxrss / 1024, 1),
+                            "age_livre_max_ms_p95": _q(self.mesures["ages_livres_ms"], 0.95),
+                            "surveillances": self.mesures["surveillances"],
+                            "surveillances_ws": self.mesures["surveillances_ws"],
+                            "surveillances_rest": self.mesures["surveillances_rest"],
+                            "carnets_surveillance": self.mesures["carnets_surveillance"],
+                            "surveillance_ms_p95": _q(self.mesures["surveillance_ms"], 0.95),
+                            "surveillance_s": self.surveillance_s,
+                            "ticker_ws": None if self.suivi is None else {
+                                "connecte": self.suivi.connecte, "messages": self.suivi.messages,
+                                "connexions": self.suivi.connexions}, "memoire_max_mo": round(ru.ru_maxrss / 1024, 1),
                             "cpu_s": round(time.process_time() - self._cpu0, 1),
                             "duree_s": round(time.time() - self._debut, 1)}}
         tmp = self.dossier / "etat.json.tmp"
@@ -235,6 +354,20 @@ class ServiceEssai:
     async def executer(self, duree_s: float | None = None) -> None:
         await self.demarrer()
         fin = time.monotonic() + duree_s if duree_s else None
+        taches = [asyncio.create_task(self.boucle_surveillance())]
+        if self.suivi is not None:
+            taches.append(asyncio.create_task(self.suivi.executer()))
+        try:
+            await self._boucle_cycles(fin)
+        finally:
+            self._arret = True
+            if self.suivi is not None:
+                self.suivi.arreter()
+            for tache in taches:
+                tache.cancel()
+            await asyncio.gather(*taches, return_exceptions=True)
+
+    async def _boucle_cycles(self, fin: float | None) -> None:
         while not self._arret and (fin is None or time.monotonic() < fin):
             debut = time.monotonic()
             try:
@@ -247,9 +380,8 @@ class ServiceEssai:
             except Exception as e:  # noqa: BLE001 — jamais d'arrêt sur une panne de cycle ; journalisée
                 self.mesures["erreurs_source"] += 1
                 log.warning("cycle en échec", extra={"data": {"err": f"{type(e).__name__}: {str(e)[:200]}"}})
-            attente = self.cycle_s - (time.monotonic() - debut)
-            if attente > 0:
-                await asyncio.sleep(attente)
+            while not self._arret and time.monotonic() - debut < self.cycle_s and (fin is None or time.monotonic() < fin):
+                await asyncio.sleep(min(1.0, self.cycle_s - (time.monotonic() - debut)))
 
     def arreter(self, *_: Any) -> None:
         self._arret = True
@@ -291,6 +423,10 @@ async def principal(a: argparse.Namespace) -> int:
         from .moteur import SortieStopEtDuree
         methodes = [(Hasard(q=1.0, exclure=()), SortieStopEtDuree(5))]
     svc = ServiceEssai(Path(a.dossier), rest, cycle_s=a.cycle_s, methodes=methodes)
+    ws = os.environ.get("NELYQOR_ESSAI_WS_URL", "wss://ws.bitvavo.com/v2/")
+    if url.startswith("https://api.bitvavo.com") and ws:
+        # prix en direct seulement contre l'API OFFICIELLE (jamais un faux service de test : repli REST)
+        svc.suivi = SuiviPrix(ws, list(svc.univers), svc.horloge)
     boucle = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         boucle.add_signal_handler(sig, svc.arreter)

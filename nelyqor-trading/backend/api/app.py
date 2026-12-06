@@ -8,6 +8,7 @@ Une API compromise peut mentir à l'affichage ou ne pas relayer une commande ; e
 journal, les flux, les intentions ni l'état du moteur."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
@@ -18,7 +19,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
@@ -32,6 +33,7 @@ from ..core.num import D
 from ..guardian.guardian import REAL_CONFIRMATION_PHRASE
 from ..storage.channels import ReadOnlyView, open_api_db, open_command_writer
 from ..storage.db import Database
+from ..version import VERSION
 from .auth import AuthManager, device_label, parse_owner_secret
 
 COOKIE = "nq_session"
@@ -197,7 +199,7 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         hb = database.kv_get("engine_heartbeat")
         age = (int(time.time() * 1000) - hb["ts"]) if hb else None
         # D3 : battement frais mais boucle figée (la vigie écrit le battement) = moteur NON vivant
-        return {"api": "ok", "engine_alive": age is not None and age < 120_000 and not (hb or {}).get("boucle_figee")}
+        return {"api": "ok", "version": VERSION, "engine_alive": age is not None and age < 120_000 and not (hb or {}).get("boucle_figee")}
 
     @app.post("/api/login")
     def login(body: LoginBody, request: Request, response: Response) -> dict[str, Any]:
@@ -414,6 +416,54 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
             raise HTTPException(400, "paramètre invalide")
         return servir(Magasin(os.environ.get("NELYQOR_GRAPHIQUES_DIR", "/graphiques")),
                       Path(os.environ.get("NELYQOR_GRAPHIQUES_DEMANDES", "/graphiques_demandes")), market, unite, fin, n)
+
+    @app.websocket("/api/direct/{market}")
+    async def graphique_direct(ws: WebSocket, market: str, unite: str = "15m") -> None:
+        """V2026.12 — graphique en TEMPS RÉEL : prix et bougie en formation poussés dès qu'ils changent (lus, en
+        LECTURE SEULE, dans le volume du service `graphiques`, alimenté par le WebSocket public de Bitvavo).
+        Session obligatoire (cookie), même origine obligatoire (anti-détournement), session revérifiée chaque 30 s."""
+        from urllib.parse import urlsplit
+
+        from ..graphiques.direct import DUREES_MS, lire, message_client
+        from ..graphiques.lecture import demander
+
+        sess = auth.get(ws.cookies.get(COOKIE))
+        origine = ws.headers.get("origin")
+        hote = ws.headers.get("host", "")
+        if sess is None or (origine is not None and urlsplit(origine).netloc != hote):
+            await ws.close(code=4401)
+            return
+        if not re.fullmatch(r"[A-Z0-9]{1,15}-EUR", market) or unite not in DUREES_MS:
+            await ws.close(code=4400)
+            return
+        await ws.accept()
+        racine = os.environ.get("NELYQOR_GRAPHIQUES_DIR", "/graphiques")
+        demandes = Path(os.environ.get("NELYQOR_GRAPHIQUES_DEMANDES", "/graphiques_demandes"))
+        demander(demandes, market)                    # ce marché passe en direct (bougies en formation)
+        chemin = Path(racine) / market / "direct.json"
+        vu, dernier_envoi, derniere_session, derniere_demande = -1.0, 0.0, time.monotonic(), time.monotonic()
+        intervalle = float(os.environ.get("NELYQOR_DIRECT_INTERVALLE_S", "0.25"))
+        try:
+            while True:
+                mono = time.monotonic()
+                if mono - derniere_session >= 30:
+                    if auth.get(ws.cookies.get(COOKIE)) is None:   # session révoquée : flux coupé
+                        await ws.close(code=4401)
+                        return
+                    derniere_session = mono
+                if mono - derniere_demande >= 300:
+                    demander(demandes, market)                     # graphique toujours ouvert : reste en direct
+                    derniere_demande = mono
+                try:
+                    mt = chemin.stat().st_mtime
+                except OSError:
+                    mt = 0.0
+                if mt != vu or mono - dernier_envoi >= 15:         # changement, ou signe de vie toutes les 15 s
+                    vu, dernier_envoi = mt, mono
+                    await ws.send_json(message_client(lire(racine, market), unite, int(time.time() * 1000)))
+                await asyncio.sleep(intervalle)
+        except (WebSocketDisconnect, RuntimeError):
+            return
 
     @app.get("/api/ia/recherche")
     def ia_recherche(_: Any = Depends(require_session)) -> dict[str, Any]:
@@ -738,6 +788,36 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                         + " Les portefeuilles adaptatifs (virtuels) sont arrêtés et archivés : leurs résultats restent consultables,"
                           " aucun euro virtuel n'a été transféré.",
                 "source": "valeurs réellement enregistrées (instantanés du moteur, relevés par minute des portefeuilles virtuels) — aucun point inventé"}
+
+    # ------------------------------------------------------------ Version 2026.12 : portefeuilles EXPÉRIMENTAUX
+    @app.get("/api/essai")
+    def essai(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """Résultats du moteur d'essai (service isolé), en LECTURE SEULE pour l'onglet IA. Ces portefeuilles sont
+        fictifs, séparés et ne sont JAMAIS additionnés au portefeuille principal (ni au capital, ni au graphique)."""
+        p = Path(os.environ.get("NELYQOR_ESSAI_DIR", "/essai")) / "etat.json"
+        base = {"isole": True, "additionne_au_principal": False, "trading_reel": False,
+                "note": "Portefeuilles expérimentaux FICTIFS, isolés en arrière-plan : leurs résultats ne sont pas "
+                        "additionnés au portefeuille principal. Aucune méthode n'est déclarée rentable sur cette base."}
+        try:
+            e = json.loads(p.read_text())
+        except (OSError, ValueError):
+            return {**base, "disponible": False, "portefeuilles": [],
+                    "raison": "moteur d'essai non démarré sur ce serveur (aucun résultat publié)"}
+        now = int(time.time() * 1000)
+        t = int(e.get("t_ms") or 0)
+        m = e.get("mesures") or {}
+        bras = []
+        for b in e.get("bras") or []:
+            nom = str(b.get("nom", ""))
+            meth, _sep, cap = nom.rpartition("_")
+            bras.append({k: b.get(k) for k in ("nom", "capital", "valeur", "resultat", "tresorerie", "achats", "ventes",
+                                                "frais_eur", "stops_executes", "erreurs", "pause", "evaluations",
+                                                "signaux", "demarrages", "depuis_ms", "positions", "baisse_max")}
+                        | {"methode": meth or nom})
+        return {**base, "disponible": True, "t_ms": t, "age_ms": max(0, now - t) if t else None,
+                "perime": not t or now - t > 5 * 60_000, "portefeuilles": bras, "marches": e.get("marches") or [],
+                "mesures": {k: m.get(k) for k in ("cycles", "erreurs_source", "livres_perimes", "surveillances",
+                                                   "surveillance_s", "duree_s")}}
 
     # ------------------------------------------------------------ PATCH 14.1 : historique des investissements
     hist_cache: dict[str, tuple[float, list[dict[str, Any]]]] = {}

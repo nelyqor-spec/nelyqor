@@ -83,6 +83,7 @@ services:
       NELYQOR_COMMANDS_DB: /commands/commandes.db
       NELYQOR_DISPLAY_DB: /display/affichage.db
       NELYQOR_API_DB: /apidata/api.db
+      NELYQOR_ESSAI_DIR: /essai
     volumes:
       - display:/display:ro   # copie d'affichage du moteur : LECTURE SEULE (phase 5)
       - commands:/commands    # seul canal écrit vers le moteur (table control_commands)
@@ -92,6 +93,7 @@ services:
       - laboratoire_data:/laboratoire:ro  # laboratoire continu (mise à jour « Stratégies ») : LECTURE SEULE
       - graphiques_data:/graphiques:ro  # PATCH 15b : bougies longues du service « graphiques » : LECTURE SEULE
       - graphiques_demandes:/graphiques_demandes  # PATCH 15b : demandes prioritaires (fichiers vides nommés par marché)
+      - essai_data:/essai:ro  # Version 2026.12 : résultats du moteur d'essai (portefeuilles expérimentaux) : LECTURE SEULE
       # PATCH 8 : état publié par l'agent de mise à jour de l'HÔTE — LECTURE SEULE (aucun socket Docker, aucun accès système)
       - ${NELYQOR_MAJ_DIR:-/var/lib/nelyqor/maj}:/maj:ro
     # aucun accès à engine_data (base du moteur) ni à engine_state

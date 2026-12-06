@@ -167,7 +167,8 @@ async def test_reprise_apres_arret_sans_recharger_ni_dupliquer(tmp_path):
     assert (b2.db.one("SELECT COUNT(*) n FROM fills")["n"], b2.meta()) == avant
     await svc2.cycle()
     assert rest2.appels.get("candles_1m", 0) <= len(MARCHES) * 2   # incrémental : pas de rechargement complet
-    assert b2.bilan.achats == 0                                 # position déjà détenue : aucun doublon
+    assert b2.bilan.achats == 1                                 # compteur conservé ; position détenue : aucun doublon
+    assert b2.db.one("SELECT COUNT(*) n FROM intents WHERE side='buy'")["n"] == 1
     actif = b2.db.one("SELECT COUNT(*) n FROM intents WHERE order_type='stopLoss' AND status='awaitingTrigger'")
     assert actif["n"] == 1                                      # protection reposée une seule fois
     pb, _ = verifier_dossier(tmp_path)
@@ -179,3 +180,90 @@ def test_catalogue_sans_variante_rejetee():
     noms = [m.nom for m, _ in catalogue()]
     assert noms == ["M1", "M2", "MS_court", "MS_pre", "MS_moyen", "HASARD", "CASH"]
     assert D("0.08") > 0
+
+
+# ------------------------------------------------------------------ version officielle : persistance et surveillance
+async def test_compteurs_conserves_apres_redemarrage(tmp_path):
+    h = Horloge()
+    meth = (Hasard(q=1.0, exclure=()), SortieStopEtDuree(240))
+    svc, _ = _service(tmp_path, h, methodes=[meth])
+    await svc.demarrer()
+    h.t = T0 // (15 * MIN) * (15 * MIN) + 15 * MIN + MIN
+    await svc.cycle()
+    b = svc.moteur.bras["HASARD_500"]
+    avant = (b.bilan.achats, b.bilan.evaluations, b.bilan.signaux, dict(b.bilan.abstentions))
+    assert avant[0] == 1 and b.bilan.demarrages == 1
+    depuis = b.bilan.depuis_ms
+    svc.fermer()
+    h.t += MIN
+    svc2, _ = _service(tmp_path, h, methodes=[meth])
+    await svc2.demarrer()
+    b2 = svc2.moteur.bras["HASARD_500"]
+    assert (b2.bilan.achats, b2.bilan.evaluations, b2.bilan.signaux, dict(b2.bilan.abstentions)) == avant
+    assert b2.bilan.demarrages == 2 and b2.bilan.depuis_ms == depuis      # rien n'est remis à zéro
+    await svc2.cycle()
+    etat = json.loads((tmp_path / "etat.json").read_text())
+    e = next(x for x in etat["bras"] if x["nom"] == "HASARD_500")
+    assert e["achats"] == 1 and e["demarrages"] == 2
+    svc2.fermer()
+
+
+class SuiviFaux:
+    def __init__(self) -> None:
+        self.prix: dict[str, tuple[D, D]] = {}
+
+    def frais(self, m, t, max_ms=2_000):
+        return self.prix.get(m)
+
+
+async def test_surveillance_a_la_seconde_stop_et_suivi_sans_requete_inutile(tmp_path, monkeypatch):
+    h = Horloge()
+    meth = (Hasard(q=1.0, exclure=()), SortieStopEtDuree(240))
+    svc, rest = _service(tmp_path, h, methodes=[meth])
+    await svc.demarrer()
+    h.t = T0 // (15 * MIN) * (15 * MIN) + 15 * MIN + MIN
+    await svc.cycle()
+    b = svc.moteur.bras["HASARD_500"]
+    (m,) = b.detenus()
+    stop0 = D(b.meta()[m]["stop"])
+    svc.suivi = SuiviFaux()
+    px = prix(m, h.t // MIN)
+    # 1) prix WS frais, loin du stop et sans hausse : AUCUN carnet demandé
+    svc.suivi.prix[m] = (D(str(px)) * D("0.9995"), D(str(px)) * D("1.0005"))
+    livres_avant = rest.appels.get("book", 0)
+    h.t += 1_000
+    assert await svc.surveiller_une_fois() == 0 and rest.appels.get("book", 0) == livres_avant
+    # 2) hausse : le suivi relève le stop dans la seconde (carnet complet lu pour ce seul marché)
+    import tests.test_patch16_essai_direct as mod
+    base = mod.prix
+    monkeypatch.setattr(mod, "prix", lambda mm, a: base(mm, a) * (1.03 if mm == m else 1.0))
+    svc.suivi.prix[m] = (D(str(px * 1.03)) * D("0.9995"), D(str(px * 1.03)) * D("1.0005"))
+    h.t += 1_000
+    assert await svc.surveiller_une_fois() == 1
+    assert D(b.meta()[m]["stop"]) > stop0 and b.bilan.relevements_stop >= 1
+    # 3) chute sous le stop : exécuté par la SURVEILLANCE, sans attendre le cycle de 60 s
+    monkeypatch.setattr(mod, "prix", lambda mm, a: base(mm, a) * (0.80 if mm == m else 1.0))
+    svc.suivi.prix[m] = (D(str(px * 0.80)), D(str(px * 0.801)))
+    h.t += 1_000
+    assert await svc.surveiller_une_fois() == 1
+    assert b.bilan.stops_executes == 1 and m not in b.detenus() and m not in b.meta()
+    assert svc.mesures["surveillances_ws"] == 2 and b.bilan.surveillances == 2
+    pb, _ = verifier_dossier(tmp_path)
+    assert pb == []
+    svc.fermer()
+
+
+async def test_surveillance_repli_rest_sans_flux_websocket(tmp_path):
+    h = Horloge()
+    meth = (Hasard(q=1.0, exclure=()), SortieStopEtDuree(240))
+    svc, rest = _service(tmp_path, h, methodes=[meth])
+    svc.repli_s = 3600.0
+    await svc.demarrer()
+    assert await svc.surveiller_une_fois() == 0                       # aucune position : rien à surveiller
+    h.t = T0 // (15 * MIN) * (15 * MIN) + 15 * MIN + MIN
+    await svc.cycle()
+    n = rest.appels.get("book", 0)
+    assert await svc.surveiller_une_fois() == 1                       # sans WebSocket : carnet REST du marché détenu
+    assert await svc.surveiller_une_fois() == 0                       # puis espacé (repli_s), jamais en rafale
+    assert rest.appels["book"] == n + 1 and svc.mesures["surveillances_rest"] == 1
+    svc.fermer()

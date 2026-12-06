@@ -1029,6 +1029,7 @@ class Engine:
                 suivies[f"{mode}|{mk}"] = (float(h.avg_cost), float(h.qty), float(h.stop), h.strategy)
                 if ph and h.stop > 0 and ph["bid"] <= float(h.stop):
                     self._remplis_hors_cycle = True  # revue immédiate des positions par la boucle principale
+                    self.reveiller()                 # V2026.12 : la boucle principale repart AUSSITÔT (≤ 1 s)
         if self.sorties_dynamiques is not None:
             try:  # toutes les positions, toutes stratégies ; aucune vente, aucun stop modifié (observation)
                 self.sorties_dynamiques.seconde(now, suivies, photos)
@@ -2619,7 +2620,15 @@ class Engine:
             return
         now = self.clock.now_ms()
         if not force and now - self._last_ws_markets_ms < 600_000:
-            return
+            # V2026.12 : une position NOUVELLE (achat du cycle) est suivie à la seconde sans attendre 10 min
+            try:
+                nouvelles = set(self.held_positions("simulation")) - set(self.ws_feed.markets)
+                if self.real_exec is not None:
+                    nouvelles |= set(self.held_positions("real")) - set(self.ws_feed.markets)
+            except Exception:  # noqa: BLE001
+                nouvelles = set()
+            if not nouvelles:
+                return
         self._last_ws_markets_ms = now
         held: list[str] = []
         for mode in ("real", "simulation"):
@@ -2662,6 +2671,27 @@ class Engine:
     def loop_frozen(self) -> bool:
         """Aucun cycle de boucle terminé depuis `frozen_after_ms` (D3) ; faux avant le premier cycle."""
         return self.last_cycle_ms > 0 and self.clock.now_ms() - self.last_cycle_ms > self.frozen_after_ms
+
+    # ------------------------------------------------------------ V2026.12 : réveil immédiat de la boucle principale
+    def reveiller(self) -> None:
+        """Demande un cycle immédiat (stop franchi détecté par l'analyse à la seconde). Sans effet hors boucle."""
+        ev = getattr(self, "_reveil", None)
+        if ev is not None:
+            ev.set()
+        self.reveils = getattr(self, "reveils", 0) + 1
+
+    async def attendre_cycle(self, max_s: float = 5.0) -> bool:
+        """Attend la fin de l'intervalle normal (5 s) OU un réveil. Retourne True si un réveil a écourté l'attente."""
+        ev = getattr(self, "_reveil", None)
+        if ev is None:
+            ev = self._reveil = asyncio.Event()
+        try:
+            await asyncio.wait_for(ev.wait(), timeout=max_s)
+            return True
+        except TimeoutError:
+            return False
+        finally:
+            ev.clear()
 
     async def vigil(self, every_s: float = 5.0) -> None:  # pragma: no cover - boucle de production
         while True:
@@ -2875,7 +2905,7 @@ async def main() -> None:  # pragma: no cover - point d'entrée de production
             for _ in range(min(60, 2 ** failures) // 5 + 1):
                 await eng.idle_tick()
                 await asyncio.sleep(5)
-        await asyncio.sleep(5)
+        await eng.attendre_cycle(5)  # V2026.12 : 5 s, ou aussitôt qu'un stop est franchi (analyse à la seconde)
 
 
 if __name__ == "__main__":  # pragma: no cover

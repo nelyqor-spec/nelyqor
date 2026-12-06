@@ -89,6 +89,8 @@ Déroulé : 20 min d'essai, arrêt normal, puis 7 min de reprise sur le même do
 
 ## 6. Limites restantes
 
+> **Version 2026.12** : trois de ces limites sont levées. Les compteurs sont conservés après redémarrage, la surveillance s'exécute chaque seconde via le ticker WebSocket, et les résultats sont affichés dans IA › Portefeuilles expérimentaux. Voir `docs/VERSION_2026_12.md`.
+
 - **Pas de preuve de rentabilité.** Une demi-heure en direct prouve que le moteur fonctionne, pas que les méthodes sont bonnes. Le jugement demande des semaines de données futures comparées à HASARD avant frais. Aucune méthode ne doit être activée dans le portefeuille principal sur cette base.
 - **Exécution simulée.** Elle se fait contre un instantané du carnet : pas de file d'attente, pas d'impact sur les cycles suivants, pas de latence d'ordre. Les stops ne sont vérifiés qu'une fois par cycle (60 s), alors qu'en réel ils se déclenchent à la milliseconde. Le glissement des stops est donc sous-estimé lors des chutes brutales.
 - **Données en REST, pas en WebSocket.** Un carnet peut avoir jusqu'à ≈ 60 s d'âge entre deux cycles. Le seuil d'achat de 15 s est vérifié au moment de la lecture.

@@ -1,12 +1,13 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261215-3";
-import { ICON, LOGO } from "./icons.js?v=20261215-3";
-import { signCommand } from "./sig.js?v=20261215-3";
-import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261215-3";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios } from "./position.js?v=20261215-3";
-import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261215-3";
-import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261215-3";
+import { DEMO } from "./demo.js?v=20261206-2";
+import { ICON, LOGO } from "./icons.js?v=20261206-2";
+import { signCommand } from "./sig.js?v=20261206-2";
+import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261206-2";
+import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261206-2";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios } from "./position.js?v=20261206-2";
+import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261206-2";
+import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261206-2";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -210,6 +211,29 @@ function niveauxPos() {
   const px = (ui.posDirect && ui.posDirect.prix) || ((ui.posData || {}).graphique || {}).prix;
   return px ? [...nv, { type: "prix", prix: Number(px), label: "" }] : nv;
 }
+// V2026.12 — temps réel : un seul flux WebSocket ouvert (graphique affiché), réutilisé tant que marché et unité ne
+// changent pas, fermé dès que l'écran ne montre plus de graphique. Sans flux : « différé » (bougies clôturées).
+function arreterFlux() { if (ui.flux) { ui.flux.h.fermer(); ui.flux = null; } }
+function pastilleDirect() {
+  const el = $("#direct-etat"), f = ui.flux;
+  if (!el) return;
+  const m = f && f.dernier, age = m && m.age_prix_ms !== null && m.age_prix_ms !== undefined ? m.age_prix_ms + (Date.now() - f.recu) : null;
+  const vif = f && f.h.vivant() && m && m.disponible && age !== null && age < 30000;
+  el.className = `pill ${vif ? "ok" : "sim"}`;
+  el.textContent = vif ? `● En direct · ${age < 2000 ? "à l'instant" : `il y a ${Math.round(age / 1000)} s`}`
+    : f && f.etat === "session" ? "Session expirée" : f && f.etat === "reconnexion" ? "Reconnexion…" : "Différé";
+}
+function suivreDirect(marche, unite, cb) {
+  const cle = `${marche}|${unite}`;
+  if (ui.flux && ui.flux.cle === cle) { ui.flux.cb = cb; return; }
+  arreterFlux();
+  if (demo) return;
+  const f = { cle, cb, dernier: null, recu: 0, etat: "" };
+  f.h = fluxDirect(marche, unite, (m) => { f.dernier = m; f.recu = Date.now(); try { f.cb(m); } catch (_) { /* écran changé */ } pastilleDirect(); },
+    (e) => { f.etat = e; pastilleDirect(); });
+  ui.flux = f;
+}
+setInterval(pastilleDirect, 1000);
 // PATCH 15b — liaison du graphique de marché (unités, indicateurs, historique plus ancien, plein écran)
 const DUREES_MS = { "15m": 9e5, "1h": 36e5, "4h": 144e5, "1d": 864e5 };
 function bindGraphiqueMarche() {
@@ -227,6 +251,13 @@ function bindGraphiqueMarche() {
     volumes: ind.volume, maintenant: () => Date.now(), vue: (x) => { ui.gVue = x; },
     indicateurs: ind.mm ? (bs) => { const c = bs.map((b) => Number(b[4])); return [{ couleur: "#facc15", v: mme(c, 20) }, { couleur: "#a78bfa", v: mme(c, 50) }, { couleur: "#f472b6", v: mme(c, 200) }]; } : null,
     lecture: (b) => { tip.innerHTML = `<b>${esc(dateHeure(b[0]))}</b> O ${prixFmt(b[1])} · H ${prixFmt(b[2])} · B ${prixFmt(b[3])} · C <b>${prixFmt(b[4])}</b> · Vol. ${Number(b[5]).toLocaleString("fr-FR", { maximumFractionDigits: 2 })}`; } });
+  // V2026.12 : bougie en formation et prix poussés par le WebSocket (jamais inventés)
+  suivreDirect(d.marche, u, (m) => {
+    if (!m.disponible || ui.gData !== d) return;
+    if ((m.bougies || []).length) { d.bougies = fusionnerBougies(d.bougies, m.bougies); graph.maj(d.bougies, null); }
+    const px = $("#g-prix"); if (px && m.prix) px.textContent = prixFmt(m.prix);
+    const lg = $("#g-prix-l"); if (lg && m.prix) lg.textContent = "dernier prix échangé (Bitvavo, en direct)";
+  });
   const anc = $("#g-ancien");
   if (anc) anc.onclick = async () => {
     anc.disabled = true;
@@ -260,6 +291,15 @@ function bindPosition() {
   ui.posChart = chandeliers(cv, bougiesPos(u), niveauxPos(), { unite: u, dec: decimales, n: v.n || nbBougies(perG(u), u), fin: v.auBout ? null : v.fin,
     maintenant: () => Date.now(), vue: (x) => { ui.posVue = x; },
     lecture: (b, enCours) => { tip.innerHTML = `<b>${esc(dateHeure(b[0]))}</b>${enCours ? ` <span class="pill sim">en cours</span>` : ""} O ${prixFmt(b[1])} · H ${prixFmt(b[2])} · B ${prixFmt(b[3])} · C <b>${prixFmt(b[4])}</b>`; } });
+  suivreDirect(ui.pos, u, (m) => {
+    if (!m.disponible || !ui.posData || !ui.posChart) return;
+    if (m.prix) ui.posDirect = { prix: Number(m.prix), ms: Date.now() - (m.age_prix_ms || 0) };
+    const g = ui.posData.graphique || (ui.posData.graphique = {}), bg = g.bougies || (g.bougies = {});
+    if ((m.bougies || []).length && (bg[u] || []).length) bg[u] = fusionnerBougies(bg[u], m.bougies);
+    ui.posChart.maj(bougiesPos(u), niveauxPos());
+    const el = $("#pos-prix"); if (el && ui.posDirect) el.textContent = prixFmt(ui.posDirect.prix);
+    const mj = $("#pos-maj"); if (mj) mj.innerHTML = majTexte(ui.posData.graphique, u, ui.posDirect);
+  });
   const w = $("#pos-chart-wrap"), fs = $("#pos-fs"), fx = $("#pos-fs-x");
   const plein = (on) => { w.classList.toggle("fs", on); document.body.classList.toggle("no-scroll", on); requestAnimationFrame(() => ui.posChart && ui.posChart.dessiner()); };
   if (fs) fs.onclick = () => plein(!w.classList.contains("fs"));
@@ -268,6 +308,7 @@ function bindPosition() {
 // cours en direct toutes les 10 s (requête légère), bougies toutes les 60 s : graphique MIS À JOUR, jamais réinitialisé
 async function rafraichirPosition(complet) {
   if (tab !== "position" || !ui.pos || !$("#sheet").hidden) return;
+  if (!complet && ui.flux && ui.flux.h.vivant()) return;   // V2026.12 : le WebSocket pousse déjà le cours
   try {
     const p = await api(`/api/positions/${encodeURIComponent(ui.pos)}/prix`, { frais: true });
     if (p && p.direct) ui.posDirect = p.direct;
@@ -667,30 +708,28 @@ function bindGraphes() {
 }
 const varTxt = (r, p) => (r === null || r === undefined ? "—" : `${Number(r) > 0 ? "+" : ""}${eur(r)}${p !== null && p !== undefined ? ` (${spct(p)})` : ""}`);
 const couleurPf = (k) => COULEURS_PF[k] || COULEURS_PF.principal;
-function sparkPf(points, k) {
-  const lp = linePoints((points || []).map((x) => x[1]), 76, 30, 3);
-  if (!lp) return `<svg class="spark" viewBox="0 0 76 30" aria-hidden="true"></svg>`;
-  return `<svg class="spark" viewBox="0 0 76 30" aria-hidden="true"><path fill="none" stroke="${couleurPf(k)}" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" d="${cheminMonotone(lp.pts)}"/></svg>`;
-}
 const jourFr = (t) => (t ? new Date(t).toLocaleDateString("fr-FR", { timeZone: "Europe/Paris", day: "2-digit", month: "long", year: "numeric" }) : "non enregistrée");
-function vueEnsemble(r, reel) {
-  const t = r.total || {};
-  return `<div class="card hero pf-hero" id="pf-ensemble">
-    <div class="pf-tete"><span class="mute">Vue d'ensemble</span><span class="pill ${reel ? "real" : "ok"}">${reel ? "RÉEL" : "Simulation"}</span></div>
-    <div class="cap-label">Valeur du portefeuille ${q("capital")}</div>
-    <div class="big" id="pf-total">${eur(t.valeur_eur)}</div>
-    <div class="pf-var ${cls(t.resultat_eur)}" id="pf-var">${varTxt(t.resultat_eur, t.rendement)}</div>
-    <div class="mute">Capital initial : ${eur(t.capital_initial_eur)}</div>
-    ${graphePf(t.points, COULEURS_PF.total, { grand: true, cible: "principal", label: "évolution du portefeuille principal" })}
+// Version 2026.12 : UN SEUL portefeuille principal sur l'accueil (capital total, disponible, investi, résultats,
+// graphique de performance). Les portefeuilles expérimentaux ne sont JAMAIS additionnés : onglet IA uniquement.
+function portefeuillePrincipal(pp, pf, reel) {
+  const val = pp.valeur_eur ?? pf.equity_eur;
+  return `<div class="card hero pf-hero ${reel ? "real" : "sim"}" id="capital-card">
+    <div class="pf-tete"><span class="mute">Mon portefeuille</span><span class="pill ${reel ? "real" : "ok"}">${reel ? "RÉEL" : "Simulation"}</span></div>
+    <div class="cap-label">${reel ? "Capital RÉEL total" : "Capital FICTIF total"} ${q(reel ? "mode" : "capital")}</div>
+    <div class="big" id="pf-total">${eur(val)}</div>
+    <div class="pf-var ${cls(pp.resultat_eur)}" id="pf-var">${varTxt(pp.resultat_eur, pp.rendement)}</div>
+    <div class="mute">Capital initial : ${eur(pp.capital_initial_eur)}</div>
+    ${reel ? `<p class="reason bad">Argent réel : il peut être perdu en totalité.</p>` : `<p class="reason">Ces euros n'existent pas : c'est un entraînement, aucun ordre réel n'est envoyé.</p>`}
+    ${graphePf(pp.points, COULEURS_PF.total, { grand: true, cible: "principal", label: "performance du portefeuille principal" })}
     ${periodesPf()}
-    <button class="link" data-goto="portefeuilles" data-cible="principal" id="go-portefeuilles"><span>Détail du portefeuille et historique</span>${ICON.chevron}</button>
-    <p class="reason">${reel ? "Portefeuille principal en <b>argent RÉEL</b>." : "Portefeuille principal <b>fictif</b> (simulation, aucun ordre réel)."}</p>
+    <div class="row"><span>Capital disponible</span><b id="pf-dispo">${eur(pp.disponible_eur)}</b></div>
+    <div class="row"><span>Investissements en cours</span><b id="pf-investi">${eur(pp.investi_eur)}</b></div>
+    ${pnlRows(pf, "")}
+    <div class="row"><span>Frais cumulés ${q("frais")}</span><span id="frais">${eur(pf.frais_eur)}</span></div>
+    <div class="row"><span>Rendement ${q("twr")}</span><b class="${cls(pf.twr)}" id="twr">${pct(pf.twr)}</b></div>
+    ${pf.pnl_note ? `<p class="reason">${esc(pf.pnl_note)}${pf.valorisation_ts ? ` (valorisation : ${esc(pf.valorisation_ts)})` : ""}</p>` : ""}
+    <button class="link" data-goto="capital" id="go-capital"><span>Détail financier, protections et historique</span>${ICON.chevron}</button>
   </div>`;
-}
-function lignePf(p) {
-  return `<button type="button" class="card pf-carte" data-goto="portefeuilles" data-cible="${esc(p.cle)}">
-    <div class="pf-carte-t"><span class="pf-ico" style="color:${couleurPf(p.cle)}">${ICON.wallet}</span><div class="grow"><b>${esc(p.nom)}</b><span class="mute">${esc(p.sous_titre)}</span></div>${ICON.chevron}</div>
-    <div class="pf-carte-b"><div><div class="pf-val">${eur(p.valeur_eur)}</div><div class="${cls(p.resultat_eur)}">${varTxt(p.resultat_eur, p.rendement)}</div></div>${sparkPf(p.points, p.cle)}</div></button>`;
 }
 function detailPf(p) {
   const adapt = p.cle !== "principal";
@@ -710,6 +749,35 @@ function detailPf(p) {
     <h3>Mes investissements</h3>
     <div class="inv" data-inv="${esc(p.cle)}"><p class="mute">Chargement…</p></div>
   </section>`;
+}
+
+// Version 2026.12 — onglet IA : portefeuilles EXPÉRIMENTAUX (moteur d'essai isolé) et ARCHIVES adaptatives.
+// Consultation seule : jamais additionnés au portefeuille principal, jamais lus par le moteur principal.
+function iaExperimentaux(e) {
+  const tete = `<div class="card" id="ia-essai"><div class="card-t">${ICON.flask}<span class="grow">Portefeuilles expérimentaux</span><span class="pill sim">isolés</span></div>
+    <p class="reason">${esc(e.note || "")}</p>`;
+  if (!e.disponible) return `${tete}<p class="mute">${esc(e.raison || "Aucun résultat publié.")}</p></div>`;
+  const m = e.mesures || {};
+  const ligne = (b) => `<details class="essai-pf"><summary><b>${esc(b.methode)}</b> · ${eur(b.capital)} → ${eur(b.valeur)} <span class="${cls(b.resultat)}">(${Number(b.resultat) > 0 ? "+" : ""}${eur(b.resultat)})</span></summary>
+      <div class="row"><span>Trésorerie</span><span>${eur(b.tresorerie)}</span></div>
+      <div class="row"><span>Achats / ventes</span><span>${esc(b.achats ?? 0)} / ${esc(b.ventes ?? 0)}</span></div>
+      <div class="row"><span>Stops exécutés</span><span>${esc(b.stops_executes ?? 0)}</span></div>
+      <div class="row"><span>Frais</span><span>${eur(b.frais_eur)}</span></div>
+      <div class="row"><span>Analyses / signaux</span><span>${esc(b.evaluations ?? 0)} / ${esc(b.signaux ?? 0)}</span></div>
+      <div class="row"><span>Positions</span><span>${esc((b.positions || []).join(", ") || "aucune")}</span></div>
+      <div class="row"><span>Suivi depuis</span><span>${b.depuis_ms ? esc(dateHeure(b.depuis_ms)) : "—"}${b.demarrages ? ` · ${esc(b.demarrages)} démarrage(s)` : ""}</span></div>
+      ${b.erreurs ? `<p class="reason warn">${esc(b.erreurs)} erreur(s) confinée(s) à ce portefeuille${b.pause ? " — entrées suspendues" : ""}.</p>` : ""}</details>`;
+  return `${tete}<p class="mute">Mis à jour ${e.age_ms != null ? `il y a ${Math.round(e.age_ms / 1000)} s` : "—"}${e.perime ? " · <b class=\"bad\">données anciennes</b>" : ""} · ${esc(m.cycles ?? 0)} cycle(s) · surveillance toutes les ${esc(m.surveillance_s ?? "—")} s · ${esc((e.marches || []).length)} marchés</p>
+    ${(e.portefeuilles || []).map(ligne).join("")}
+    <p class="reason">Une méthode n'est jamais déclarée rentable sur ces seuls résultats ; elle n'entre dans le moteur principal qu'après validation et décision explicite du propriétaire.</p></div>`;
+}
+function iaArchives(r) {
+  const st = r.archive_statut || {};
+  const echec = st.statut === "echec" ? `<p class="warn">⚠ Archivage des portefeuilles adaptatifs en échec (${esc(st.erreur || "")}) : leurs données d'origine sont conservées, nouvelle tentative automatique.</p>` : "";
+  if (!(r.archives || []).length) return echec ? `<div class="card">${echec}</div>` : "";
+  ui.pfMode = r.mode;
+  return `<h2>Archives</h2><div class="card pf-archives">${echec}<p class="reason">Portefeuilles adaptatifs <b>virtuels</b> ${st.statut === "reussi" ? "arrêtés et archivés (archive vérifiée)" : "arrêtés"}${r.archives[0].arrete_ms ? ` le ${esc(dateHeure(r.archives[0].arrete_ms))}` : ""} (PATCH 15). Leurs résultats et leur apprentissage sont conservés ; aucun euro virtuel n'a été transféré au portefeuille principal.</p>
+    ${r.archives.map((a) => `<details><summary>${esc(a.nom)} — ${eur(a.valeur_eur)} (${varTxt(a.resultat_eur, a.rendement)}) · ${esc(a.operations ?? 0)} opération(s)</summary>${detailPf(a)}</details>`).join("")}</div>`;
 }
 
 // ---------------------------------------------------------------- PATCH 14.1 : historique des investissements
@@ -947,6 +1015,7 @@ const views = {
         <div class="unites periodes-g" aria-label="Période affichée"><span class="mute">Période</span>${PERIODES_G.map(([k, l]) => `<button type="button" class="${k === perG(u) ? "on" : ""}" data-periode-g="${k}"${periodePossible(k, u) ? "" : " disabled"}>${l}</button>`).join("")}</div>
         <div class="pos-chart-wrap" id="pos-chart-wrap"><canvas id="pos-chart" aria-label="graphique en chandeliers"></canvas><button type="button" class="fs-close" id="pos-fs-x" aria-label="Quitter le plein écran">✕</button>
         <div class="pos-tip" id="pos-tip">Touchez le graphique pour lire une bougie ; pincez pour zoomer, glissez pour vous déplacer.</div></div>
+        <p class="reason"><span class="pill sim" id="direct-etat">Différé</span></p>
         <p class="reason" id="pos-maj">${majTexte(g, u, ui.posDirect)}</p>
         ${(g.bougies && (g.bougies[u] || []).length) ? "" : `<p class="mute">Bougies pas encore publiées par le moteur pour cette unité (mise à jour chaque minute, positions détenues seulement).</p>`}
         <p class="reason">Ligne bleue : prix moyen d'entrée. Rouge : stop ${actif ? "ACTIF chez l'échange" : "visé, NON actif"}. ${objectif ? "Vert pointillé : objectif STATISTIQUE (pas un ordre)." : ""} Aucun Take Profit fixe : sortie dynamique.</p>`;
@@ -999,34 +1068,22 @@ const views = {
     // PATCH 14 (accueil) : /api/portefeuilles fournit AUSSI le portefeuille principal complet (aucune requête en double)
     // /api/portfolio (positions, protections, alertes, bénéfice) + /api/portefeuilles (vue des trois portefeuilles) :
     // autant de requêtes qu'avant (la courbe du principal est incluse dans /api/portefeuilles), aucune en double
-    const [st, pf, rp, mk, inc, o] = await Promise.all([api("/api/status"), api("/api/portfolio"),
+    const [st, pf, rp, mk, inc] = await Promise.all([api("/api/status"), api("/api/portfolio"),
       api(`/api/portefeuilles?periode=${encodeURIComponent(periodePf())}`),
-      api("/api/markets").catch(() => ({})), api("/api/incidents").catch(() => ({})), api("/api/orders").catch(() => ({ fills: [] })), noms()]);
+      api("/api/markets").catch(() => ({})), api("/api/incidents").catch(() => ({})), noms()]);
     lastStatus = st; banner(st); ui.mkCache = mk;
     ui.held = positionRows(pf).map((r) => r.marche);
     const reel = modeInfo(st).kind === "real";
     const nAl = alertsFrom(st, pf).length;
-    const fills = (o.fills || []).slice(0, 5);
+    const pp = (rp.portefeuilles || []).find((x) => x.cle === "principal") || {};
     return `${pageHead(`<span class="logo">${LOGO}</span>`, "Nelyqor", "Tableau de bord", `${statePill(st.etat)}<a class="icon-btn" href="#alerts" aria-label="Alertes">${ICON.bell}${nAl ? `<span class="dot"></span>` : ""}</a>`)}
     ${alertsCard(st, pf, inc)}
-    ${vueEnsemble(rp, reel)}
-    <h2 class="pf-h">Mon portefeuille</h2>
-    ${(rp.portefeuilles || []).map(lignePf).join("")}
+    ${portefeuillePrincipal(pp, pf, reel)}
     <div class="card pf-moteur"><div class="row"><span>${ICON.robot} <b>Moteur de trading</b></span><b class="${st.moteur_vivant !== false && !st.moteur_perime ? "good" : "bad"}">${st.moteur_vivant !== false && !st.moteur_perime ? "En ligne" : "Hors ligne"}</b></div>
-      <p class="mute">Portefeuille principal · ${reel ? "argent réel" : "trading réel désactivé"} · analyse du marché en continu</p></div>
-    <div class="card ${reel ? "real" : "sim"}" id="capital-card">
-      <div class="card-t">${ICON.wallet}<span class="grow">Portefeuille principal — ${reel ? "capital RÉEL" : "capital FICTIF"}</span>${q(reel ? "mode" : "capital")}</div>
-      ${reel ? `<p class="reason bad">Argent réel : il peut être perdu en totalité.</p>` : `<p class="reason">Ces euros n'existent pas : c'est un entraînement, aucun ordre réel n'est envoyé.</p>`}
-      ${pnlRows(pf, "")}
-      <div class="row"><span>Frais cumulés ${q("frais")}</span><span id="frais">${eur(pf.frais_eur)}</span></div>
-      <div class="row"><span>Rendement ${q("twr")}</span><b class="${cls(pf.twr)}" id="twr">${pct(pf.twr)}</b></div>
-      ${pf.pnl_note ? `<p class="reason">${esc(pf.pnl_note)}${pf.valorisation_ts ? ` (valorisation : ${esc(pf.valorisation_ts)})` : ""}</p>` : ""}
-      <button class="link" data-goto="capital" id="go-capital"><span>Détail financier, protections et historique</span>${ICON.chevron}</button>
-    </div>
+      <p class="mute">Un seul portefeuille · ${reel ? "argent réel" : "trading réel désactivé"} · stratégies validées coopérant sur le même capital (aucun double comptage)</p></div>
     ${positionsCard(pf, mk)}
-    <div class="card" id="dernieres"><div class="card-t">${ICON.swap}<span class="grow">Dernières transactions</span></div>
-      ${fills.length ? fills.map(txRow).join("") : `<p class="mute">Aucune transaction exécutée pour l'instant.</p>`}
-      ${(o.fills || []).length > 5 ? `<button class="link" data-goto="capital"><span>Tout l'historique</span>${ICON.chevron}</button>` : ""}</div>
+    <div class="card" id="historique-inv"><div class="card-t">${ICON.swap}<span class="grow">Historique des investissements</span></div>
+      <div class="inv" data-inv="principal"><p class="mute">Chargement…</p></div></div>
     ${riskCard(mk, pf)}
     ${robotCard(st)}
     <button class="btn danger" id="btn-stop">${ICON.stop} Arrêt d'urgence (bloque les entrées)</button>
@@ -1035,13 +1092,11 @@ const views = {
   async portefeuilles() {
     const [r] = await Promise.all([api(`/api/portefeuilles?periode=${encodeURIComponent(periodePf())}`), noms()]);
     ui.pfMode = r.mode;
-    return `<div class="pos-top"><button class="icon-btn" data-goto="accueil" aria-label="Retour">${ICON.back}</button><h1>Mes portefeuilles</h1><span></span></div>
+    return `<div class="pos-top"><button class="icon-btn" data-goto="accueil" aria-label="Retour">${ICON.back}</button><h1>Mon portefeuille</h1><span></span></div>
     <p class="reason">${esc(r.note || "")}</p>
     ${periodesPf()}
-    ${(r.portefeuilles || []).map(detailPf).join("")}
-    ${r.archive_statut && r.archive_statut.statut === "echec" ? `<div class="card"><p class="warn">⚠ Archivage des portefeuilles adaptatifs en échec (${esc(r.archive_statut.erreur || "")}) : leurs données d'origine sont conservées, nouvelle tentative automatique.</p></div>` : ""}
-    ${(r.archives || []).length ? `<h2>Archives</h2><div class="card pf-archives"><p class="reason">Portefeuilles adaptatifs <b>virtuels</b> ${r.archive_statut && r.archive_statut.statut === "reussi" ? "arrêtés et archivés (archive vérifiée)" : "arrêtés"}${r.archives[0].arrete_ms ? ` le ${esc(dateHeure(r.archives[0].arrete_ms))}` : ""} (PATCH 15). Leurs résultats et leur apprentissage sont conservés ; aucun euro virtuel n'a été transféré au portefeuille principal.</p>
-      ${r.archives.map((a) => `<details><summary>${esc(a.nom)} — ${eur(a.valeur_eur)} (${varTxt(a.resultat_eur, a.rendement)}) · ${esc(a.operations ?? 0)} opération(s)</summary>${detailPf(a)}</details>`).join("")}</div>` : ""}
+    ${(r.portefeuilles || []).filter((x) => x.cle === "principal").map(detailPf).join("")}
+    <p class="reason">Les portefeuilles expérimentaux et les archives des portefeuilles adaptatifs sont consultables dans l'onglet <b>IA</b> ; ils ne sont jamais additionnés à ce portefeuille.</p>
     <p class="mute">${esc(r.source || "")}</p>`;
   },
   async marches() {
@@ -1070,7 +1125,7 @@ const views = {
     const n = d.niveaux || {};
     return `<div class="pos-top"><button class="icon-btn" data-goto="marches" aria-label="Retour">${ICON.back}</button><h1>${esc(baseOf(m))} · graphique</h1><span></span></div>
       <div class="pos-hero">${coin(m)}<div><b>${esc(m)}</b><span class="mute">${esc((NOMS && NOMS[baseOf(m)]) || "")} · prix en euros</span></div></div>
-      ${der ? `<div class="pos-price"><b>${prixFmt(der[4])}</b><span class="mute">clôture du ${esc(dateHeure(der[0] + DUREES_MS[u]))}</span></div>` : ""}
+      ${der ? `<div class="pos-price"><b id="g-prix">${prixFmt(der[4])}</b><span class="mute" id="g-prix-l">clôture du ${esc(dateHeure(der[0] + DUREES_MS[u]))}</span><span class="pill sim" id="direct-etat">Différé</span></div>` : ""}
       ${d.en_retard ? `<p class="reason bad">⚠ Données en retard de ${esc(Math.round(d.retard_ms / 36e5))} h : la dernière bougie n'est PAS le cours actuel. Actualisation demandée.</p>` : ""}
       <div class="unites">${[["15m", "15 min"], ["1h", "1 h"], ["4h", "4 h"], ["1d", "1 j"]].map(([k, l]) => `<button type="button" class="${k === u ? "on" : ""}" data-gunite="${k}">${l}</button>`).join("")}
         <button type="button" class="icon-btn" id="g-fs" aria-label="Plein écran">⤢</button></div>
@@ -1188,10 +1243,13 @@ const views = {
     <p class="mute">Aucun rendement n'est garanti. Les réglages et filtres ne sont pas des promesses de gain.</p>`;
   },
   async ia() {
-    const [s, rq] = await Promise.all([api("/api/strategies"), api("/api/ia/recherche").catch(() => null)]);
+    const [s, rq, es, rp] = await Promise.all([api("/api/strategies"), api("/api/ia/recherche").catch(() => null),
+      api("/api/essai").catch(() => null), api("/api/portefeuilles?periode=max").catch(() => null), noms()]);
     const rep = s.rapport_lab;
     return `${pageHead(icoBox(ICON.ia), "IA", "Stratégies, modèles et laboratoire", "")}
     ${rq ? iaRecherche(rq) : ""}
+    ${es ? iaExperimentaux(es) : ""}
+    ${rp ? iaArchives(rp) : ""}
     <button type="button" class="card radar-lien" data-goto="radar"><div class="card-t">${ICON.target}<span class="grow">Trading adaptatif et Radar</span>${ICON.chevron}</div>
       <p class="mute">Pourquoi le robot achète, conserve, vend, attend ou rachète ; tendance détectée ; rentabilité nette estimée. En second plan : nouvelles cotations et analyse à la seconde.</p></button>
     ${labCard(s.suivi_prospectif)}
@@ -1568,6 +1626,7 @@ function bind() {
   bindCourbe();
   bindPosition();
   bindGraphiqueMarche();
+  if (!$("#g-chart") && !$("#pos-chart")) arreterFlux();   // plus aucun graphique affiché : flux fermé
   document.querySelectorAll("[data-radar-mode]").forEach((b) => { b.onclick = () => run(() => cmd("/api/control/radar_mode", { mode: b.dataset.radarMode })); });
   bindMaj(cmd);
   bindFaceId(cmd);

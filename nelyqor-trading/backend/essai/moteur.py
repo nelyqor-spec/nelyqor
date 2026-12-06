@@ -244,6 +244,9 @@ class Bilan:
     stops_executes: int = 0
     evaluations: int = 0          # appels de la méthode (analyse effective, même sans signal)
     signaux: int = 0              # signaux d'entrée émis par la méthode (avant les garde-fous)
+    surveillances: int = 0        # passages de la surveillance rapide (≈ 1 s) — non persisté (mesure de session)
+    demarrages: int = 0           # démarrages du bras (persisté)
+    depuis_ms: int = 0            # premier démarrage enregistré (persisté)
 
     def dict(self) -> dict[str, Any]:
         return {"nom": self.nom, "capital": str(self.capital), "valeur": str(self.valeur.quantize(D("0.01"))),
@@ -252,7 +255,8 @@ class Bilan:
                 "frais_eur": str(self.frais_eur.quantize(D("0.01"))), "abstentions": dict(self.abstentions),
                 "baisse_max": round(self.baisse_max, 6), "erreurs": self.erreurs, "pause": self.pause,
                 "ventes_partielles": self.ventes_partielles, "relevements_stop": self.relevements_stop,
-                "stops_executes": self.stops_executes, "evaluations": self.evaluations, "signaux": self.signaux}
+                "stops_executes": self.stops_executes, "evaluations": self.evaluations, "signaux": self.signaux,
+                "surveillances": self.surveillances, "demarrages": self.demarrages, "depuis_ms": self.depuis_ms}
 
 
 # =============================================================== un bras = un espace isolé
@@ -287,6 +291,29 @@ class Bras:
         self._apres_reconstruction()
         self.bilan = Bilan(self.nom, self.capital)
         self._pic = float(self.capital)
+        self._restaurer_bilan()
+
+    # ------------------------------------------------------------ compteurs persistants (V2026.12)
+    COMPTEURS = ("achats", "ventes", "erreurs", "ventes_partielles", "relevements_stop", "stops_executes",
+                 "evaluations", "signaux")
+
+    def _restaurer_bilan(self) -> None:
+        """Compteurs et abstentions relus de la base du bras : un redémarrage ne remet RIEN à zéro."""
+        d = self.db.kv_get("bilan_compteurs", {}) or {}
+        for k in self.COMPTEURS:
+            setattr(self.bilan, k, int(d.get(k, 0) or 0))
+        self.bilan.abstentions = {str(k): int(v) for k, v in (d.get("abstentions") or {}).items()}
+        self.bilan.baisse_max = float(d.get("baisse_max", 0.0) or 0.0)
+        self._pic = max(float(self.capital), float(d.get("pic", 0.0) or 0.0))
+        self.bilan.demarrages = int(d.get("demarrages", 0) or 0) + 1
+        self.bilan.depuis_ms = int(d.get("depuis_ms") or self.horloge())
+        self.sauver_bilan(self.horloge())
+
+    def sauver_bilan(self, t: int) -> None:
+        d: dict[str, Any] = {k: getattr(self.bilan, k) for k in self.COMPTEURS}
+        d.update(abstentions=dict(self.bilan.abstentions), baisse_max=self.bilan.baisse_max, pic=self._pic,
+                 demarrages=self.bilan.demarrages, depuis_ms=self.bilan.depuis_ms)
+        self.db.kv_set("bilan_compteurs", d, t)
 
     # ------------------------------------------------------------ état relu de la base du bras
     def _registre(self) -> Ledger:
@@ -358,8 +385,13 @@ class Bras:
                            equity=valeur, exposure_after=expo_apres, position_after=montant if entree else ZERO,
                            mode="simulation")
 
-    # ------------------------------------------------------------ cycle
-    async def cycle(self, inst: Instantane) -> None:
+    # ------------------------------------------------------------ surveillance rapide (≈ 1 s)
+    def detenus(self) -> set[str]:
+        return {f"{sym}-EUR" for sym, p in self._registre().s.positions.items()
+                if p.qty > 0 and f"{sym}-EUR" in self.marches}
+
+    async def _carnets_et_stops(self, inst: Instantane) -> None:
+        """Carnets frais -> échange simulé ; déclenchement des stops ; reprise des ordres ; méta à jour."""
         t = inst.t_ms
         stops_avant = self._nb_stops_executes()
         for m, lv in inst.livres.items():
@@ -368,9 +400,68 @@ class Bras:
                 self.sim.check_triggers(m)
         await self.ex.recover()
         await self.ex.refresh_open()
-        self.bilan.stops_executes += self._nb_stops_executes() - stops_avant
+        n = self._nb_stops_executes() - stops_avant
+        self.bilan.stops_executes += n
         self._purger_meta(t)
         self._reconstituer_meta(t)
+        if n:
+            self.sauver_bilan(t)
+
+    def _suivre(self, inst: Instantane, positions: Mapping[str, PositionVue]) -> dict[str, PositionVue]:
+        """Suivi de la protection indépendante : relèvement à distance constante du meilleur prix acheteur."""
+        t = inst.t_ms
+        if not self.p.suivi_protection:
+            return dict(positions)
+        meta = self.meta()
+        change = False
+        for mk, pos in positions.items():
+            lvs = inst.livres.get(mk)
+            dist = D(str(meta.get(mk, {}).get("distance") or "0"))
+            if lvs is None or dist <= 0 or t - lvs.recu_ms > self.p.fraicheur_protection_ms:
+                continue
+            cible = lvs.bid - dist
+            if cible > pos.stop:
+                meta.setdefault(mk, {})["stop"] = str(cible)
+                self.bilan.relevements_stop += 1
+                change = True
+        if change:
+            self.db.kv_set("positions_meta", meta, t)
+        return self.positions(self._registre())
+
+    async def _poser_stops(self, inst: Instantane, positions: Mapping[str, PositionVue]) -> None:
+        t = inst.t_ms
+        for mk, pos in positions.items():
+            lvp = inst.livres.get(mk)
+            if lvp is not None and pos.stop > 0 and t - lvp.recu_ms <= self.p.fraicheur_protection_ms:
+                await self.protection.ensure(mk, pos.quantite, pos.stop, lvp.bid)
+
+    def a_verifier(self, m: str, bid: Decimal, marge: Decimal = D("0.002")) -> bool:
+        """Faut-il un carnet complet pour ``m`` ? Oui si le meilleur prix acheteur approche le stop (déclenchement
+        possible) ou si le suivi relèverait le stop. Sinon rien ne peut changer : aucune requête n'est faite."""
+        if m not in self.detenus():
+            return False
+        md = self.meta().get(m, {})
+        stop, dist = D(str(md.get("stop") or "0")), D(str(md.get("distance") or "0"))
+        if stop <= 0:
+            return True                                   # protection à (re)poser
+        return bid <= stop * (1 + marge) or (self.p.suivi_protection and dist > 0 and bid - dist > stop)
+
+    async def surveiller(self, inst: Instantane) -> None:
+        """Surveillance RAPIDE des positions (sans décision de méthode, sans entrée) : stops déclenchés sur le carnet
+        frais, suivi relevé, stops reposés. Ne fait rien si aucun carnet frais ne concerne une position détenue."""
+        if not (self.detenus() & set(inst.livres)):
+            return
+        self.bilan.surveillances += 1
+        await self._carnets_et_stops(inst)
+        positions = {m: p for m, p in self.positions(self._registre()).items() if m in inst.livres}
+        positions = {m: p for m, p in self._suivre(inst, positions).items() if m in inst.livres}
+        await self._poser_stops(inst, positions)
+        self.sauver_bilan(inst.t_ms)
+
+    # ------------------------------------------------------------ cycle
+    async def cycle(self, inst: Instantane) -> None:
+        t = inst.t_ms
+        await self._carnets_et_stops(inst)
         led = self._registre()
         px = self._prix(inst)
         valeur = led.value_eur(px)
@@ -392,24 +483,8 @@ class Bras:
         led = self._registre()
         positions = self.positions(led)
         meta = self.meta()
-        # suivi de la protection indépendante : relèvement à distance constante du meilleur prix acheteur
-        if self.p.suivi_protection:
-            for mk, pos in positions.items():
-                lvs = inst.livres.get(mk)
-                dist = D(str(meta.get(mk, {}).get("distance") or "0"))
-                if lvs is None or dist <= 0 or t - lvs.recu_ms > self.p.fraicheur_protection_ms:
-                    continue
-                cible = lvs.bid - dist
-                if cible > pos.stop:
-                    meta.setdefault(mk, {})["stop"] = str(cible)
-                    self.bilan.relevements_stop += 1
-            self.db.kv_set("positions_meta", meta, t)
-            positions = self.positions(led)
-        # stops : posés / relevés, jamais abaissés
-        for mk, pos in positions.items():
-            lvp = inst.livres.get(mk)
-            if lvp is not None and pos.stop > 0 and t - lvp.recu_ms <= self.p.fraicheur_protection_ms:
-                await self.protection.ensure(mk, pos.quantite, pos.stop, lvp.bid)
+        positions = self._suivre(inst, positions)
+        await self._poser_stops(inst, positions)
         # 2. entrées
         valeur = led.value_eur(px)
         ctx = ContexteCausal.construire(inst, positions, led.s.cash.get("EUR", ZERO), valeur, self._sorties())
@@ -443,6 +518,7 @@ class Bras:
         self.bilan.valeur, self.bilan.tresorerie = valeur, led.s.cash.get("EUR", ZERO)
         self.bilan.frais_eur = sum((D(f["fee_eur"] or f["fee"]) for f in self.db.q(
             "SELECT fee, fee_eur FROM fills WHERE mode='simulation'")), ZERO)
+        self.sauver_bilan(t)
 
     async def _acheter(self, inst: Instantane, s: Signal, led: Ledger, valeur: Decimal) -> bool:
         t, m = inst.t_ms, s.marche
@@ -616,12 +692,29 @@ class MoteurEssai:
                 b.db.kv_set("derniere_erreur", f"{type(e).__name__}: {str(e)[:200]}", inst.t_ms)
         self.durees_ms.append((time.perf_counter() - t0) * 1000)
 
+    def detenus(self) -> set[str]:
+        out: set[str] = set()
+        for b in self.bras.values():
+            out |= b.detenus()
+        return out
+
+    def a_verifier(self, m: str, bid: Decimal) -> bool:
+        return any(b.a_verifier(m, bid) for b in self.bras.values())
+
+    async def surveiller(self, inst: Instantane) -> None:
+        for b in self.bras.values():
+            try:
+                await b.surveiller(inst)
+            except Exception as e:  # noqa: BLE001 — isolation
+                b.bilan.erreurs += 1
+                b.db.kv_set("derniere_erreur", f"{type(e).__name__}: {str(e)[:200]}", inst.t_ms)
+
     async def rejouer(self, instantanes: Iterable[Instantane]) -> None:
         for inst in instantanes:
             await self.cycle(inst)
 
     def bilans(self) -> list[dict[str, Any]]:
-        return [b.bilan.dict() for b in self.bras.values()]
+        return [{**b.bilan.dict(), "positions": sorted(b.detenus())} for b in self.bras.values()]
 
     def fermer(self) -> None:
         for b in self.bras.values():
