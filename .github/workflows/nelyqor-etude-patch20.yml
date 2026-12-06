@@ -1,0 +1,65 @@
+# Nelyqor Trading — PATCH 20 : 8 stratégies professionnelles EXPÉRIMENTALES (désactivées) comparées au robot actuel, aux
+# liquidités et à l'achat-conservation, sur données RÉELLES publiques de Bitvavo (bougies 15 min et 1 h, transactions).
+# Laboratoire uniquement : aucune clé, aucun ordre, aucune base de production, aucune activation.
+# Protocole : nelyqor-trading/scripts/etude_patch20.py ; règles figées : nelyqor-trading/reports/patch20/preenregistrement.json
+# Le déclenchement hebdomadaire (évaluation PROSPECTIVE des signaux postérieurs au gel) ne s'exécute qu'une fois ce fichier
+# présent sur la branche par défaut.
+name: nelyqor-etude-patch20
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"
+  push:
+    branches: ["claude/**"]
+    paths:
+      - "nelyqor-trading/backend/strategies/pro.py"
+      - "nelyqor-trading/backend/models/regime_pro.py"
+      - "nelyqor-trading/scripts/etude_patch20.py"
+      - "nelyqor-trading/reports/patch20/preenregistrement.json"
+      - ".github/workflows/nelyqor-etude-patch20.yml"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: nelyqor-trading
+
+env:
+  NELYQOR_REAL_TRADING_ALLOWED: "false"
+  NELYQOR_ROLE: lab
+  MARCHES: BTC-EUR,ETH-EUR,SOL-EUR,XRP-EUR,ADA-EUR,DOGE-EUR,LTC-EUR,DOT-EUR,LINK-EUR,AVAX-EUR,NEAR-EUR,BCH-EUR,TRX-EUR,XLM-EUR,ATOM-EUR,UNI-EUR,AAVE-EUR,SHIB-EUR,ETC-EUR,HBAR-EUR,ALGO-EUR,FIL-EUR,INJ-EUR,TAO-EUR
+
+jobs:
+  etude:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13", cache: pip, cache-dependency-path: nelyqor-trading/requirements.lock}
+      - run: pip install -r requirements.lock
+      - name: Bougies 1 h et 15 min publiques (730 jours, 24 marchés EUR)
+        run: |
+          python scripts/download_candles.py --interval 1h --days 730 --pause 0.05 --time-budget 1800 --markets "$MARCHES"
+          python scripts/download_candles.py --interval 15m --days 730 --pause 0.05 --time-budget 3000 --markets "$MARCHES"
+          python scripts/download_candles.py --report --interval 15m > ../couverture_15m.json || true
+      - name: Transactions publiques réelles (période courte, budget de temps borné)
+        run: |
+          python scripts/collect_microstructure.py history --markets BTC-EUR,ETH-EUR,SOL-EUR,XRP-EUR,BCH-EUR,DOGE-EUR,LINK-EUR,ADA-EUR \
+            --days 21 --time-budget 1500 | tail -20 || true
+      - name: Étude comparative (protocole figé ; signaux postérieurs au gel évalués à part)
+        run: |
+          DEPUIS=$(python -c "import json;print(json.load(open('reports/patch20/preenregistrement.json'))['gel_ms'])")
+          python scripts/etude_patch20.py --depuis "$DEPUIS" --out ../etude_patch20.json | tee ../etude_patch20.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nelyqor-etude-patch20
+          path: |
+            etude_patch20.json
+            etude_patch20.txt
+            couverture_15m.json
+          retention-days: 90

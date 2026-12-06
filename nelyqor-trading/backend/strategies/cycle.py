@@ -63,7 +63,7 @@ class Regles:
     securisation_atr: float = 1.5
     # PATCH 19 — stop INITIAL (recherche) : « atr » = clôture du signal − stop_atr × ATR (règle du moteur) ; « structure »
     # = plus bas des `structure_n` dernières bougies − 0,5 ATR, borné entre 1 et 4 ATR sous la clôture du signal
-    stop_mode: str = "atr"
+    stop_mode: str = "atr"           # | "structure" | "signal" (PATCH 20 : niveau fourni par la stratégie)
     structure_n: int = 10
 
     def degradees(self) -> Regles:
@@ -131,7 +131,8 @@ def simuler(df: pd.DataFrame, sig: Signals, r: Regles, debut: int = 0, fin: int 
             break
         if compteurs is not None:
             compteurs["signaux"] = compteurs.get("signaux", 0) + 1
-        stop = stop_initial = stop_depart(c, lo, a, i, r)
+        niv = getattr(sig, "stop", None)               # PATCH 20 : stop STRUCTUREL fourni par la stratégie
+        stop = stop_initial = stop_depart(c, lo, a, i, r, None if niv is None else float(niv[i]))
         frais_e = r.frais
         entree_ouverture = True
         debut_attente = e
@@ -253,8 +254,12 @@ def simuler(df: pd.DataFrame, sig: Signals, r: Regles, debut: int = 0, fin: int 
     return out
 
 
-def stop_depart(c: np.ndarray, lo: np.ndarray, a: np.ndarray, i: int, r: Regles) -> float:
-    """Stop initial connu à la clôture du signal i (aucune donnée future)."""
+def stop_depart(c: np.ndarray, lo: np.ndarray, a: np.ndarray, i: int, r: Regles, niveau: float | None = None) -> float:
+    """Stop initial connu à la clôture du signal i (aucune donnée future).
+    PATCH 20 — « signal » : niveau STRUCTUREL calculé par la stratégie à la clôture de i (sous le niveau retesté, sous
+    le balayage…), borné entre 0,5 et 5 ATR sous la clôture ; à défaut (niveau absent ou invalide), stop ATR."""
+    if r.stop_mode == "signal" and niveau is not None and niveau == niveau and 0 < niveau < c[i]:
+        return float(min(c[i] - 0.5 * a[i], max(c[i] - 5 * a[i], niveau)))
     if r.stop_mode == "structure":
         bas = float(np.nanmin(lo[max(0, i - r.structure_n + 1): i + 1])) - 0.5 * float(a[i])
         return float(min(c[i] - a[i], max(c[i] - 4 * a[i], bas)))

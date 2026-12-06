@@ -1,0 +1,104 @@
+{
+ "version": "patch20-preenregistrement-1",
+ "gel_ms": 1796599356744,
+ "gel_utc": "2026-12-06T23:22:36.744000+00:00",
+ "module": "backend/strategies/pro.py",
+ "empreinte_sha256": "a94aabf376b25d4c90c5bbdd747a6db1dcca0adfc8c19f8fce064f7d4fd27b2f",
+ "regime": "backend/models/regime_pro.py",
+ "empreinte_regime_sha256": "d3db0cfb16a3fa7e62ae334fa48693a80750920d58b2c0a18cbb03656b099af5",
+ "selection_par_regime": {
+  "haussier": [
+   "break_retest",
+   "vwap_pullback",
+   "momentum_squeeze",
+   "opening_range"
+  ],
+  "compression": [
+   "momentum_squeeze",
+   "opening_range",
+   "break_retest"
+  ],
+  "consolidation": [
+   "mean_reversion_pro",
+   "liquidity_sweep",
+   "volume_profile",
+   "paires"
+  ],
+  "baissier": [],
+  "volatilite_excessive": [],
+  "indetermine": []
+ },
+ "grilles_de_calibration": {
+  "break_retest": [
+   {
+    "tf_niveau": 3600000
+   },
+   {
+    "tf_niveau": 14400000
+   },
+   {
+    "tf_niveau": 86400000
+   }
+  ],
+  "liquidity_sweep": [
+   {
+    "n_creux": 48
+   },
+   {
+    "n_creux": 96
+   }
+  ],
+  "vwap_pullback": [
+   {
+    "vol_min": 1.0
+   },
+   {
+    "vol_min": 1.5
+   }
+  ],
+  "opening_range": [
+   {
+    "compression": true
+   },
+   {
+    "compression": false
+   }
+  ],
+  "volume_profile": [
+   {
+    "n_profil": 96
+   },
+   {
+    "n_profil": 192
+   }
+  ],
+  "mean_reversion_pro": [
+   {
+    "rsi_max": 25.0
+   },
+   {
+    "rsi_max": 30.0
+   }
+  ],
+  "momentum_squeeze": [
+   {
+    "_sortie": "standard"
+   },
+   {
+    "_sortie": "suiveur_active"
+   }
+  ],
+  "paires": [
+   {
+    "z_entree": 2.0
+   },
+   {
+    "z_entree": 2.5
+   }
+  ]
+ },
+ "critere_de_choix": "rendement du portefeuille à risque comparable (0,5 % au stop) sur la CALIBRATION uniquement",
+ "execution": "signal à la clôture, ouverture suivante ; frais 0,25 % ; demi-écart 0,10 % ; glissement 0,10 % ; stop structurel borné 0,5–5 ATR",
+ "regle": "toute modification du module ou du régime invalide ce gel : nouvelle empreinte, nouvelle date, résultats prospectifs repartent de zéro",
+ "activation": "aucune : stratégies désactivées par défaut, activation seulement sur autorisation explicite du propriétaire"
+}
