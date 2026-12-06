@@ -18,3 +18,6 @@ RUN mkdir -p /engine /commands /display /apidata /state /news /laboratoire /grap
 USER nelyqor
 ENV NELYQOR_DB=/engine/engine.db NELYQOR_COMMANDS_DB=/commands/commandes.db NELYQOR_DISPLAY_DB=/display/affichage.db \
     NELYQOR_API_DB=/apidata/api.db
+# PATCH 17 : commit RÉELLEMENT construit (passé par scripts/mise_a_jour.sh) : la version affichée est celle qui tourne
+ARG NELYQOR_COMMIT=inconnu
+ENV NELYQOR_COMMIT=$NELYQOR_COMMIT

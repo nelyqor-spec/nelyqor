@@ -414,6 +414,7 @@ async def principal(a: argparse.Namespace) -> int:
         or "https://api.bitvavo.com/v2"
     rest = BitvavoREST(base_url=url)                                  # SANS clé : API publique seulement
     assert not rest.has_credentials
+    rest.budget.reserve = 300  # PATCH 17 (P0) : quota IP de Bitvavo partagé ; priorité au moteur principal
     methodes = None
     if a.controle_mecanique:
         # CONTRÔLE MÉCANIQUE (CI) : témoin hasard qui achète à chaque barre 15 min et revend après 5 min, dans un

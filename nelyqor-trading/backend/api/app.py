@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import time
 from datetime import datetime
 from decimal import Decimal
@@ -29,12 +30,15 @@ from ..accounting.fiscal import Acquisition, Cession, compute_2086, rows_to_csv
 from ..accounting.ledger import twr
 from ..core.clock import PARIS, new_id, paris_str, utc_iso
 from ..core.config import ROOT, Settings
+from ..core.logging import get_logger
 from ..core.num import D
 from ..guardian.guardian import REAL_CONFIRMATION_PHRASE
 from ..storage.channels import ReadOnlyView, open_api_db, open_command_writer
 from ..storage.db import Database
-from ..version import VERSION
+from ..version import COMMIT, VERSION
 from .auth import AuthManager, device_label, parse_owner_secret
+
+log = get_logger("api")
 
 COOKIE = "nq_session"
 FRONTEND = Path(os.environ.get("NELYQOR_FRONTEND", ROOT / "frontend"))
@@ -199,7 +203,8 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         hb = database.kv_get("engine_heartbeat")
         age = (int(time.time() * 1000) - hb["ts"]) if hb else None
         # D3 : battement frais mais boucle figée (la vigie écrit le battement) = moteur NON vivant
-        return {"api": "ok", "version": VERSION, "engine_alive": age is not None and age < 120_000 and not (hb or {}).get("boucle_figee")}
+        return {"api": "ok", "version": VERSION, "engine_alive": age is not None and age < 120_000 and not (hb or {}).get("boucle_figee"),
+                "commit": COMMIT[:12]}
 
     @app.post("/api/login")
     def login(body: LoginBody, request: Request, response: Response) -> dict[str, Any]:
@@ -287,11 +292,46 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
     def session(sess: Any = Depends(require_session)) -> dict[str, str]:
         return {"csrf": sess.csrf}
 
+    def _etats_distincts(hb: dict[str, Any] | None, now: int) -> dict[str, Any]:
+        """PATCH 17 — sépare ce que « données périmées » confondait : moteur silencieux, lecture des carnets en échec,
+        flux figé, données trop anciennes, et erreur de boucle (qui n'est PAS une donnée périmée). Rien n'est
+        présenté comme frais sans preuve : âge recalculé ici à l'heure de la requête, pas à celle du battement."""
+        if hb is None:
+            return {"etat_donnees": "moteur_silencieux", "donnees_age_s": None, "donnees_fraiches": False,
+                    "flux_temps_reel": None, "derniere_erreur": None}
+        seuil = int(hb.get("max_stale_ms") or 15_000)
+        age = now - int(hb["last_data_ms"]) if hb.get("last_data_ms") else None
+        if now - int(hb["ts"]) > 120_000:
+            etat = "moteur_silencieux"
+        elif hb.get("carnets_en_echec"):
+            etat = "carnets_en_echec"
+        elif hb.get("flux_fige"):
+            etat = "flux_fige"
+        elif age is None or age > seuil + 15_000 or not hb.get("data_ok", True):
+            # +15 s : délai de publication du battement (vigie toutes les 10 s au plus) ; au-delà, l'âge est réel
+            etat = "perimees"
+        else:
+            etat = "fraiches"
+        ws = hb.get("flux_ws") or None
+        flux = None if ws is None else {
+            "connecte": bool(ws.get("connecte")), "vivant": bool(ws.get("vivant")), "marches": ws.get("marches"),
+            "dernier_message_age_s": None if ws.get("dernier_message_age_ms") is None
+            else round(int(ws["dernier_message_age_ms"]) / 1000 + (now - int(hb["ts"])) / 1000, 1),
+            "reconnexions": ws.get("reconnexions")}
+        err = hb.get("derniere_erreur")
+        return {"etat_donnees": etat, "donnees_age_s": None if age is None else round(age / 1000, 1),
+                "donnees_fraiches": etat == "fraiches", "seuil_fraicheur_s": seuil / 1000,
+                "flux_temps_reel": flux,
+                "derniere_erreur": {"type": str(err.get("type"))[:60], "date": paris_str(int(err["ms"]))}
+                if isinstance(err, dict) and err.get("ms") else None,
+                "bougies_non_relues": int(hb.get("erreurs_bougies") or 0)}
+
     @app.get("/api/status")
     def status(_: Any = Depends(require_session)) -> dict[str, Any]:
         now = int(time.time() * 1000)
         hb = database.kv_get("engine_heartbeat")
         du = shutil.disk_usage(s.display_file.parent if s.display_file.parent.exists() else Path("."))
+        etats = _etats_distincts(hb, now)
         return {
             "etat": _state_value(database.kv_get("guardian_state")),
             "etat_note": "affichage ; la signature de l'état est vérifiée par le moteur (rôle api sans clé)",
@@ -300,9 +340,12 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
             "reel_autorise_serveur": s.real_trading_server_flag,
             "dernier_heartbeat": paris_str(hb["ts"]) if hb else None,
             "heartbeat_age_s": (now - hb["ts"]) / 1000 if hb else None,
-            "moteur_perime": hb is None or now - hb["ts"] > 120_000 or not hb.get("data_ok", True)
-            or now - int(hb.get("last_data_ms") or hb["ts"]) > 120_000,
+            # PATCH 17 : « périmé » = données non fraîches au sens strict (avant : seuil de 120 s côté API mais 15 s
+            # côté moteur, et toute erreur de boucle comptée comme donnée périmée)
+            "moteur_perime": not etats["donnees_fraiches"],
             "moteur_vivant": hb is not None and now - hb["ts"] <= 120_000 and not hb.get("boucle_figee"),
+            # PATCH 17 : trois états DISTINCTS — moteur vivant, flux temps réel connecté, données réellement fraîches
+            **etats,
             "boucle_figee": bool((hb or {}).get("boucle_figee")),
             "dernier_cycle": paris_str(hb["last_cycle_ms"]) if hb and hb.get("last_cycle_ms") else None,
             # D1 : positions RÉELLES encore ouvertes et gérées alors que les nouvelles entrées sont en simulation
@@ -378,9 +421,12 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         # pas être affiché plus grossièrement en 24 h qu'en 1 h : mêmes instantanés réels, même précision)
         depuis = max(start, int((first or {"t": None})["t"] or start))
         bucket = max(60_000, (now - depuis) // COURBE_POINTS)
-        rows = database.q("SELECT e.ts, e.equity_eur FROM equity_snapshots e JOIN (SELECT MAX(ts) m FROM equity_snapshots "
-                          "WHERE mode=? AND ts>=? GROUP BY ts / ?) x ON e.ts = x.m WHERE e.mode=? ORDER BY e.ts",
-                          (mode, start, bucket, mode))
+        # PATCH 17 (P0) : même résultat, coût LINÉAIRE. Avant, la jointure sur la sous-requête agrégée (sans index)
+        # comparait chaque instantané à chaque intervalle : 13 s sur 24 h, plus de 80 s sur 7 j avec 30 jours
+        # d'historique (1 instantané par minute) — l'accueil restait sur l'animation de chargement
+        rows = database.q("SELECT ts, equity_eur FROM equity_snapshots WHERE mode=? AND ts IN (SELECT MAX(ts) FROM "
+                          "equity_snapshots WHERE mode=? AND ts>=? GROUP BY ts / ?) ORDER BY ts",
+                          (mode, mode, start, bucket))
         flows = database.q("SELECT ts, kind, value_eur FROM external_flows WHERE mode=? AND identified=1 ORDER BY ts", (mode,))
         initial = s.initial_capital_eur if mode == "simulation" else D(0)
         pts, net, i = [], D(0), 0
@@ -967,6 +1013,67 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                 "stops": stops[-30:], "executions": fills[-100:], "cloturees": _cloturees(database, mode, market)[-30:][::-1],
                 "frais_taux": _frais_simulation()}
 
+    # ------------------------------------------------------------ PATCH 17 : diagnostic intégré
+    @app.get("/api/diagnostic")
+    def diagnostic(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """État technique en LECTURE SEULE, sans aucun secret : liste blanche de champs (jamais de clé, de mot de passe,
+        de phrase, d'adresse IP ni de message d'exception brut). Chaque bloc est indépendant : une source illisible est
+        dite illisible, jamais présentée comme saine."""
+        now = int(time.time() * 1000)
+        hb = database.kv_get("engine_heartbeat")
+        etats = _etats_distincts(hb, now)
+        hbd = hb or {}
+        moteur = {"vivant": hb is not None and now - hb["ts"] <= 120_000 and not hbd.get("boucle_figee"),
+                  "dernier_battement_age_s": round((now - hb["ts"]) / 1000, 1) if hb else None,
+                  "dernier_cycle_age_s": round((now - int(hbd["last_cycle_ms"])) / 1000, 1) if hbd.get("last_cycle_ms") else None,
+                  "boucle_figee": bool(hbd.get("boucle_figee")), "mode": hbd.get("mode", "simulation"),
+                  "marches_suivis": hbd.get("n_markets"), "derniere_erreur": etats.get("derniere_erreur"),
+                  "bougies_non_relues": etats.get("bougies_non_relues", 0),
+                  "disque": {k: (hbd.get("disque") or {}).get(k) for k in ("niveau", "libre_mo", "ecritures_suspendues")}}
+        donnees = {k: etats.get(k) for k in ("etat_donnees", "donnees_fraiches", "donnees_age_s", "seuil_fraicheur_s")}
+        donnees["derniere_donnee"] = paris_str(int(hbd["last_data_ms"])) if hbd.get("last_data_ms") else None
+        bitvavo = {"lecture_des_prix": "en échec" if hbd.get("carnets_en_echec") else "ok" if hb else "inconnue",
+                   "flux_fige": bool(hbd.get("flux_fige")), "websocket": etats.get("flux_temps_reel")}
+        # moteur d'essai : même lecture que /api/essai (fichier en lecture seule), résumé
+        try:
+            e = json.loads((Path(os.environ.get("NELYQOR_ESSAI_DIR", "/essai")) / "etat.json").read_text())
+            t = int(e.get("t_ms") or 0)
+            essai: dict[str, Any] = {"demarre": True, "age_s": round((now - t) / 1000, 1) if t else None,
+                                     "perime": not t or now - t > 5 * 60_000, "portefeuilles": len(e.get("bras") or []),
+                                     "erreurs_source": (e.get("mesures") or {}).get("erreurs_source"),
+                                     "isole": True, "additionne_au_principal": False}
+        except (OSError, ValueError, TypeError):
+            essai = {"demarre": False, "note": "aucun résultat publié (service « essai » arrêté ou non installé)"}
+        mode = moteur["mode"]
+        prot = database.kv_get(f"protections_{mode}", {}) or {}
+        non_prot = sorted(m for m, x in prot.items() if isinstance(x, dict) and not x.get("protege"))
+        jour = now - 86_400_000
+        alertes = [{"date": paris_str(int(r["ts"])), "type": r["kind"], "gravite": r["severity"],
+                    "message": str(r["message"])[:240]} for r in database.q(
+                    "SELECT ts, kind, severity, message FROM notifications WHERE kind<>'transaction' ORDER BY ts DESC "
+                    "LIMIT 10")]
+        n_arret = database.one("SELECT COUNT(*) n FROM notifications WHERE kind='arret_protection' AND ts>=?", (jour,))
+        protections = {"positions_suivies": len(prot), "non_protegees": non_prot,
+                       "alertes_arret_protection_24h": int(n_arret["n"]) if n_arret else 0}
+        du = shutil.disk_usage(s.display_file.parent if s.display_file.parent.exists() else Path("."))
+        maj = lire_etat_maj(Path(os.environ.get("NELYQOR_MAJ_ETAT", "/maj/etat.json")))
+        installee = (maj.get("installee") or {}) if isinstance(maj.get("installee"), dict) else {}
+        c_inst = str(installee.get("commit") or "")
+        version = {"version": VERSION, "commit_en_service": COMMIT[:12],
+                   "commit_du_depot": c_inst[:12] or None,
+                   "coherent": None if COMMIT == "inconnu" or not c_inst else c_inst.startswith(COMMIT[:12])
+                   or COMMIT.startswith(c_inst[:12]),
+                   "mise_a_jour_en_cours": bool(maj.get("en_cours")),
+                   "agent_installe": bool(maj.get("service_installe"))}
+        return {"t": paris_str(now), "version": version, "moteur_principal": moteur, "donnees_de_marche": donnees,
+                "bitvavo": bitvavo, "moteur_essai": essai, "protections": protections,
+                "ressources": {"disque_libre_go": round(du.free / 1e9, 2), "disque_total_go": round(du.total / 1e9, 2),
+                               "charge_1min": round(os.getloadavg()[0], 2) if hasattr(os, "getloadavg") else None,
+                               "memoire_go": _meminfo()},
+                "reel": {"autorise_cote_serveur": s.real_trading_server_flag, "mode": mode},
+                "dernieres_alertes": alertes,
+                "note": "Diagnostic en lecture seule. Aucun mot de passe, aucune clé ni phrase n'est jamais affiché."}
+
     # ------------------------------------------------------------ PATCH 8 : mises à jour depuis l'iPhone
     @app.get("/api/mises_a_jour")
     def mises_a_jour(_: Any = Depends(require_session)) -> dict[str, Any]:
@@ -1091,6 +1198,14 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
     @app.post("/api/control/ack_flow")
     def ack_flow(body: AckFlowBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
         return command("ack_flow", body.model_dump(), request)
+
+    @app.exception_handler(sqlite3.OperationalError)
+    async def _base_occupee(_: Request, exc: sqlite3.OperationalError) -> JSONResponse:
+        """PATCH 17 (P0) : lecture interrompue (trop longue) ou base momentanément occupée -> 503 EXPLICITE, que
+        l'application affiche et réessaie ; jamais une attente sans fin."""
+        log.warning("lecture de l'affichage impossible", extra={"data": {"err": str(exc)[:80]}})
+        return JSONResponse({"error": "données momentanément indisponibles (serveur occupé) : nouvel essai automatique"},
+                            status_code=503, headers={"Retry-After": "2", "Cache-Control": "no-store"})
 
     @app.exception_handler(HTTPException)
     async def http_exc(_: Request, exc: HTTPException) -> JSONResponse:

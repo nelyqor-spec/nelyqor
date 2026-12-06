@@ -97,7 +97,7 @@ build_candidate() {  # build_candidate COMMIT : image construite depuis une copi
   wt=$(mktemp -d /tmp/nelyqor-maj-src.XXXXXX) && rmdir "$wt"
   rel=$(git rev-parse --show-prefix)
   git worktree add -q --detach "$wt" "$1" || return 1
-  $DOCKER build -t "$KEEP_IMG:candidat" "$wt/$rel" > "$STATE/derniere_construction.log" 2>&1; rc=$?
+  $DOCKER build -t "$KEEP_IMG:candidat" "$wt/$rel" --build-arg NELYQOR_COMMIT="$(git rev-parse "$1")" > "$STATE/derniere_construction.log" 2>&1; rc=$?
   git worktree remove --force "$wt" > /dev/null 2>&1 || rm -rf "$wt"
   return "$rc"
 }

@@ -65,7 +65,8 @@ export function alertsFrom(st, pf) {
   if (st) {
     if (st.boucle_figee === true) out.push({ niveau: "rouge", cle: "boucle_figee", titre: "Robot bloqué", texte: `La boucle du robot ne termine plus ses cycles (dernier cycle : ${st.dernier_cycle ?? "inconnu"}) : aucune décision ni vérification des protections. Redémarrer le moteur.` });
     else if (st.moteur_vivant === false) out.push({ niveau: "rouge", cle: "robot_silencieux", titre: "Robot silencieux", texte: `Aucun signe de vie depuis ${st.dernier_heartbeat ?? "le démarrage"}. Les chiffres affichés peuvent être anciens.` });
-    else if (st.moteur_perime) out.push({ niveau: "orange", cle: "donnees_perimees", titre: "Données de marché périmées", texte: `Le robot n'achète rien tant que les prix ne sont pas à jour (dernière donnée : ${st.derniere_donnee_marche ?? "aucune"}).` });
+    else if (st.moteur_perime) out.push({ niveau: "orange", cle: "donnees_perimees", titre: "Données de marché périmées", texte: `${causeDonnees(st)} Le robot n'achète rien tant que les prix ne sont pas à jour (dernière donnée : ${st.derniere_donnee_marche ?? "aucune"}).` });
+    if (st.derniere_erreur && !st.moteur_perime) out.push({ niveau: "orange", cle: "erreur_boucle", titre: "Erreur du robot (prix à jour)", texte: `Dernier cycle interrompu par une erreur ${st.derniere_erreur.type} (${st.derniere_erreur.date}). Les prix sont reçus normalement ; le cycle est relancé automatiquement.` });
     if (st.etat === "INCIDENT") out.push({ niveau: "rouge", cle: "incident", titre: "Incident : robot bloqué par sécurité", texte: st.raison || "voir le journal" });
     if (st.etat === "RECONCILIATION") out.push({ niveau: "orange", cle: "reconciliation", titre: "Vérification des comptes en cours", texte: st.raison || "" });
     if (st.etat === "PAUSE_NOUVELLES_ENTREES") out.push({ niveau: "orange", cle: "pause", titre: "Nouvelles entrées en pause", texte: `Le robot n'ouvre plus de position. Motif : ${st.raison || "—"}` });
@@ -132,3 +133,15 @@ export const HELP = {
   theme: ["Apparence", "« Auto » suit le réglage clair/sombre de l'iPhone."],
   actus: ["Actualités", "Articles publics collectés automatiquement (médias crypto, agrégateurs, autorités officielles). Le robot ne rédige rien : titre, source, date et extrait viennent de l'article. Il indique seulement ce qu'il a réellement vérifié (nombre d'éditeurs, source officielle, rumeur…). L'impact n'est « négatif » que pour un thème de risque avéré (piratage, faillite, radiation) ; sinon il reste « indéterminé ». Ces actualités n'influencent aucune décision de trading."],
 };
+
+// PATCH 17 — cause précise de la non-fraîcheur (le moteur, le flux et les données sont trois choses distinctes)
+export function causeDonnees(st) {
+  const age = st && st.donnees_age_s != null ? (st.donnees_age_s < 120 ? `${Math.round(st.donnees_age_s)} s` : `${Math.round(st.donnees_age_s / 60)} min`) : null;
+  switch (st && st.etat_donnees) {
+    case "carnets_en_echec": return "Bitvavo ne répond pas à la lecture des prix (moteur actif).";
+    case "flux_fige": return "Les prix reçus de Bitvavo ne bougent plus (flux figé) : ils sont traités comme périmés.";
+    case "moteur_silencieux": return "Le moteur ne donne plus signe de vie.";
+    case "perimees": return age ? `Dernier prix reçu il y a ${age} (moteur actif).` : "Aucun prix reçu depuis le démarrage.";
+    default: return "";
+  }
+}

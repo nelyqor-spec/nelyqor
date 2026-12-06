@@ -86,3 +86,8 @@ anciennes sauvegardes (`/var/backups/nelyqor`, après copie hors serveur), `jour
 (redémarrage de l'API, sessions en mémoire), nouveau mot de passe, nouvelle phrase de signature (nouveau sel et
 nouvelle clé du moteur : toute signature préparée avant est invalide), clés Bitvavo vidées (supprimer aussi la clé
 chez Bitvavo). Saisie dans un conteneur sans réseau, rien n'est affiché.
+
+## Phrase secrète de confirmation oubliée (PATCH 17)
+`sudo scripts/reinitialiser_phrase.sh [--verifier | --fermer-sessions | --annuler]` : nouvelle phrase seule, copie de
+sécurité de l'ancienne clé dérivée (annulable), moteur redémarré et contrôlé, sel servi vérifié, journal sans secret.
+Procédure complète : docs/PHRASE_CONFIRMATION.md. Diagnostic technique sans secret : Réglages › Serveur.

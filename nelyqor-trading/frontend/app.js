@@ -1,18 +1,20 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261206-2";
-import { ICON, LOGO } from "./icons.js?v=20261206-2";
-import { signCommand } from "./sig.js?v=20261206-2";
-import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261206-2";
-import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261206-2";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios } from "./position.js?v=20261206-2";
-import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261206-2";
-import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261206-2";
+import { DEMO } from "./demo.js?v=20261206-18";
+import { ICON, LOGO } from "./icons.js?v=20261206-18";
+import { signCommand } from "./sig.js?v=20261206-18";
+import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261206-18";
+import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261206-18";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios } from "./position.js?v=20261206-18";
+import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261206-18";
+import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261206-18";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const eur = (v) => (v === null || v === undefined || v === "" ? "—" : Number(v).toLocaleString("fr-FR", { style: "currency", currency: "EUR", minimumFractionDigits: 2, maximumFractionDigits: 2 }));
-const price = (v) => (v === null || v === undefined || v === "" ? "—" : Number(v).toLocaleString("fr-FR", { style: "currency", currency: "EUR", minimumFractionDigits: Number(v) >= 100 ? 2 : Number(v) >= 1 ? 3 : 4, maximumFractionDigits: Number(v) >= 100 ? 2 : Number(v) >= 1 ? 4 : 8 }));
+// PATCH 17 : même précision que les fiches (decimales : 6 chiffres significatifs sous 1 €) ; avant, 8 décimales au plus
+// -> un jeton à 0,0000006 € s'affichait « 0,00000060 € » (2 chiffres), et ses variations étaient invisibles
+const price = (v) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? "—" : Number(v).toLocaleString("fr-FR", { style: "currency", currency: "EUR", minimumFractionDigits: Math.min(2, decimales(v)), maximumFractionDigits: decimales(v) }));
 const pct = (v) => (v === null || v === undefined || isNaN(v) ? "—" : (Number(v) * 100).toLocaleString("fr-FR", { maximumFractionDigits: 2 }) + "\u202f%");
 const spct = (v) => (v === null || v === undefined || isNaN(v) ? "—" : (Number(v) > 0 ? "+" : "") + pct(v));
 const cls = (v) => (Number(v) > 0 ? "good" : Number(v) < 0 ? "bad" : "");
@@ -36,11 +38,29 @@ const SANS_CACHE = [/^\/api\/commands\//, /^\/api\/command_salt/, /^\/api\/expor
 let rapide = false;             // pendant la construction d'une page : réponses en mémoire acceptées
 let aRelire = [];               // relectures déclenchées par la page en cours de construction
 let ageAffiche = 0;             // âge de la donnée la plus ancienne affichée depuis le cache (ms)
+// PATCH 17 (P0) : aucune requête ne peut rester en attente indéfiniment (avant : pas de délai ; une API lente laissait
+// l'onglet sur l'animation de chargement sans fin). Au-delà du délai : erreur explicite et nouvel essai automatique.
+const DELAI_REQUETE_MS = 15000;
+// PATCH 17 (P0) : une donnée SECONDAIRE ne retarde jamais l'affichage de plus de `ms` : passé ce délai, la page
+// s'affiche sans elle (signalé) ; la requête continue et remplit la mémoire pour la prochaine actualisation
+function avecDelai(pr, ms, defaut) {
+  return Promise.race([pr.catch(() => defaut), new Promise((ok) => setTimeout(() => ok(defaut), ms))]);
+}
+// PATCH 17 (P0) : retour du réseau -> la page en erreur est relue immédiatement (sans attendre le prochain essai)
+window.addEventListener("online", () => { if ($("#err-relire") && visible()) render({ frais: true }); });
+function visible() { return document.visibilityState !== "hidden"; }
 async function reseau(path, opts = {}) {
-  const r = await fetch(path, {
-    credentials: "same-origin", ...opts,
-    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf, ...(opts.headers || {}) },
-  });
+  const ctl = new AbortController();
+  const minuteur = setTimeout(() => ctl.abort(), opts.delai || DELAI_REQUETE_MS);
+  let r;
+  try {
+    r = await fetch(path, {
+      credentials: "same-origin", ...opts, signal: ctl.signal,
+      headers: { "Content-Type": "application/json", "X-CSRF-Token": csrf, ...(opts.headers || {}) },
+    });
+  } catch (e) {
+    throw new Error(e && e.name === "AbortError" ? "le serveur ne répond pas (délai dépassé)" : "connexion au serveur impossible (réseau)");
+  } finally { clearTimeout(minuteur); }
   if (r.status === 401) { showLogin(csrf ? "Votre session a expiré (2 h sans activité ou 12 h depuis la connexion) : reconnectez-vous." : ""); throw new Error("auth"); }
   const ct = r.headers.get("content-type") || "";
   const body = ct.includes("json") ? await r.json() : await r.text();
@@ -139,7 +159,7 @@ function banner(st) {
   setMode(st);
   if (demo) { b.textContent = "MODE DÉMO — DONNÉES FICTIVES, AUCUNE VALEUR RÉELLE"; b.classList.add("show", "demo"); return; }
   if (!st) return;
-  if (st.moteur_perime) { b.textContent = st.moteur_vivant ? `DONNÉES DE MARCHÉ PÉRIMÉES — dernière donnée : ${st.derniere_donnee_marche ?? "jamais"} (moteur actif)` : `DONNÉES PÉRIMÉES — moteur silencieux depuis ${st.dernier_heartbeat ?? "toujours"}`; b.classList.add("show", "stale"); return; }
+  if (st.moteur_perime) { b.textContent = st.moteur_vivant ? `DONNÉES DE MARCHÉ PÉRIMÉES — ${causeDonnees(st) || `dernière donnée : ${st.derniere_donnee_marche ?? "jamais"}`}` : `DONNÉES PÉRIMÉES — moteur silencieux depuis ${st.dernier_heartbeat ?? "toujours"}`; b.classList.add("show", "stale"); return; }
   if (st.mode === "real") { b.textContent = "ARGENT RÉEL — le capital peut être intégralement perdu"; b.classList.add("show", "real"); }
 }
 
@@ -233,13 +253,46 @@ function suivreDirect(marche, unite, cb) {
     (e) => { f.etat = e; pastilleDirect(); });
   ui.flux = f;
 }
-setInterval(pastilleDirect, 1000);
+setInterval(() => { if (document.visibilityState !== "hidden") pastilleDirect(); }, 1000);
+// PATCH 17 (P0) — graphiques : mémoire par marché et unité ; marché pas encore téléchargé -> nouvelle lecture
+// automatique toutes les 2 s (le service des graphiques sert la demande prioritaire en quelques secondes), jamais
+// d'attente manuelle ni de chargement infini (arrêt après 3 min, message explicite).
+const GCACHE = new Map();
+async function chargerGraphique(m, u) {
+  const d = await api(`/api/graphique/${encodeURIComponent(m)}?unite=${u}&n=500`, { frais: true, delai: 20000 });
+  if (d.disponible) { GCACHE.set(`${m}|${u}`, { t: Date.now(), d }); if (GCACHE.size > 24) GCACHE.delete(GCACHE.keys().next().value); }
+  return d;
+}
+async function relireGraphique(m, u) {
+  try {
+    const d = await chargerGraphique(m, u);
+    if (tab === "graphique" && ui.gMk === m && (ui.gUnite || "1d") === u && d.disponible && !utilisateurOccupe()) { ui.gData = d; render(); }
+  } catch (_) { /* la version en mémoire reste affichée */ }
+}
+let attenteGraphique = null;
+function attendreGraphique(m, u) {
+  if (attenteGraphique && attenteGraphique.k === `${m}|${u}`) return;
+  const debut = Date.now(), k = `${m}|${u}`;
+  attenteGraphique = { k };
+  const tour = async () => {
+    if (!attenteGraphique || attenteGraphique.k !== k || tab !== "graphique" || ui.gMk !== m || (ui.gUnite || "1d") !== u) { if (attenteGraphique && attenteGraphique.k === k) attenteGraphique = null; return; }
+    const ecoule = Math.round((Date.now() - debut) / 1000);
+    if (ecoule > 180) { attenteGraphique = null; const a = $("#g-attente"); if (a) a.textContent = "Historique toujours indisponible après 3 minutes : le service des graphiques ne répond pas. Voir Réglages › Diagnostic."; return; }
+    try {
+      const d = visible() ? await chargerGraphique(m, u) : null;
+      if (d && d.disponible) { attenteGraphique = null; if (tab === "graphique" && ui.gMk === m) { ui.gData = d; ui.gVue = null; render(); } return; }
+      const a = $("#g-attente"); if (a) a.textContent = `En attente du téléchargement prioritaire depuis ${ecoule} s…`;
+    } catch (_) { /* réseau : on réessaie */ }
+    setTimeout(tour, 2000);
+  };
+  setTimeout(tour, 2000);
+}
 // PATCH 15b — liaison du graphique de marché (unités, indicateurs, historique plus ancien, plein écran)
 const DUREES_MS = { "15m": 9e5, "1h": 36e5, "4h": 144e5, "1d": 864e5 };
 function bindGraphiqueMarche() {
   document.querySelectorAll("[data-gunite]").forEach((b) => { b.onclick = () => { ui.gUnite = b.dataset.gunite; render({ frais: true }); }; });
   document.querySelectorAll("[data-gind]").forEach((b) => { b.onclick = () => { ui.gInd[b.dataset.gind] = !ui.gInd[b.dataset.gind]; dernierHtml = ""; render(); }; });
-  const rl = $("#g-relire"); if (rl) rl.onclick = () => { ui.gData = null; render({ frais: true }); };
+  const rl = $("#g-relire"); if (rl) rl.onclick = () => { ui.gData = null; attenteGraphique = null; render({ frais: true }); };
   const cv = $("#g-chart");
   if (!cv || !ui.gData || !ui.gData.disponible) return;
   const d = ui.gData, u = d.unite, ind = ui.gInd, tip = $("#g-tip");
@@ -424,7 +477,9 @@ async function faceIdCard() {
       ${c.revoquee_ms ? `<span class="pill inc">révoquée</span>` : `<button class="btn warn" data-pk-revoquer="${esc(c.id)}">Révoquer</button>`}</div>`).join("") : `<p class="mute">Aucune clé d'accès enregistrée.</p>`}
     ${r.disponible && fid ? `<button class="btn primary" id="pk-ajouter">${cles.some((c) => !c.revoquee_ms) ? "Ajouter cet appareil (nouvelle clé)…" : "Configurer Face ID…"}</button>` : ""}
     ${cles.some((c) => !c.revoquee_ms) && fid ? `<button class="btn" id="pk-essai">Vérifier le fonctionnement de Face ID</button>` : ""}
-    <button class="btn" id="sig-essai">Vérifier ma phrase de signature…</button></div>`;
+    <button class="btn" id="sig-essai">Vérifier ma phrase de signature…</button>
+    <details><summary>Phrase oubliée ?</summary><p class="reason">Identifiant à chercher dans votre gestionnaire de mots de passe : <b>« Nelyqor Trading — Phrase secrète de confirmation »</b>.</p>
+      <p class="reason">Le serveur ne connaît pas la phrase (il n'en garde qu'une empreinte) : elle ne peut être ni affichée ni retrouvée, seulement <b>remplacée depuis le serveur</b> par un administrateur : <code>sudo scripts/reinitialiser_phrase.sh</code> (procédure : docs/PHRASE_CONFIRMATION.md). Les clés Face ID devront ensuite être réinscrites.</p></details></div>`;
 }
 function bindFaceId(cmd) {
   const champsReauth = `<input id="pk-pw" type="password" placeholder="Mot de passe" autocomplete="current-password"><input id="pk-code" inputmode="numeric" autocomplete="one-time-code" placeholder="Code à 6 chiffres (si double authentification)">`;
@@ -618,7 +673,10 @@ function robotCard(st) {
   const age = st.heartbeat_age_s == null ? "—" : st.heartbeat_age_s < 120 ? `il y a ${Math.round(st.heartbeat_age_s)} s` : `il y a ${Math.round(st.heartbeat_age_s / 60)} min`;
   return `<div class="card" id="robot"><div class="card-t">${ICON.robot}<span class="grow">État du robot</span>${q("robot")}</div>
     <div class="row"><span>Robot</span>${dot(st.moteur_vivant !== false && st.heartbeat_age_s != null, "vivant", "silencieux")}</div>
-    <div class="row"><span>Données de marché</span>${dot(!st.moteur_perime, "fraîches", "périmées")}</div>
+    <div class="row"><span>Données de marché</span>${dot(!st.moteur_perime, "fraîches" + (st.donnees_age_s != null ? ` (${Math.round(st.donnees_age_s)} s)` : ""), "périmées")}</div>
+    ${st.moteur_perime && causeDonnees(st) ? `<p class="reason">${esc(causeDonnees(st))}</p>` : ""}
+    <div class="row"><span>Flux temps réel (WebSocket)</span>${st.flux_temps_reel ? dot(st.flux_temps_reel.connecte && st.flux_temps_reel.vivant, `connecté · ${st.flux_temps_reel.marches ?? 0} marchés`, st.flux_temps_reel.connecte ? "connecté, silencieux" : "déconnecté") : `<span class="mute">non utilisé</span>`}</div>
+    ${st.derniere_erreur ? `<div class="row"><span>Dernière erreur</span><b class="warn">${esc(st.derniere_erreur.type)} · ${esc(st.derniere_erreur.date)}</b></div>` : ""}
     <div class="row"><span>Guardian</span>${statePill(st.etat)}</div>
     <div class="row"><span>Motif</span><span>${esc(st.raison || "—")}</span></div>
     <div class="row"><span>Dernier signe de vie</span><span>${esc(st.dernier_heartbeat)} (${age})</span></div>
@@ -653,7 +711,11 @@ function labCard(suivi) {
 // Courbes : points réels seulement (interpolation monotone, sans dépassement), dégradé, couleur par portefeuille,
 // lecture tactile (valeur + date). Les géométries sont gardées en mémoire pour la lecture tactile, sans recalcul.
 const GEO = new Map();
-let geoSeq = 0;
+// PATCH 17 : identifiant STABLE (empreinte du contenu) au lieu d'un compteur : avant, chaque rendu produisait un HTML
+// différent (pf1, pf2…), la page était donc reconstruite en entier toutes les 30 s, et GEO grossissait sans fin.
+const empreinte = (txt) => { let h = 2166136261; for (let i = 0; i < txt.length; i++) { h ^= txt.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); };
+const LIES = new WeakSet();   // nœuds déjà équipés d'écouteurs (un nœud conservé n'en reçoit jamais deux fois)
+function purgerGeo() { for (const id of GEO.keys()) if (!document.getElementById(id)) GEO.delete(id); }
 function periodePf() { try { const p = localStorage.getItem("periodePf"); return PERIODES_PF.some(([k]) => k === p) ? p : "24h"; } catch (_) { return "24h"; } }
 // PATCH 15 : graduations à la précision de leur PAS (jamais deux graduations identiques à cause d'un arrondi)
 const eur0 = (v, pas) => { const d = pas ? Math.min(6, Math.max(0, -Math.floor(Math.log10(pas) + 1e-9))) : (Math.abs(v) >= 100 ? 0 : 2);
@@ -663,7 +725,8 @@ const periodesPf = () => { const per = periodePf(); return `<div class="pf-perio
 function graphePf(points, couleur, { grand = false, cible = "", label = "évolution" } = {}) {
   const W = 300, H = grand ? 150 : 110, g = pfGeom(points, W, H);
   if (!g) return `<p class="mute pf-vide">Pas encore assez de valeurs enregistrées sur cette période.</p>`;
-  const id = `pf${++geoSeq}`, line = cheminMonotone(g.pts), last = g.pts[g.pts.length - 1];
+  const line = cheminMonotone(g.pts), last = g.pts[g.pts.length - 1];
+  const id = `pf${empreinte(`${line}|${couleur}|${grand}|${cible}|${g.ticks.map((t) => t.v).join(",")}|${g.xt.join(",")}`)}`;
   GEO.set(id, g);
   return `<div class="pf-graphe${cible ? " cliquable" : ""}"${cible ? ` data-goto="portefeuilles" data-cible="${esc(cible)}"` : ""}>
     <div class="pf-tip" id="${id}-tip" aria-live="polite"></div>
@@ -698,13 +761,13 @@ function bindGraphes() {
     svg.onpointermove = (ev) => { if (x0 !== null && Math.abs(ev.clientX - x0) > 6) glisse = true; if (x0 !== null || ev.pointerType === "mouse") show(ev); };
     svg.onpointerup = () => { x0 = null; };
     svg.onpointerleave = svg.onpointercancel = () => { x0 = null; fin(); };
-    svg.addEventListener("click", (ev) => { if (glisse) { ev.stopPropagation(); glisse = false; } }, true);
+    if (!LIES.has(svg)) { LIES.add(svg); svg.addEventListener("click", (ev) => { if (glisse) { ev.stopPropagation(); glisse = false; } }, true); }
   });
   document.querySelectorAll("[data-periode-pf]").forEach((b) => { b.onclick = () => {
     try { localStorage.setItem("periodePf", b.dataset.periodePf); } catch (_) { /* navigation privée */ }
     render();
   }; });
-  document.querySelectorAll("[data-cible]").forEach((b) => { b.addEventListener("click", () => { ui.pfCible = b.dataset.cible; }, true); });
+  document.querySelectorAll("[data-cible]").forEach((b) => { if (LIES.has(b)) return; LIES.add(b); b.addEventListener("click", () => { ui.pfCible = b.dataset.cible; }, true); });
 }
 const varTxt = (r, p) => (r === null || r === undefined ? "—" : `${Number(r) > 0 ? "+" : ""}${eur(r)}${p !== null && p !== undefined ? ` (${spct(p)})` : ""}`);
 const couleurPf = (k) => COULEURS_PF[k] || COULEURS_PF.principal;
@@ -1069,7 +1132,9 @@ const views = {
     // /api/portfolio (positions, protections, alertes, bénéfice) + /api/portefeuilles (vue des trois portefeuilles) :
     // autant de requêtes qu'avant (la courbe du principal est incluse dans /api/portefeuilles), aucune en double
     const [st, pf, rp, mk, inc] = await Promise.all([api("/api/status"), api("/api/portfolio"),
-      api(`/api/portefeuilles?periode=${encodeURIComponent(periodePf())}`),
+      // PATCH 17 (P0) : une vue secondaire en échec n'empêche plus l'affichage de l'accueil (valeurs du portefeuille
+      // principal reprises de /api/portfolio ; courbe absente, signalée)
+      avecDelai(api(`/api/portefeuilles?periode=${encodeURIComponent(periodePf())}`), 3000, { portefeuilles: [], indisponible: true }),
       api("/api/markets").catch(() => ({})), api("/api/incidents").catch(() => ({})), noms()]);
     lastStatus = st; banner(st); ui.mkCache = mk;
     ui.held = positionRows(pf).map((r) => r.marche);
@@ -1079,6 +1144,7 @@ const views = {
     return `${pageHead(`<span class="logo">${LOGO}</span>`, "Nelyqor", "Tableau de bord", `${statePill(st.etat)}<a class="icon-btn" href="#alerts" aria-label="Alertes">${ICON.bell}${nAl ? `<span class="dot"></span>` : ""}</a>`)}
     ${alertsCard(st, pf, inc)}
     ${portefeuillePrincipal(pp, pf, reel)}
+    ${rp.indisponible ? `<p class="reason" id="pf-indispo">Courbe du portefeuille momentanément indisponible : nouvel essai à la prochaine actualisation.</p>` : ""}
     <div class="card pf-moteur"><div class="row"><span>${ICON.robot} <b>Moteur de trading</b></span><b class="${st.moteur_vivant !== false && !st.moteur_perime ? "good" : "bad"}">${st.moteur_vivant !== false && !st.moteur_perime ? "En ligne" : "Hors ligne"}</b></div>
       <p class="mute">Un seul portefeuille · ${reel ? "argent réel" : "trading réel désactivé"} · stratégies validées coopérant sur le même capital (aucun double comptage)</p></div>
     ${positionsCard(pf, mk)}
@@ -1115,9 +1181,15 @@ const views = {
     const m = ui.gMk, u = ui.gUnite || "1d";
     if (!m) return views.marches();
     if (!ui.gData || ui.gData.marche !== m || ui.gData.unite !== u) {
-      ui.gData = await api(`/api/graphique/${encodeURIComponent(m)}?unite=${u}&n=500`, { frais: true });
+      // PATCH 17 (P0) : un graphique déjà consulté s'affiche AUSSITÔT depuis la mémoire, puis est relu
+      const k = `${m}|${u}`, c = GCACHE.get(k);
+      if (c && Date.now() - c.t < 600000) {
+        ui.gData = c.d;
+        if (Date.now() - c.t > 20000) setTimeout(() => relireGraphique(m, u), 0);
+      } else ui.gData = await chargerGraphique(m, u);
       ui.gVue = null;
     }
+    if (!ui.gData.disponible) attendreGraphique(m, u);
     const d = ui.gData, ind = ui.gInd || (ui.gInd = { volume: true, mm: true, sr: true });
     const bs = d.bougies || [], der = bs.length ? bs[bs.length - 1] : null;
     const rsi = bs.length ? rsiDernier(bs.map((b) => Number(b[4]))) : null;
@@ -1133,7 +1205,8 @@ const views = {
       ${d.disponible ? `<div class="pos-chart-wrap" id="g-chart-wrap"><canvas id="g-chart" aria-label="graphique en chandeliers de ${esc(m)}"></canvas><button type="button" class="fs-close" id="g-fs-x" aria-label="Quitter le plein écran">✕</button>
         <div class="pos-tip" id="g-tip">Touchez pour lire une bougie ; pincez pour zoomer, glissez pour remonter le temps.</div></div>
         ${d.plus_ancien_disponible ? `<button class="btn ghost" id="g-ancien">Charger l'historique plus ancien</button>` : `<p class="mute">${d.historique_complet ? (d.limite ? `Historique limité à ${esc(d.limite)}.` : "Début de l'historique : première cotation sur Bitvavo.") : "Historique plus ancien en cours de téléchargement."}</p>`}`
-        : `<div class="card empty"><p>${esc(d.note || "Historique indisponible.")}</p><button class="btn ghost" id="g-relire">Réessayer</button></div>`}
+        : `<div class="card empty" aria-busy="true"><p>Téléchargement prioritaire de l'historique en cours : le graphique s'affichera automatiquement dès réception.</p>
+          <p class="mute" id="g-attente">Vérification toutes les 2 secondes.</p><button class="btn ghost" id="g-relire">Vérifier maintenant</button></div>`}
       ${ind.mm && d.disponible ? `<p class="reason"><span style="color:#facc15">━</span> MM 20 · <span style="color:#a78bfa">━</span> MM 50 · <span style="color:#f472b6">━</span> MM 200 (moyennes mobiles exponentielles des clôtures chargées)${rsi !== null ? ` · RSI 14 : <b>${rsi.toFixed(0)}</b>` : ""}</p>` : ""}
       ${ind.sr && d.disponible ? `<div class="card dl"><h3>Supports et résistances</h3>
         ${(n.resistances || []).slice().reverse().map((x) => `<div class="drow"><span class="pill inc">Résistance</span><span>${esc(x.touches)} contacts</span><b>${prixFmt(x.prix)}</b></div>`).join("")}
@@ -1320,7 +1393,8 @@ const views = {
       <div class="row"><span>Bornes immuables (sha256)</span><span class="mute">${esc((st.hard_limits_sha256 || "").slice(0, 12))}</span></div>
       <div class="row"><span>Paramètres</span><span class="mute">${esc(st.version_parametres)}</span></div>
       <div class="row"><span>Disque libre</span><span>${esc(st.serveur?.disque_libre_go)} Go</span></div>
-      <div class="row"><span>Charge CPU</span><span>${esc(st.serveur?.charge?.toFixed?.(2))}</span></div></div>
+      <div class="row"><span>Charge CPU</span><span>${esc(st.serveur?.charge?.toFixed?.(2))}</span></div>
+      <button class="btn" id="btn-diag">${ICON.info.replace("<svg", '<svg style="width:16px;height:16px;vertical-align:-3px"')} Diagnostic technique…</button></div>
     <button class="btn" id="btn-logout">${ICON.logout} Se déconnecter</button>`;
   },
 };
@@ -1432,7 +1506,7 @@ function bindListItems() {
   document.querySelectorAll("[data-mk-open]").forEach((b) => { b.onclick = () => { const k = b.dataset.mkOpen; if (ui.mOpen.has(k)) ui.mOpen.delete(k); else ui.mOpen.add(k); $("#mk-list").innerHTML = marketList(); bindListItems(); }; });
   document.querySelectorAll("[data-fav]").forEach((b) => { b.onclick = () => { store.set("favoris", toggleFavori(store.get("favoris", []), b.dataset.fav)); $("#mk-list").innerHTML = marketList(); bindListItems(); }; });
   document.querySelectorAll("[data-graph]").forEach((b) => { b.onclick = () => { ui.gMk = b.dataset.graph; ui.gData = null; ui.gVue = null; go("graphique"); }; });
-  document.querySelectorAll("#view img.coin, #view .news-tile img").forEach((i) => i.addEventListener("error", () => { i.replaceWith(Object.assign(document.createElement("span"), { className: "coin badge", textContent: "?" })); }, { once: true }));
+  document.querySelectorAll("#view img.coin, #view .news-tile img").forEach((i) => !LIES.has(i) && LIES.add(i) && i.addEventListener("error", () => { i.replaceWith(Object.assign(document.createElement("span"), { className: "coin badge", textContent: "?" })); }, { once: true }));
 }
 
 // Compte propriétaire (phase 8) : double authentification, codes de récupération, appareils connectés.
@@ -1542,6 +1616,7 @@ async function run(fn) { try { await fn(); } catch (e) { if (e.message !== "auth
 const scrollPar = {};
 let dernierHtml = "";
 let generation = 0;
+let essaisErreur = 0;
 function go(t) {
   if (tab !== t) scrollPar[tab] = window.scrollY;
   tab = t;
@@ -1561,15 +1636,32 @@ async function render(o = {}) {
   let html;
   try { html = await views[t](); } catch (e) {
     clearTimeout(attente); rapide = false;
-    if (gen === generation && e.message !== "auth") { dernierHtml = ""; $("#view").innerHTML = `<div class="card bad">Erreur : ${esc(e.message)}</div>`; }
+    if (gen === generation && e.message !== "auth") {
+      // PATCH 17 (P0) : jamais d'écran bloqué — l'erreur est affichée et un nouvel essai part tout seul (2, 3, 5 puis 8 s ;
+      // aussitôt quand le réseau revient)
+      essaisErreur = Math.min(essaisErreur + 1, 4);
+      const dans = [2, 3, 5, 8][essaisErreur - 1];
+      dernierHtml = "";
+      $("#view").innerHTML = `<div class="card bad" role="alert"><p>Impossible d'afficher cette page : ${esc(e.message)}.</p>
+        <p class="mute">Nouvel essai automatique dans ${dans} s. Les autres onglets restent utilisables.</p>
+        <button class="btn ghost" id="err-relire">Réessayer maintenant</button></div>`;
+      const b = $("#err-relire"); if (b) b.onclick = () => render({ frais: true });
+      setTimeout(() => { if (gen === generation && tab === t && visible()) render({ frais: true }); }, dans * 1000);
+    }
     return;
   }
+  essaisErreur = 0;
   clearTimeout(attente);
   const relire = aRelire, age = ageAffiche; rapide = false;
   if (gen !== generation) return;                          // une navigation plus récente a eu lieu : on l'ignore
   if (relire.length) html = `<div class="fraicheur" id="fraicheur" role="status">Données d'il y a ${Math.round(age / 1000)} s — actualisation…</div>${html}`;
   const v = $("#view"), y = o.nav ? (scrollPar[t] || 0) : window.scrollY;
-  if (dernierHtml !== html || !v.firstChild) { v.innerHTML = html; dernierHtml = html; bind(); }   // rien de changé : rien de reconstruit
+  if (dernierHtml !== html || !v.firstChild) {          // rien de changé : rien de reconstruit
+    // PATCH 17 : rafraîchissement de fond -> seules les cartes modifiées sont remplacées (graphiques, dépliants et
+    // défilement des cartes inchangées conservés) ; navigation -> page neuve
+    if (o.fond && v.firstChild) remplacerModifie(v, html); else v.innerHTML = html;
+    dernierHtml = html; bind(); purgerGeo();
+  }
   window.scrollTo(0, y);
   if (t === "portefeuilles" && ui.pfCible && o.nav) {   // carte touchée sur l'accueil : son portefeuille est affiché
     const el = document.getElementById(`pf-${ui.pfCible}`); ui.pfCible = null;
@@ -1581,6 +1673,14 @@ async function render(o = {}) {
   });
   if (o.nav && !prechargeFait) { prechargeFait = true; setTimeout(precharger, 1500); }
 }
+// PATCH 17 — mise à jour en place : une carte (enfant direct de #view) n'est remplacée que si son HTML a changé
+function remplacerModifie(v, html) {
+  const t = document.createElement("template"); t.innerHTML = html;
+  const neufs = [...t.content.childNodes], anciens = [...v.childNodes];
+  const cle = (n) => `${n.nodeName}#${n.id || ""}`;
+  if (neufs.length !== anciens.length || neufs.some((n, i) => cle(n) !== cle(anciens[i]))) { v.replaceChildren(t.content); return; }
+  neufs.forEach((n, i) => { const a = anciens[i]; if ((a.nodeType === 1 ? a.outerHTML !== n.outerHTML : a.textContent !== n.textContent)) a.replaceWith(n); });
+}
 // PATCH 12 — préchargement raisonnable (une seule fois, en arrière-plan, une requête à la fois) des pages principales
 let prechargeFait = false;
 async function precharger() {
@@ -1588,6 +1688,57 @@ async function precharger() {
   for (const p of ["/api/markets", "/api/actualites", "/api/robot", "/api/laboratoire", "/api/mises_a_jour", "/api/compte"]) {
     if (!CACHE.has(p)) { try { await charger(p); } catch (_) { /* réseau : la page chargera à la demande */ } }
   }
+}
+
+// PATCH 17 : fonction de module (avant : créée dans bind(), donc le bouton flottant STOP n'était relié qu'après un
+// PREMIER rendu réussi — si la première page échouait, STOP ne faisait rien)
+async function cmd(path, body) {
+  // PATCH 12 : une même commande n'est jamais envoyée deux fois en parallèle (double pression) ; l'arrêt d'urgence,
+  // prioritaire, n'est jamais bloqué par une autre commande en cours
+  if (path !== "/api/control/emergency_stop" && cmdsEnCours.has(path)) return;
+  cmdsEnCours.add(path);
+  try {
+    sheet(`<p class="attente" aria-busy="true">⏳ Envoi au robot…</p>`);
+    let mien = feuilleNo;
+    const aMoi = () => mien === feuilleNo && !$("#sheet").hidden;
+    const r = await post(path, body);
+    if (!demo && aMoi()) { sheet(`<p class="attente" aria-busy="true">⏳ Commande reçue par le serveur — en attente de la confirmation du moteur…</p><p class="mute">Rien n'est considéré comme fait tant que le moteur ne l'a pas confirmé.</p>`); mien = feuilleNo; }
+    const res = demo ? r : await waitCommand(r.command_id);
+    const txt = `<p>${res.ok ? "✔ Fait" : "✖ Refusé"}</p>${(res.reasons || []).map((x) => `<p class="reason">${esc(x)}</p>`).join("")}${res.note ? `<p class="mute">${esc(res.note)}</p>` : ""}`;
+    if (aMoi()) sheet(txt); else toast(txt);  // une autre feuille (ex. arrêt d'urgence) est ouverte : on ne l'écrase pas
+  } finally { cmdsEnCours.delete(path); }
+  render({ frais: true });
+}
+
+// PATCH 17 — diagnostic intégré (lecture seule, aucun secret) : chaque point dit « ok », « attention » ou « problème »
+function diagnosticHtml(d) {
+  const ligne = (lib, val, etat = "") => `<div class="row"><span>${esc(lib)}</span><b class="${etat}">${esc(val ?? "—")}</b></div>`;
+  const s = (x) => (x == null ? "—" : x < 120 ? `${Math.round(x)} s` : `${Math.round(x / 60)} min`);
+  const m = d.moteur_principal || {}, dn = d.donnees_de_marche || {}, b = d.bitvavo || {}, ws = b.websocket, e = d.moteur_essai || {},
+    p = d.protections || {}, v = d.version || {}, r = d.ressources || {};
+  return `<h2>Diagnostic technique</h2><p class="mute">${esc(d.t)} · ${esc(d.note)}</p>
+    <h3>Version en service</h3>${ligne("Version", v.version)}${ligne("Commit de l'image en service", v.commit_en_service)}
+    ${ligne("Commit du dépôt sur le serveur", v.commit_du_depot ?? "inconnu")}
+    ${ligne("Cohérence", v.coherent === null ? "non vérifiable" : v.coherent ? "identiques" : "DIFFÉRENTS : mise à jour incomplète ?", v.coherent === false ? "bad" : v.coherent ? "good" : "")}
+    ${v.mise_a_jour_en_cours ? ligne("Mise à jour", "en cours", "warn") : ""}
+    <h3>Moteur principal</h3>${ligne("État", m.vivant ? "vivant" : "silencieux", m.vivant ? "good" : "bad")}
+    ${ligne("Dernier signe de vie", s(m.dernier_battement_age_s))}${ligne("Dernier cycle terminé", s(m.dernier_cycle_age_s), m.boucle_figee ? "bad" : "")}
+    ${ligne("Mode", m.mode === "real" ? "RÉEL" : "simulation", m.mode === "real" ? "bad" : "")}${ligne("Marchés suivis", m.marches_suivis)}
+    ${ligne("Dernière erreur", m.derniere_erreur ? `${m.derniere_erreur.type} · ${m.derniere_erreur.date}` : "aucune", m.derniere_erreur ? "warn" : "good")}
+    ${m.bougies_non_relues ? ligne("Relectures de bougies en échec (depuis le démarrage)", m.bougies_non_relues, "warn") : ""}
+    ${ligne("Disque du moteur", m.disque && m.disque.niveau ? `${m.disque.niveau} · ${m.disque.libre_mo ?? "?"} Mo libres` : "—", m.disque && m.disque.ecritures_suspendues ? "bad" : "")}
+    <h3>Données de marché et Bitvavo</h3>${ligne("Données", dn.donnees_fraiches ? "fraîches" : "PÉRIMÉES", dn.donnees_fraiches ? "good" : "bad")}
+    ${ligne("Âge de la dernière donnée", s(dn.donnees_age_s))}${ligne("Seuil de fraîcheur", s(dn.seuil_fraicheur_s))}
+    ${ligne("Lecture des prix (REST)", b.lecture_des_prix, b.lecture_des_prix === "ok" ? "good" : "bad")}${b.flux_fige ? ligne("Flux", "figé", "bad") : ""}
+    ${ws ? `${ligne("WebSocket", ws.connecte ? (ws.vivant ? "connecté" : "connecté, silencieux") : "déconnecté", ws.connecte && ws.vivant ? "good" : "warn")}${ligne("Dernier message WebSocket", s(ws.dernier_message_age_s))}${ligne("Reconnexions", ws.reconnexions)}` : ligne("WebSocket", "non utilisé")}
+    <h3>Moteur d'essai (isolé)</h3>${e.demarre ? `${ligne("Résultats", e.perime ? "périmés" : "à jour", e.perime ? "warn" : "good")}${ligne("Âge", s(e.age_s))}${ligne("Portefeuilles", e.portefeuilles)}${ligne("Additionné au principal", "jamais")}` : `<p class="mute">${esc(e.note)}</p>`}
+    <h3>Protections</h3>${ligne("Positions suivies", p.positions_suivies)}
+    ${ligne("Non protégées", (p.non_protegees || []).length ? p.non_protegees.join(", ") : "aucune", (p.non_protegees || []).length ? "bad" : "good")}
+    ${ligne("Alertes « protection » (24 h)", p.alertes_arret_protection_24h, p.alertes_arret_protection_24h ? "warn" : "")}
+    <h3>Ressources du serveur</h3>${ligne("Disque libre", `${r.disque_libre_go} Go / ${r.disque_total_go} Go`, r.disque_libre_go < 3 ? "bad" : "")}
+    ${ligne("Charge (1 min)", r.charge_1min)}${r.memoire_go ? ligne("Mémoire disponible", `${r.memoire_go.MemAvailable ?? "?"} Go / ${r.memoire_go.MemTotal ?? "?"} Go`) : ""}
+    ${ligne("Réel autorisé côté serveur", d.reel && d.reel.autorise_cote_serveur ? "oui" : "non", d.reel && d.reel.autorise_cote_serveur ? "bad" : "good")}
+    <h3>Dernières alertes</h3>${(d.dernieres_alertes || []).map((a) => `<p class="reason"><b>${esc(a.date)}</b> · ${esc(a.type)} — ${esc(a.message)}</p>`).join("") || `<p class="mute">Aucune.</p>`}`;
 }
 
 function bind() {
@@ -1598,24 +1749,8 @@ function bind() {
     el.dataset.occupe = "1"; el.setAttribute("aria-busy", "true");
     try { await run(fn); } finally { delete el.dataset.occupe; el.removeAttribute("aria-busy"); }
   }; };
-  const cmd = async (path, body) => {
-    // PATCH 12 : une même commande n'est jamais envoyée deux fois en parallèle (double pression) ; l'arrêt d'urgence,
-    // prioritaire, n'est jamais bloqué par une autre commande en cours
-    if (path !== "/api/control/emergency_stop" && cmdsEnCours.has(path)) return;
-    cmdsEnCours.add(path);
-    try {
-      sheet(`<p class="attente" aria-busy="true">⏳ Envoi au robot…</p>`);
-      let mien = feuilleNo;
-      const aMoi = () => mien === feuilleNo && !$("#sheet").hidden;
-      const r = await post(path, body);
-      if (!demo && aMoi()) { sheet(`<p class="attente" aria-busy="true">⏳ Commande reçue par le serveur — en attente de la confirmation du moteur…</p><p class="mute">Rien n'est considéré comme fait tant que le moteur ne l'a pas confirmé.</p>`); mien = feuilleNo; }
-      const res = demo ? r : await waitCommand(r.command_id);
-      const txt = `<p>${res.ok ? "✔ Fait" : "✖ Refusé"}</p>${(res.reasons || []).map((x) => `<p class="reason">${esc(x)}</p>`).join("")}${res.note ? `<p class="mute">${esc(res.note)}</p>` : ""}`;
-      if (aMoi()) sheet(txt); else toast(txt);  // une autre feuille (ex. arrêt d'urgence) est ouverte : on ne l'écrase pas
-    } finally { cmdsEnCours.delete(path); }
-    render({ frais: true });
-  };
   document.querySelectorAll("#btn-stop").forEach((b) => { b.onclick = () => askStop(cmd); });
+  if ($("#btn-diag")) $("#btn-diag").onclick = () => { sheet(`<p class="attente" aria-busy="true">Lecture du diagnostic…</p>`, "Fermer"); run(async () => sheet(diagnosticHtml(await api("/api/diagnostic", { frais: true })), "Fermer")); };
   $("#fab-stop").onclick = () => askStop(cmd);
   document.querySelectorAll("[data-goto]").forEach((b) => { b.onclick = () => go(b.dataset.goto); });
   document.querySelectorAll("[data-theme-set]").forEach((b) => { b.onclick = () => {
@@ -1754,12 +1889,22 @@ function showLogin(motif = "") {
 
 function start() {
   $("#tabs").hidden = false;
+  $("#fab-stop").onclick = () => askStop(cmd);  // PATCH 17 : relié dès le démarrage, même si la première page échoue
   document.querySelectorAll(".tabs [data-tab]").forEach((b) => { b.onclick = () => go(b.dataset.tab); });
   render();
-  setInterval(() => { if (tab === "accueil" && !utilisateurOccupe()) render(); }, 30000);  // relit en arrière-plan, ne reconstruit que si changé
-  setInterval(() => rafraichirPosition(false), 10000);  // PATCH 10 : cours en direct (léger)
-  setInterval(() => rafraichirPosition(true), 60000);   // bougies : mise à jour sans réinitialiser zoom ni position
-  setInterval(() => { if (tab === "reglages" && ui.majEnCours && !utilisateurOccupe()) render({ frais: true }); }, 5000);  // progression
+  // PATCH 17 : rien en arrière-plan (iPhone verrouillé, autre application : batterie et données) ; le fond relit
+  // les données PUIS met à jour en place (avant : affichage du cache avec « données d'il y a 30 s », puis 2e rendu)
+  const visible = () => document.visibilityState !== "hidden";
+  setInterval(() => { if (tab === "accueil" && visible() && !utilisateurOccupe()) render({ frais: true, fond: true }); }, 30000);
+  setInterval(() => visible() && rafraichirPosition(false), 10000);  // PATCH 10 : cours en direct (léger)
+  setInterval(() => visible() && rafraichirPosition(true), 60000);   // bougies : mise à jour sans réinitialiser zoom ni position
+  setInterval(() => { if (tab === "reglages" && visible() && ui.majEnCours && !utilisateurOccupe()) render({ frais: true, fond: true }); }, 5000);  // progression
+  let cacheDepuis = 0;  // retour au premier plan après plus de 20 s : l'écran affiché est relu tout de suite
+  document.addEventListener("visibilitychange", () => {
+    if (!visible()) { cacheDepuis = Date.now(); return; }
+    if (cacheDepuis && Date.now() - cacheDepuis > 20000 && !utilisateurOccupe() && ["accueil", "marches", "ia", "strategies"].includes(tab)) render({ frais: true, fond: true });
+    cacheDepuis = 0;
+  });
 }
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});

@@ -121,6 +121,15 @@ export function DEMO(path) {
   if (path.startsWith("/api/historique?")) { const q = new URLSearchParams(path.split("?")[1]); const r = structuredClone(q.get("onglet") === "vendus" ? HV : data["/api/historique"]);
     return Promise.resolve({ ...r, periode: q.get("periode") }); }
   if (path === "/api/positions/cloturees") return Promise.resolve({ positions: [] });
+  if (path === "/api/diagnostic") return Promise.resolve({ t: new Date().toLocaleString("fr-FR"), note: "démo : données fictives",
+    version: { version: "2026.12.0", commit_en_service: "demo00000000", commit_du_depot: "demo00000000", coherent: true, mise_a_jour_en_cours: false },
+    moteur_principal: { vivant: true, dernier_battement_age_s: 4, dernier_cycle_age_s: 4, boucle_figee: false, mode: "simulation", marches_suivis: 42, derniere_erreur: null, bougies_non_relues: 0, disque: { niveau: "ok", libre_mo: 30000 } },
+    donnees_de_marche: { etat_donnees: "fraiches", donnees_fraiches: true, donnees_age_s: 3, seuil_fraicheur_s: 15 },
+    bitvavo: { lecture_des_prix: "ok", flux_fige: false, websocket: { connecte: true, vivant: true, marches: 12, dernier_message_age_s: 0.4, reconnexions: 0 } },
+    moteur_essai: { demarre: true, age_s: 20, perime: false, portefeuilles: 14 },
+    protections: { positions_suivies: 2, non_protegees: [], alertes_arret_protection_24h: 0 },
+    ressources: { disque_libre_go: 30, disque_total_go: 80, charge_1min: 0.3, memoire_go: { MemTotal: 4.1, MemAvailable: 1.9 } },
+    reel: { autorise_cote_serveur: false, mode: "simulation" }, dernieres_alertes: [] });
   if (path === "/api/essai") return Promise.resolve({ disponible: true, isole: true, additionne_au_principal: false, trading_reel: false,
     note: "DÉMO : portefeuilles expérimentaux fictifs, isolés, jamais additionnés au portefeuille principal.", age_ms: 4000, perime: false,
     marches: ["BTC-EUR", "ETH-EUR"], mesures: { cycles: 42, surveillance_s: 1 },

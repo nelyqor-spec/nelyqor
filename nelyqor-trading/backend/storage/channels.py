@@ -79,14 +79,15 @@ class ReadOnlyView:
     """Base ouverte en LECTURE SEULE, paresseusement : le fichier peut ne pas encore exister (l'autre service
     n'a pas démarré) ; on renvoie alors des résultats vides au lieu d'échouer."""
 
-    def __init__(self, path: Path | str) -> None:
+    def __init__(self, path: Path | str, max_read_s: float = 3.0) -> None:
         self.path = Path(path)
+        self.max_read_s = max_read_s
         self._db: Database | None = None
 
     def _get(self) -> Database | None:
         if self._db is None and self.path.exists():
             try:
-                self._db = Database(self.path, readonly=True)
+                self._db = Database(self.path, readonly=True, max_read_s=self.max_read_s)
             except sqlite3.Error as e:
                 log.warning("base en lecture seule indisponible", extra={"data": {"path": str(self.path), "err": repr(e)}})
                 return None
@@ -265,6 +266,7 @@ DISPLAY_TABLES: dict[str, str] = {
     "experiments": "SELECT * FROM experiments ORDER BY ts DESC LIMIT 200",
 }
 TABLES_EVERY_MS = 10_000
+PUBLICATION_ATTENTE_MS = 250   # PATCH 17 (P0) : attente maximale du moteur sur un lecteur de l'affichage
 
 # PATCH 14.1 (historique des investissements) — lignes publiées en ENTIER depuis le lancement, de façon INCRÉMENTALE :
 # la première publication copie tout, les suivantes seulement les lignes récentes (index sur ts). Elles ne sont plus
@@ -298,7 +300,9 @@ class DisplayPublisher:
 
     def _db(self) -> Database:
         if self._dst is None:
-            self._dst = Database(self.path, journal_mode="DELETE")
+            # PATCH 17 (P0) : attente BORNÉE (250 ms) si un lecteur occupe la base ; avant : jusqu'à 10 s À CHAQUE
+            # publication, pendant lesquelles la boucle du moteur était arrêtée (données « périmées » en cascade)
+            self._dst = Database(self.path, journal_mode="DELETE", busy_timeout_ms=PUBLICATION_ATTENTE_MS)
         return self._dst
 
     @staticmethod
