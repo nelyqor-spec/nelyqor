@@ -45,9 +45,15 @@ cycles**. Les tests échouent sur l'ancien code et passent sur le nouveau.
 Depuis le patch 16, toutes les opportunités sont d'abord analysées et classées ; les achats ne sont soumis
 **qu'après** l'analyse de tous les marchés. Le Guardian refuse un achat si les prix ont plus de **15 s**.
 
-Mesuré sur données réelles (CI, vrai Bitvavo) : un cycle de décision dure **14 à 20 s** (434 marchés, 175 éligibles).
-Un serveur plus chargé est plus lent. Au-delà de 15 s, **chaque achat trouvé était refusé** (« donnée périmée »),
-alors que les ventes, qui tolèrent 120 s, continuaient.
+Mesuré sur données réelles (CI, vrai Bitvavo, 434 marchés, 175 éligibles) :
+- analyse et décision seules : **2,5 à 3,1 s** ;
+- cycle complet avec relecture des bougies et gestion des positions : **14 à 20 s**.
+
+L'âge des prix au moment d'un achat = temps écoulé depuis la dernière lecture des prix (jusqu'à 5 s pendant la relecture
+des bougies) + gestion des 13 positions + analyse de tous les marchés. Sur la machine de la CI, cela reste sous 15 s.
+Sur un serveur plus lent ou chargé, ce temps peut dépasser 15 s : **chaque achat trouvé est alors refusé** (« donnée
+périmée »), alors que les ventes, qui tolèrent 120 s, continuent. C'est un **risque prouvé par le test**. Je ne peux pas
+démontrer sans les journaux qu'il s'est produit sur le VPS (voir section 4).
 
 Preuve : `test_analyse_longue_les_prix_sont_relus_avant_les_achats`. Avec une analyse de 20 s, les 2 achats étaient
 refusés (« donnée périmée (20000 ms) ») ; ils sont acceptés après la correction.
@@ -82,8 +88,9 @@ Situation reproduite : **13 positions, 60,9 % investis** (110 € fictifs).
 | Signaux d'entrée des stratégies | 23 à 26 par cycle |
 | Capital disponible pour acheter | 31,94 € (trésorerie 42,92 € moins la réserve de 10 %) : **non bloquant** |
 | Achats proposés par les stratégies | **0** : voir motifs ci-dessous |
-| Achat puis vente de test (LINK-EUR, 15 €) | achat accepté, protection posée, vente exécutée |
-| Historique affiché vs journal comptable | −0,0786 € contre −0,078641 € : écart 0,00004 € |
+| Durée de la décision seule | 2,5 à 3,1 s |
+| Achat puis vente de test (15 €) | 2 exécutions (LINK-EUR, TAO-EUR) : achat accepté, protection posée, vente exécutée |
+| Historique affiché vs journal comptable | écart ≤ 0,00005 € (−0,0786 / −0,078641 € ; −0,0800 / −0,079957 €) |
 
 Motifs de non-achat sur le marché réel du 06/12 :
 - 252 marchés trop peu liquides, 26 à 31 écarts de prix trop larges (inéligibles) ;
@@ -92,7 +99,7 @@ Motifs de non-achat sur le marché réel du 06/12 :
 - 3 à 4 « avantage net non démontré » (seuil corrigé des tests multiples) ;
 - 3 « moins de 20 cycles passés ».
 
-Même résultat avec les profils Prudent, Équilibré et Dynamique : aucun achat proposé.
+Même résultat avec les **4 profils**, y compris Agressif (171 marchés évalués chacun) : aucun achat proposé.
 
 **Lecture :** dans le marché actuel, même sans aucun défaut, le robot achète très peu. D'après les données Bitvavo du
 06/12, BTC a perdu environ 21 % sur 7 jours et 36 % sur 30 jours. Les stratégies estiment une espérance négative après
