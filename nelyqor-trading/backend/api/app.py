@@ -287,11 +287,46 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
     def session(sess: Any = Depends(require_session)) -> dict[str, str]:
         return {"csrf": sess.csrf}
 
+    def _etats_distincts(hb: dict[str, Any] | None, now: int) -> dict[str, Any]:
+        """PATCH 17 — sépare ce que « données périmées » confondait : moteur silencieux, lecture des carnets en échec,
+        flux figé, données trop anciennes, et erreur de boucle (qui n'est PAS une donnée périmée). Rien n'est
+        présenté comme frais sans preuve : âge recalculé ici à l'heure de la requête, pas à celle du battement."""
+        if hb is None:
+            return {"etat_donnees": "moteur_silencieux", "donnees_age_s": None, "donnees_fraiches": False,
+                    "flux_temps_reel": None, "derniere_erreur": None}
+        seuil = int(hb.get("max_stale_ms") or 15_000)
+        age = now - int(hb["last_data_ms"]) if hb.get("last_data_ms") else None
+        if now - int(hb["ts"]) > 120_000:
+            etat = "moteur_silencieux"
+        elif hb.get("carnets_en_echec"):
+            etat = "carnets_en_echec"
+        elif hb.get("flux_fige"):
+            etat = "flux_fige"
+        elif age is None or age > seuil + 15_000 or not hb.get("data_ok", True):
+            # +15 s : délai de publication du battement (vigie toutes les 10 s au plus) ; au-delà, l'âge est réel
+            etat = "perimees"
+        else:
+            etat = "fraiches"
+        ws = hb.get("flux_ws") or None
+        flux = None if ws is None else {
+            "connecte": bool(ws.get("connecte")), "vivant": bool(ws.get("vivant")), "marches": ws.get("marches"),
+            "dernier_message_age_s": None if ws.get("dernier_message_age_ms") is None
+            else round(int(ws["dernier_message_age_ms"]) / 1000 + (now - int(hb["ts"])) / 1000, 1),
+            "reconnexions": ws.get("reconnexions")}
+        err = hb.get("derniere_erreur")
+        return {"etat_donnees": etat, "donnees_age_s": None if age is None else round(age / 1000, 1),
+                "donnees_fraiches": etat == "fraiches", "seuil_fraicheur_s": seuil / 1000,
+                "flux_temps_reel": flux,
+                "derniere_erreur": {"type": str(err.get("type"))[:60], "date": paris_str(int(err["ms"]))}
+                if isinstance(err, dict) and err.get("ms") else None,
+                "bougies_non_relues": int(hb.get("erreurs_bougies") or 0)}
+
     @app.get("/api/status")
     def status(_: Any = Depends(require_session)) -> dict[str, Any]:
         now = int(time.time() * 1000)
         hb = database.kv_get("engine_heartbeat")
         du = shutil.disk_usage(s.display_file.parent if s.display_file.parent.exists() else Path("."))
+        etats = _etats_distincts(hb, now)
         return {
             "etat": _state_value(database.kv_get("guardian_state")),
             "etat_note": "affichage ; la signature de l'état est vérifiée par le moteur (rôle api sans clé)",
@@ -300,9 +335,12 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
             "reel_autorise_serveur": s.real_trading_server_flag,
             "dernier_heartbeat": paris_str(hb["ts"]) if hb else None,
             "heartbeat_age_s": (now - hb["ts"]) / 1000 if hb else None,
-            "moteur_perime": hb is None or now - hb["ts"] > 120_000 or not hb.get("data_ok", True)
-            or now - int(hb.get("last_data_ms") or hb["ts"]) > 120_000,
+            # PATCH 17 : « périmé » = données non fraîches au sens strict (avant : seuil de 120 s côté API mais 15 s
+            # côté moteur, et toute erreur de boucle comptée comme donnée périmée)
+            "moteur_perime": not etats["donnees_fraiches"],
             "moteur_vivant": hb is not None and now - hb["ts"] <= 120_000 and not hb.get("boucle_figee"),
+            # PATCH 17 : trois états DISTINCTS — moteur vivant, flux temps réel connecté, données réellement fraîches
+            **etats,
             "boucle_figee": bool((hb or {}).get("boucle_figee")),
             "dernier_cycle": paris_str(hb["last_cycle_ms"]) if hb and hb.get("last_cycle_ms") else None,
             # D1 : positions RÉELLES encore ouvertes et gérées alors que les nouvelles entrées sont en simulation

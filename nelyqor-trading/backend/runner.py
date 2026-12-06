@@ -89,6 +89,10 @@ COMMAND_TTL_MS = 10 * 60_000  # une commande non traitée en 10 min expire (sauf
 ALWAYS_VALID_COMMANDS = {"pause", "emergency_stop"}
 COALESCED_COMMANDS = {"set_profile", "set_filters"}  # réglages : seule la dernière demande en attente est appliquée
 COMMANDS_DURING_LONG_WORK_MS = 2_000  # long chargement de bougies : canal de commandes relu au moins toutes les 2 s
+# PATCH 17 : pendant la relecture des bougies (une requête par marché, jusqu'à 70 marchés, plus l'historique long au
+# premier démarrage), les carnets étaient figés jusqu'à la fin du cycle de décision : la vigie publiait alors
+# « données périmées » (moteur actif) alors que Bitvavo répondait. Ils sont relus au plus toutes les 5 s, comme hors cycle.
+PRICES_DURING_LONG_WORK_MS = 5_000
 ENTRY_LIMIT_TTL_MS = 15 * 60_000
 RECON_OVERLAP_MS = 7 * 86_400_000
 COMMAND_FUTURE_TOLERANCE_MS = 60_000  # commande datée du futur (horloge de l'API) : refusée au-delà
@@ -207,7 +211,11 @@ class Engine:
         self.last_decision_ms = 0
         self.last_recon_ms = 0
         self.last_ticker_ms = 0
-        self.last_data_ms = 0
+        self.last_data_ms = 0  # dernière RÉCEPTION réussie et changeante des carnets (jamais l'heure de fin de cycle)
+        self._carnets_lus_ms = 0  # PATCH 17 : dernière lecture réussie des carnets (même figés)
+        self._echec_carnets = False  # PATCH 17 : dernière lecture des carnets en échec -> données non fraîches
+        self.derniere_erreur: dict[str, Any] | None = None  # PATCH 17 : erreur de boucle, distincte de la fraîcheur
+        self.erreurs_bougies = 0  # PATCH 17 : relectures de bougies en échec (marché ignoré ce cycle, jamais décidé)
         self.last_snapshot_ms = 0
         self.last_fee_refresh_ms = 0
         self.clock_skew_ms = 0  # heure de l'échange − heure locale (D2) ; 0 tant que non mesuré
@@ -517,6 +525,29 @@ class Engine:
                 st.open_24h = D(t["open"]) if t.get("open") else st.open_24h  # affichage seulement
         if vols:
             self.last_ticker_ms = now
+        self._echec_carnets = False
+        self._carnets_lus_ms = now
+        if not self.feed_frozen:  # flux figé : la dernière donnée FRAÎCHE reste celle d'avant le gel (clôture phase 7)
+            self.last_data_ms = now
+
+    def donnees_fraiches(self, now: int | None = None) -> bool:
+        """PATCH 17 — fraîcheur RÉELLE des prix : dernière lecture des carnets réussie, flux non figé, âge ≤
+        `max_stale_ms`. Indépendante de la santé de la boucle (une erreur de décision n'est pas une donnée périmée)."""
+        now = self.clock.now_ms() if now is None else now
+        return (not self.feed_frozen and not self._echec_carnets
+                and now - self.last_data_ms <= self.limits.max_stale_ms)
+
+    async def _prix_pendant_long_travail(self) -> None:
+        """PATCH 17 : relecture des carnets au plus toutes les 5 s pendant un long travail réseau (bougies). Mêmes
+        effets qu'un cycle rapide (stops papier évalués sur le meilleur bid, horodatage de réception). Ne lève pas :
+        un échec rend seulement les données non fraîches, comme hors cycle."""
+        if self.clock.now_ms() - self._carnets_lus_ms < PRICES_DURING_LONG_WORK_MS and not self._echec_carnets:
+            return
+        try:
+            await self.refresh_tickers()
+        except Exception as e:  # noqa: BLE001
+            self._echec_carnets = True
+            log.warning("carnets non relus pendant la relecture des bougies", extra={"data": {"err": type(e).__name__}})
 
     def _store_candles(self, m: str, rows: list[Any], now: int) -> int:
         cs = [Candle.from_bitvavo(r) for r in rows]
@@ -567,12 +598,24 @@ class Engine:
 
     async def refresh_candles(self, markets: list[str], limit: int = 500) -> None:
         now = self.clock.now_ms()
+        echecs: list[str] = []
+        derniere: Exception | None = None
         for m in markets:
             # PATCH 6 : un premier chargement (historique de 3000 bougies × 20 marchés) peut durer plusieurs minutes ;
             # les commandes (arrêt d'urgence en tête, changement de profil) ne doivent pas attendre la fin du cycle
             if self.clock.now_ms() - getattr(self, "_cmd_last_ms", 0) >= COMMANDS_DURING_LONG_WORK_MS:
                 await self._safe_commands()
-            rows = await self.rest.candles(m, INTERVAL, limit=limit)
+            await self._prix_pendant_long_travail()  # PATCH 17
+            try:
+                rows = await self.rest.candles(m, INTERVAL, limit=limit)
+            except Exception as e:  # noqa: BLE001
+                # PATCH 17 : un seul marché en échec (suspendu, retiré, 404, 429 après tentatives) faisait échouer TOUT
+                # le cycle de décision, réessayé toutes les 5 s, puis la mise en pause après 5 échecs, avec un faux
+                # « données périmées ». Ce marché garde ses bougies en retard : `decide` le refuse (« bougies horaires
+                # en retard »), aucune décision n'est prise sur lui. Si TOUS échouent, l'erreur remonte comme avant.
+                echecs.append(m)
+                derniere = e
+                continue
             n = self._store_candles(m, rows, now)
             if m not in self._backfilled and not self.writes_suspended:
                 await self._backfill(m, now)
@@ -585,6 +628,12 @@ class Engine:
                                         "low": float(r["low"]), "close": float(r["close"]),
                                         "volume": float(r["volume"])} for r in db_rows]).set_index("ts").sort_index()
                     self.candles[m] = df[~df.index.duplicated(keep="last")]
+        if echecs:
+            self.erreurs_bougies += len(echecs)
+            log.warning("bougies non relues : marchés ignorés ce cycle (aucune décision sur eux)",
+                        extra={"data": {"n": len(echecs), "marches": echecs[:10], "err": type(derniere).__name__}})
+            if derniere is not None and len(echecs) == len(markets):
+                raise derniere
 
     async def refresh_fees(self) -> None:
         """Frais réels du compte (palier) : remplacent les hypothèses de configuration pour le RÉEL."""
@@ -2503,7 +2552,7 @@ class Engine:
                              (now, ex.mode, fmt(v), fmt(cash), fmt(v - cash)))
             self.last_snapshot_ms = now
         self.update_bilan()
-        self.heartbeat(data_ok=not self.feed_frozen and now - self.last_data_ms <= self.limits.max_stale_ms)
+        self.heartbeat(data_ok=self.donnees_fraiches(now))
 
     def _ws_summary(self) -> dict[str, Any] | None:
         if self.ws_feed is None:
@@ -2528,6 +2577,11 @@ class Engine:
         self.db.kv_set("engine_heartbeat", {"ts": self.clock.now_ms(), "mode": mode, "pid": os.getpid(),
                                             "n_markets": len(self.markets), "data_ok": data_ok,
                                             "last_data_ms": self.last_data_ms,
+                                            # PATCH 17 : trois états distincts (moteur vivant / flux / données fraîches)
+                                            "carnets_en_echec": self._echec_carnets, "flux_fige": self.feed_frozen,
+                                            "max_stale_ms": self.limits.max_stale_ms,
+                                            "derniere_erreur": self.derniere_erreur,
+                                            "erreurs_bougies": self.erreurs_bougies,
                                             "real_exec": self.real_exec is not None,
                                             "positions_reelles_ouvertes": reelles,
                                             "last_cycle_ms": self.last_cycle_ms, "boucle_figee": frozen,
@@ -2567,7 +2621,7 @@ class Engine:
         if now - self._last_hb_ms < 10_000:
             return
         try:
-            self.heartbeat(data_ok=now - self.last_data_ms <= self.limits.max_stale_ms)
+            self.heartbeat(data_ok=self.donnees_fraiches(now))
         except Exception as e:  # noqa: BLE001
             if is_disk_full_error(e):
                 self.on_disk_full(e)
@@ -2711,7 +2765,9 @@ class Engine:
         except Exception:  # noqa: BLE001
             log.exception("commandes non traitées")
         try:
-            self.heartbeat(data_ok=False)
+            # PATCH 17 : avant, TOUTE erreur de boucle (même une erreur de calcul, prix bien reçus) publiait
+            # « données périmées ». La fraîcheur réelle est publiée ; l'erreur l'est à part (`derniere_erreur`).
+            self.heartbeat(data_ok=self.donnees_fraiches())
         except Exception as e:  # noqa: BLE001
             if is_disk_full_error(e):
                 self.on_disk_full(e)
@@ -2721,6 +2777,11 @@ class Engine:
     async def step(self) -> None:
         try:
             await self._step()
+            self.derniere_erreur = None
+        except Exception as e:
+            # PATCH 17 : publiée dans le battement de cœur (type seulement : jamais de message pouvant contenir un secret)
+            self.derniere_erreur = {"type": type(e).__name__, "ms": self.clock.now_ms()}
+            raise
         finally:
             self._audit_protections()  # invariant de protection, même si le cycle échoue (P1, P4)
             self.notify_transactions()  # transactions EXÉCUTÉES seulement ; jamais d'exception
@@ -2744,10 +2805,9 @@ class Engine:
                 await self.refresh_markets()
             await self.refresh_tickers()
         except Exception:
+            self._echec_carnets = True
             self.heartbeat(data_ok=False)
             raise
-        if not self.feed_frozen:  # flux figé : la dernière donnée FRAÎCHE reste celle d'avant le gel (clôture phase 7)
-            self.last_data_ms = now
         self.update_ws_markets()
         self.check_ws_feed()
         await self._safe_commands()

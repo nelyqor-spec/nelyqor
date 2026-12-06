@@ -7,12 +7,14 @@ import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20
 import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261206-2";
 import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios } from "./position.js?v=20261206-2";
 import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261206-2";
-import { HELP, RISK_CUT, alertsFrom, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261206-2";
+import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261206-2";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const eur = (v) => (v === null || v === undefined || v === "" ? "—" : Number(v).toLocaleString("fr-FR", { style: "currency", currency: "EUR", minimumFractionDigits: 2, maximumFractionDigits: 2 }));
-const price = (v) => (v === null || v === undefined || v === "" ? "—" : Number(v).toLocaleString("fr-FR", { style: "currency", currency: "EUR", minimumFractionDigits: Number(v) >= 100 ? 2 : Number(v) >= 1 ? 3 : 4, maximumFractionDigits: Number(v) >= 100 ? 2 : Number(v) >= 1 ? 4 : 8 }));
+// PATCH 17 : même précision que les fiches (decimales : 6 chiffres significatifs sous 1 €) ; avant, 8 décimales au plus
+// -> un jeton à 0,0000006 € s'affichait « 0,00000060 € » (2 chiffres), et ses variations étaient invisibles
+const price = (v) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? "—" : Number(v).toLocaleString("fr-FR", { style: "currency", currency: "EUR", minimumFractionDigits: Math.min(2, decimales(v)), maximumFractionDigits: decimales(v) }));
 const pct = (v) => (v === null || v === undefined || isNaN(v) ? "—" : (Number(v) * 100).toLocaleString("fr-FR", { maximumFractionDigits: 2 }) + "\u202f%");
 const spct = (v) => (v === null || v === undefined || isNaN(v) ? "—" : (Number(v) > 0 ? "+" : "") + pct(v));
 const cls = (v) => (Number(v) > 0 ? "good" : Number(v) < 0 ? "bad" : "");
@@ -139,7 +141,7 @@ function banner(st) {
   setMode(st);
   if (demo) { b.textContent = "MODE DÉMO — DONNÉES FICTIVES, AUCUNE VALEUR RÉELLE"; b.classList.add("show", "demo"); return; }
   if (!st) return;
-  if (st.moteur_perime) { b.textContent = st.moteur_vivant ? `DONNÉES DE MARCHÉ PÉRIMÉES — dernière donnée : ${st.derniere_donnee_marche ?? "jamais"} (moteur actif)` : `DONNÉES PÉRIMÉES — moteur silencieux depuis ${st.dernier_heartbeat ?? "toujours"}`; b.classList.add("show", "stale"); return; }
+  if (st.moteur_perime) { b.textContent = st.moteur_vivant ? `DONNÉES DE MARCHÉ PÉRIMÉES — ${causeDonnees(st) || `dernière donnée : ${st.derniere_donnee_marche ?? "jamais"}`}` : `DONNÉES PÉRIMÉES — moteur silencieux depuis ${st.dernier_heartbeat ?? "toujours"}`; b.classList.add("show", "stale"); return; }
   if (st.mode === "real") { b.textContent = "ARGENT RÉEL — le capital peut être intégralement perdu"; b.classList.add("show", "real"); }
 }
 
@@ -233,7 +235,7 @@ function suivreDirect(marche, unite, cb) {
     (e) => { f.etat = e; pastilleDirect(); });
   ui.flux = f;
 }
-setInterval(pastilleDirect, 1000);
+setInterval(() => { if (document.visibilityState !== "hidden") pastilleDirect(); }, 1000);
 // PATCH 15b — liaison du graphique de marché (unités, indicateurs, historique plus ancien, plein écran)
 const DUREES_MS = { "15m": 9e5, "1h": 36e5, "4h": 144e5, "1d": 864e5 };
 function bindGraphiqueMarche() {
@@ -424,7 +426,9 @@ async function faceIdCard() {
       ${c.revoquee_ms ? `<span class="pill inc">révoquée</span>` : `<button class="btn warn" data-pk-revoquer="${esc(c.id)}">Révoquer</button>`}</div>`).join("") : `<p class="mute">Aucune clé d'accès enregistrée.</p>`}
     ${r.disponible && fid ? `<button class="btn primary" id="pk-ajouter">${cles.some((c) => !c.revoquee_ms) ? "Ajouter cet appareil (nouvelle clé)…" : "Configurer Face ID…"}</button>` : ""}
     ${cles.some((c) => !c.revoquee_ms) && fid ? `<button class="btn" id="pk-essai">Vérifier le fonctionnement de Face ID</button>` : ""}
-    <button class="btn" id="sig-essai">Vérifier ma phrase de signature…</button></div>`;
+    <button class="btn" id="sig-essai">Vérifier ma phrase de signature…</button>
+    <details><summary>Phrase oubliée ?</summary><p class="reason">Identifiant à chercher dans votre gestionnaire de mots de passe : <b>« Nelyqor Trading — Phrase secrète de confirmation »</b>.</p>
+      <p class="reason">Le serveur ne connaît pas la phrase (il n'en garde qu'une empreinte) : elle ne peut être ni affichée ni retrouvée, seulement <b>remplacée depuis le serveur</b> par un administrateur : <code>sudo scripts/reinitialiser_phrase.sh</code> (procédure : docs/PHRASE_CONFIRMATION.md). Les clés Face ID devront ensuite être réinscrites.</p></details></div>`;
 }
 function bindFaceId(cmd) {
   const champsReauth = `<input id="pk-pw" type="password" placeholder="Mot de passe" autocomplete="current-password"><input id="pk-code" inputmode="numeric" autocomplete="one-time-code" placeholder="Code à 6 chiffres (si double authentification)">`;
@@ -618,7 +622,10 @@ function robotCard(st) {
   const age = st.heartbeat_age_s == null ? "—" : st.heartbeat_age_s < 120 ? `il y a ${Math.round(st.heartbeat_age_s)} s` : `il y a ${Math.round(st.heartbeat_age_s / 60)} min`;
   return `<div class="card" id="robot"><div class="card-t">${ICON.robot}<span class="grow">État du robot</span>${q("robot")}</div>
     <div class="row"><span>Robot</span>${dot(st.moteur_vivant !== false && st.heartbeat_age_s != null, "vivant", "silencieux")}</div>
-    <div class="row"><span>Données de marché</span>${dot(!st.moteur_perime, "fraîches", "périmées")}</div>
+    <div class="row"><span>Données de marché</span>${dot(!st.moteur_perime, "fraîches" + (st.donnees_age_s != null ? ` (${Math.round(st.donnees_age_s)} s)` : ""), "périmées")}</div>
+    ${st.moteur_perime && causeDonnees(st) ? `<p class="reason">${esc(causeDonnees(st))}</p>` : ""}
+    <div class="row"><span>Flux temps réel (WebSocket)</span>${st.flux_temps_reel ? dot(st.flux_temps_reel.connecte && st.flux_temps_reel.vivant, `connecté · ${st.flux_temps_reel.marches ?? 0} marchés`, st.flux_temps_reel.connecte ? "connecté, silencieux" : "déconnecté") : `<span class="mute">non utilisé</span>`}</div>
+    ${st.derniere_erreur ? `<div class="row"><span>Dernière erreur</span><b class="warn">${esc(st.derniere_erreur.type)} · ${esc(st.derniere_erreur.date)}</b></div>` : ""}
     <div class="row"><span>Guardian</span>${statePill(st.etat)}</div>
     <div class="row"><span>Motif</span><span>${esc(st.raison || "—")}</span></div>
     <div class="row"><span>Dernier signe de vie</span><span>${esc(st.dernier_heartbeat)} (${age})</span></div>
@@ -653,7 +660,11 @@ function labCard(suivi) {
 // Courbes : points réels seulement (interpolation monotone, sans dépassement), dégradé, couleur par portefeuille,
 // lecture tactile (valeur + date). Les géométries sont gardées en mémoire pour la lecture tactile, sans recalcul.
 const GEO = new Map();
-let geoSeq = 0;
+// PATCH 17 : identifiant STABLE (empreinte du contenu) au lieu d'un compteur : avant, chaque rendu produisait un HTML
+// différent (pf1, pf2…), la page était donc reconstruite en entier toutes les 30 s, et GEO grossissait sans fin.
+const empreinte = (txt) => { let h = 2166136261; for (let i = 0; i < txt.length; i++) { h ^= txt.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36); };
+const LIES = new WeakSet();   // nœuds déjà équipés d'écouteurs (un nœud conservé n'en reçoit jamais deux fois)
+function purgerGeo() { for (const id of GEO.keys()) if (!document.getElementById(id)) GEO.delete(id); }
 function periodePf() { try { const p = localStorage.getItem("periodePf"); return PERIODES_PF.some(([k]) => k === p) ? p : "24h"; } catch (_) { return "24h"; } }
 // PATCH 15 : graduations à la précision de leur PAS (jamais deux graduations identiques à cause d'un arrondi)
 const eur0 = (v, pas) => { const d = pas ? Math.min(6, Math.max(0, -Math.floor(Math.log10(pas) + 1e-9))) : (Math.abs(v) >= 100 ? 0 : 2);
@@ -663,7 +674,8 @@ const periodesPf = () => { const per = periodePf(); return `<div class="pf-perio
 function graphePf(points, couleur, { grand = false, cible = "", label = "évolution" } = {}) {
   const W = 300, H = grand ? 150 : 110, g = pfGeom(points, W, H);
   if (!g) return `<p class="mute pf-vide">Pas encore assez de valeurs enregistrées sur cette période.</p>`;
-  const id = `pf${++geoSeq}`, line = cheminMonotone(g.pts), last = g.pts[g.pts.length - 1];
+  const line = cheminMonotone(g.pts), last = g.pts[g.pts.length - 1];
+  const id = `pf${empreinte(`${line}|${couleur}|${grand}|${cible}|${g.ticks.map((t) => t.v).join(",")}|${g.xt.join(",")}`)}`;
   GEO.set(id, g);
   return `<div class="pf-graphe${cible ? " cliquable" : ""}"${cible ? ` data-goto="portefeuilles" data-cible="${esc(cible)}"` : ""}>
     <div class="pf-tip" id="${id}-tip" aria-live="polite"></div>
@@ -698,13 +710,13 @@ function bindGraphes() {
     svg.onpointermove = (ev) => { if (x0 !== null && Math.abs(ev.clientX - x0) > 6) glisse = true; if (x0 !== null || ev.pointerType === "mouse") show(ev); };
     svg.onpointerup = () => { x0 = null; };
     svg.onpointerleave = svg.onpointercancel = () => { x0 = null; fin(); };
-    svg.addEventListener("click", (ev) => { if (glisse) { ev.stopPropagation(); glisse = false; } }, true);
+    if (!LIES.has(svg)) { LIES.add(svg); svg.addEventListener("click", (ev) => { if (glisse) { ev.stopPropagation(); glisse = false; } }, true); }
   });
   document.querySelectorAll("[data-periode-pf]").forEach((b) => { b.onclick = () => {
     try { localStorage.setItem("periodePf", b.dataset.periodePf); } catch (_) { /* navigation privée */ }
     render();
   }; });
-  document.querySelectorAll("[data-cible]").forEach((b) => { b.addEventListener("click", () => { ui.pfCible = b.dataset.cible; }, true); });
+  document.querySelectorAll("[data-cible]").forEach((b) => { if (LIES.has(b)) return; LIES.add(b); b.addEventListener("click", () => { ui.pfCible = b.dataset.cible; }, true); });
 }
 const varTxt = (r, p) => (r === null || r === undefined ? "—" : `${Number(r) > 0 ? "+" : ""}${eur(r)}${p !== null && p !== undefined ? ` (${spct(p)})` : ""}`);
 const couleurPf = (k) => COULEURS_PF[k] || COULEURS_PF.principal;
@@ -1432,7 +1444,7 @@ function bindListItems() {
   document.querySelectorAll("[data-mk-open]").forEach((b) => { b.onclick = () => { const k = b.dataset.mkOpen; if (ui.mOpen.has(k)) ui.mOpen.delete(k); else ui.mOpen.add(k); $("#mk-list").innerHTML = marketList(); bindListItems(); }; });
   document.querySelectorAll("[data-fav]").forEach((b) => { b.onclick = () => { store.set("favoris", toggleFavori(store.get("favoris", []), b.dataset.fav)); $("#mk-list").innerHTML = marketList(); bindListItems(); }; });
   document.querySelectorAll("[data-graph]").forEach((b) => { b.onclick = () => { ui.gMk = b.dataset.graph; ui.gData = null; ui.gVue = null; go("graphique"); }; });
-  document.querySelectorAll("#view img.coin, #view .news-tile img").forEach((i) => i.addEventListener("error", () => { i.replaceWith(Object.assign(document.createElement("span"), { className: "coin badge", textContent: "?" })); }, { once: true }));
+  document.querySelectorAll("#view img.coin, #view .news-tile img").forEach((i) => !LIES.has(i) && LIES.add(i) && i.addEventListener("error", () => { i.replaceWith(Object.assign(document.createElement("span"), { className: "coin badge", textContent: "?" })); }, { once: true }));
 }
 
 // Compte propriétaire (phase 8) : double authentification, codes de récupération, appareils connectés.
@@ -1569,7 +1581,12 @@ async function render(o = {}) {
   if (gen !== generation) return;                          // une navigation plus récente a eu lieu : on l'ignore
   if (relire.length) html = `<div class="fraicheur" id="fraicheur" role="status">Données d'il y a ${Math.round(age / 1000)} s — actualisation…</div>${html}`;
   const v = $("#view"), y = o.nav ? (scrollPar[t] || 0) : window.scrollY;
-  if (dernierHtml !== html || !v.firstChild) { v.innerHTML = html; dernierHtml = html; bind(); }   // rien de changé : rien de reconstruit
+  if (dernierHtml !== html || !v.firstChild) {          // rien de changé : rien de reconstruit
+    // PATCH 17 : rafraîchissement de fond -> seules les cartes modifiées sont remplacées (graphiques, dépliants et
+    // défilement des cartes inchangées conservés) ; navigation -> page neuve
+    if (o.fond && v.firstChild) remplacerModifie(v, html); else v.innerHTML = html;
+    dernierHtml = html; bind(); purgerGeo();
+  }
   window.scrollTo(0, y);
   if (t === "portefeuilles" && ui.pfCible && o.nav) {   // carte touchée sur l'accueil : son portefeuille est affiché
     const el = document.getElementById(`pf-${ui.pfCible}`); ui.pfCible = null;
@@ -1581,6 +1598,14 @@ async function render(o = {}) {
   });
   if (o.nav && !prechargeFait) { prechargeFait = true; setTimeout(precharger, 1500); }
 }
+// PATCH 17 — mise à jour en place : une carte (enfant direct de #view) n'est remplacée que si son HTML a changé
+function remplacerModifie(v, html) {
+  const t = document.createElement("template"); t.innerHTML = html;
+  const neufs = [...t.content.childNodes], anciens = [...v.childNodes];
+  const cle = (n) => `${n.nodeName}#${n.id || ""}`;
+  if (neufs.length !== anciens.length || neufs.some((n, i) => cle(n) !== cle(anciens[i]))) { v.replaceChildren(t.content); return; }
+  neufs.forEach((n, i) => { const a = anciens[i]; if ((a.nodeType === 1 ? a.outerHTML !== n.outerHTML : a.textContent !== n.textContent)) a.replaceWith(n); });
+}
 // PATCH 12 — préchargement raisonnable (une seule fois, en arrière-plan, une requête à la fois) des pages principales
 let prechargeFait = false;
 async function precharger() {
@@ -1588,6 +1613,26 @@ async function precharger() {
   for (const p of ["/api/markets", "/api/actualites", "/api/robot", "/api/laboratoire", "/api/mises_a_jour", "/api/compte"]) {
     if (!CACHE.has(p)) { try { await charger(p); } catch (_) { /* réseau : la page chargera à la demande */ } }
   }
+}
+
+// PATCH 17 : fonction de module (avant : créée dans bind(), donc le bouton flottant STOP n'était relié qu'après un
+// PREMIER rendu réussi — si la première page échouait, STOP ne faisait rien)
+async function cmd(path, body) {
+  // PATCH 12 : une même commande n'est jamais envoyée deux fois en parallèle (double pression) ; l'arrêt d'urgence,
+  // prioritaire, n'est jamais bloqué par une autre commande en cours
+  if (path !== "/api/control/emergency_stop" && cmdsEnCours.has(path)) return;
+  cmdsEnCours.add(path);
+  try {
+    sheet(`<p class="attente" aria-busy="true">⏳ Envoi au robot…</p>`);
+    let mien = feuilleNo;
+    const aMoi = () => mien === feuilleNo && !$("#sheet").hidden;
+    const r = await post(path, body);
+    if (!demo && aMoi()) { sheet(`<p class="attente" aria-busy="true">⏳ Commande reçue par le serveur — en attente de la confirmation du moteur…</p><p class="mute">Rien n'est considéré comme fait tant que le moteur ne l'a pas confirmé.</p>`); mien = feuilleNo; }
+    const res = demo ? r : await waitCommand(r.command_id);
+    const txt = `<p>${res.ok ? "✔ Fait" : "✖ Refusé"}</p>${(res.reasons || []).map((x) => `<p class="reason">${esc(x)}</p>`).join("")}${res.note ? `<p class="mute">${esc(res.note)}</p>` : ""}`;
+    if (aMoi()) sheet(txt); else toast(txt);  // une autre feuille (ex. arrêt d'urgence) est ouverte : on ne l'écrase pas
+  } finally { cmdsEnCours.delete(path); }
+  render({ frais: true });
 }
 
 function bind() {
@@ -1598,23 +1643,6 @@ function bind() {
     el.dataset.occupe = "1"; el.setAttribute("aria-busy", "true");
     try { await run(fn); } finally { delete el.dataset.occupe; el.removeAttribute("aria-busy"); }
   }; };
-  const cmd = async (path, body) => {
-    // PATCH 12 : une même commande n'est jamais envoyée deux fois en parallèle (double pression) ; l'arrêt d'urgence,
-    // prioritaire, n'est jamais bloqué par une autre commande en cours
-    if (path !== "/api/control/emergency_stop" && cmdsEnCours.has(path)) return;
-    cmdsEnCours.add(path);
-    try {
-      sheet(`<p class="attente" aria-busy="true">⏳ Envoi au robot…</p>`);
-      let mien = feuilleNo;
-      const aMoi = () => mien === feuilleNo && !$("#sheet").hidden;
-      const r = await post(path, body);
-      if (!demo && aMoi()) { sheet(`<p class="attente" aria-busy="true">⏳ Commande reçue par le serveur — en attente de la confirmation du moteur…</p><p class="mute">Rien n'est considéré comme fait tant que le moteur ne l'a pas confirmé.</p>`); mien = feuilleNo; }
-      const res = demo ? r : await waitCommand(r.command_id);
-      const txt = `<p>${res.ok ? "✔ Fait" : "✖ Refusé"}</p>${(res.reasons || []).map((x) => `<p class="reason">${esc(x)}</p>`).join("")}${res.note ? `<p class="mute">${esc(res.note)}</p>` : ""}`;
-      if (aMoi()) sheet(txt); else toast(txt);  // une autre feuille (ex. arrêt d'urgence) est ouverte : on ne l'écrase pas
-    } finally { cmdsEnCours.delete(path); }
-    render({ frais: true });
-  };
   document.querySelectorAll("#btn-stop").forEach((b) => { b.onclick = () => askStop(cmd); });
   $("#fab-stop").onclick = () => askStop(cmd);
   document.querySelectorAll("[data-goto]").forEach((b) => { b.onclick = () => go(b.dataset.goto); });
@@ -1754,12 +1782,22 @@ function showLogin(motif = "") {
 
 function start() {
   $("#tabs").hidden = false;
+  $("#fab-stop").onclick = () => askStop(cmd);  // PATCH 17 : relié dès le démarrage, même si la première page échoue
   document.querySelectorAll(".tabs [data-tab]").forEach((b) => { b.onclick = () => go(b.dataset.tab); });
   render();
-  setInterval(() => { if (tab === "accueil" && !utilisateurOccupe()) render(); }, 30000);  // relit en arrière-plan, ne reconstruit que si changé
-  setInterval(() => rafraichirPosition(false), 10000);  // PATCH 10 : cours en direct (léger)
-  setInterval(() => rafraichirPosition(true), 60000);   // bougies : mise à jour sans réinitialiser zoom ni position
-  setInterval(() => { if (tab === "reglages" && ui.majEnCours && !utilisateurOccupe()) render({ frais: true }); }, 5000);  // progression
+  // PATCH 17 : rien en arrière-plan (iPhone verrouillé, autre application : batterie et données) ; le fond relit
+  // les données PUIS met à jour en place (avant : affichage du cache avec « données d'il y a 30 s », puis 2e rendu)
+  const visible = () => document.visibilityState !== "hidden";
+  setInterval(() => { if (visible() && tab === "accueil" && !utilisateurOccupe()) render({ frais: true, fond: true }); }, 30000);
+  setInterval(() => { if (visible()) rafraichirPosition(false); }, 10000);  // PATCH 10 : cours en direct (léger)
+  setInterval(() => { if (visible()) rafraichirPosition(true); }, 60000);   // bougies : mise à jour sans réinitialiser zoom ni position
+  setInterval(() => { if (visible() && tab === "reglages" && ui.majEnCours && !utilisateurOccupe()) render({ frais: true, fond: true }); }, 5000);  // progression
+  let cacheDepuis = 0;  // retour au premier plan après plus de 20 s : l'écran affiché est relu tout de suite
+  document.addEventListener("visibilitychange", () => {
+    if (!visible()) { cacheDepuis = Date.now(); return; }
+    if (cacheDepuis && Date.now() - cacheDepuis > 20000 && !utilisateurOccupe() && ["accueil", "marches", "ia", "strategies"].includes(tab)) render({ frais: true, fond: true });
+    cacheDepuis = 0;
+  });
 }
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
