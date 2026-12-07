@@ -1337,7 +1337,9 @@ const views = {
     <div class="card hero" id="profil-card"><div class="card-t">${ICON.sliders}<span class="grow">Profil de stratégie</span>${q("profil")}</div>
       <div class="profils" role="radiogroup" aria-label="Profil de stratégie">${(prof.catalogue || []).map(card).join("")}</div>
       ${actif ? `<p class="reason">${esc(actif.resume)}</p><div class="row"><span>Profil actif</span><b id="profil-actif">${esc(actif.libelle)}</b></div>
-      <div class="row sub"><span>Exigence statistique (k)</span><span>${esc(actif.incertitude_k)}</span></div>
+      <div class="row sub"><span>Exigence statistique du profil (k)</span><span>${esc(actif.incertitude_k)}</span></div>
+      ${e && e.seuil_statistique ? `<div class="row sub" id="seuil-effectif"><span>Seuil t réellement appliqué</span><b>${esc(e.seuil_statistique.effectif)}</b></div>
+      <p class="mute">Le seuil appliqué est le plus élevé entre le k du profil (${esc(e.seuil_statistique.k_profil)}) et le seuil corrigé des tests multiples (${esc(e.seuil_statistique.seuil_corrige)} pour ${esc(e.seuil_statistique.strategies)} stratégies × ${esc(e.seuil_statistique.marches_surveilles)} marchés). Le profil règle la taille et le risque, jamais l'exigence statistique.</p>` : ""}
       <div class="row sub"><span>Réserve d'euros minimale</span><span>${pct(Math.max(0.1, Number(actif.reserve)))}</span></div>
       <div class="row sub"><span>Exposition totale maximale</span><span>${pct(Math.min(0.9, Number(actif.exposition_max)))}</span></div>` : ""}
       ${prof.depuis_ms ? `<p class="reason">Choisi ${esc(relTime(prof.depuis_ms))}. Effet immédiat sur les nouvelles décisions de la simulation.</p>` : `<p class="reason">Profil par défaut : réglages d'origine du robot.</p>`}
@@ -1354,7 +1356,10 @@ const views = {
     <div class="card" id="analysees"><div class="card-t">${ICON.search}<span class="grow">Cryptomonnaies analysées</span>${q("piliers")}</div>
       ${e ? `<p class="mute">${e.analyses.length} analysée(s) sur ${e.eligibles} éligible(s) et ${e.surveilles} surveillée(s). Touchez une crypto pour ses trois piliers.</p>
       <div class="coins-row">${coins || `<span class="mute">Aucune.</span>`}</div>
-      ${(e.non_eligibles || []).length ? `<p class="reason">Non éligibles : ${e.non_eligibles.map((x) => `${esc(x.raison)} (${x.n})`).join(" · ")}</p>` : ""}` : `<p class="mute">—</p>`}</div>
+      ${(e.non_eligibles_par_cause || []).length ? `<details id="non-eligibles"><summary>Pourquoi ${esc(e.n_non_eligibles ?? (e.surveilles - e.eligibles))} crypto(s) sur ${esc(e.surveilles)} ne sont pas éligibles</summary>
+        ${e.non_eligibles_par_cause.map((x) => `<div class="row"><span>${esc(x.libelle)}</span><b>${esc(x.n)}</b></div>`).join("")}
+        <p class="mute">Cause principale de chaque crypto (une crypto peut en cumuler plusieurs). Les éligibles sans signal d'achat d'une stratégie ne sont pas « analysées » en détail.</p></details>`
+        : (e.non_eligibles || []).length ? `<p class="reason">Non éligibles : ${e.non_eligibles.map((x) => `${esc(x.raison)} (${x.n})`).join(" · ")}</p>` : ""}` : `<p class="mute">—</p>`}</div>
 
     <div class="card" id="opportunites"><div class="card-t">${ICON.target}<span class="grow">Opportunités détectées</span><span class="pill neutral">${opps.length}</span></div>
       ${opps.length ? opps.slice(0, 12).map((o) => `<div class="opp">${coin(o.marche, true)}<div class="grow"><div class="row" style="padding:0"><b>${esc(baseOf(o.marche))} · ${esc(o.strategie)}</b><span class="pill ${o.statut === "achetée" ? "ok" : "pause"}">${esc(o.statut)}</span></div>

@@ -171,7 +171,7 @@ async def test_profil_transmis_a_la_simulation_seulement(tmp_path):
 
 # ------------------------------------------------------------------ 2. explication des décisions
 def test_motifs_de_refus():
-    assert X.motif("espérance nette prudente -0.0012 <= 0 après frais")[0] == "avantage_insuffisant"
+    assert X.motif("espérance nette prudente -0.0012 <= 0 après frais")[0] == "seuil_statistique"  # PATCH 23
     assert X.motif("seulement 4 signaux passés indépendants (< 20)")[0] == "historique_insuffisant"
     assert X.motif("profil Prudent : entrée refusée en régime baissier")[0] == "profil"
     assert X.motif("montant 3.00 < minimum Bitvavo 5 : refusé")[0] == "montant_minimum"
@@ -207,7 +207,7 @@ def test_explication_opportunites_refus_et_achat():
                  "reasons": ["stop atteint (95)"]}], etat="PAUSE_NOUVELLES_ENTREES")
     assert e["n_signaux"] == 2 and e["n_achats"] == 1 and e["n_refuses"] == 1
     assert e["opportunites"][0]["statut"] == "achetée"
-    assert e["refus_par_motif"] == [{"motif": "avantage_insuffisant", "libelle": X.motif("espérance nette prudente")[1],
+    assert e["refus_par_motif"] == [{"motif": "seuil_statistique", "libelle": X.motif("espérance nette prudente")[1],
                                      "n": 1}]
     txt = " ".join(e["pourquoi"])
     assert "Achat BTC-EUR" in txt and "Vente SOL-EUR : stop atteint" in txt and "bloquées" in txt

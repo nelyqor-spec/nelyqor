@@ -2503,6 +2503,17 @@ class Engine:
                         exposition=float(self._exposure(mode, px)), n_positions=len(self.held_positions(mode)),
                         filtres=sorted(self.db.kv_get("filtres_actifs_simulation", []) or []) if mode == "simulation"
                         else [], decision_every_ms=60_000, suspendu=self.writes_suspended)
+            # PATCH 23 : seuil statistique EFFECTIF = max(k du profil, seuil corrigé des tests multiples). Le k du profil
+            # (1 en agressif) ne l'abaisse jamais : avec des centaines de marchés, c'est le seuil corrigé qui s'applique.
+            from .strategies.cycle import seuil_tests_multiples
+            n_hyp = max(1, len(self.decider.strategies) * len(self.states))
+            corrige = float(seuil_tests_multiples(n_hyp))
+            exp["seuil_statistique"] = {
+                "k_profil": float(prof.incertitude_k), "seuil_corrige": round(corrige, 3),
+                "effectif": round(max(float(prof.incertitude_k), corrige), 3), "hypotheses": n_hyp,
+                "strategies": len(self.decider.strategies), "marches_surveilles": len(self.states),
+                "note": "seuil t effectif = max(k du profil, seuil corrigé des tests multiples sur stratégies × marchés "
+                        "surveillés, α = 10 %) ; le profil règle la taille et le risque, jamais l'exigence statistique"}
             self.db.kv_set("robot_explication", exp, now)
             keep = {r["market"] for r in scanner}
             self.db.kv_set("piliers", {"ts": now, "marches": {m: v[1] for m, v in self._piliers_cache.items()
