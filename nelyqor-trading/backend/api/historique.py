@@ -124,7 +124,7 @@ def _raison_vente(decisions: list[Any], intent: Any, mk: str, ts: int) -> list[s
 
 def principal(db: Any, mode: str) -> list[dict[str, Any]]:
     fills = db.q("SELECT id, intent_id, ts, market, side, amount, price, fee, fee_currency, fee_eur FROM fills "
-                 "WHERE mode=? ORDER BY ts, id", (mode,))
+                 "WHERE mode=? ORDER BY ts, rowid", (mode,))
     intents = {r["id"]: r for r in db.q("SELECT id, order_type, strategy FROM intents WHERE mode=?", (mode,))}
     decisions = db.q("SELECT ts, market, strategy, action, reasons FROM decisions WHERE mode=? AND accepted=1 AND "
                      "hypothetical=0 AND action IN ('acheter','vendre') ORDER BY ts", (mode,))

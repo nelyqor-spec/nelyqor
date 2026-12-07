@@ -20,7 +20,7 @@ ZERO = D("1e-12")
 
 def _executions(database: Any, mode: str, market: str | None = None) -> list[dict[str, Any]]:
     q = ("SELECT f.id, f.ts, f.market, f.side, f.amount, f.price, f.fee_eur, i.strategy FROM fills f "
-         "LEFT JOIN intents i ON i.id = f.intent_id WHERE f.mode=? AND (? IS NULL OR f.market=?) ORDER BY f.ts, f.id")
+         "LEFT JOIN intents i ON i.id = f.intent_id WHERE f.mode=? AND (? IS NULL OR f.market=?) ORDER BY f.ts, f.rowid")
     return [dict(r) for r in database.q(q, (mode, market, market))]
 
 

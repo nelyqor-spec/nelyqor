@@ -52,7 +52,7 @@ def verifier_bras(chemin: Path, capital: Decimal, taux_taker: Decimal = D("0.002
         # rejeu du registre
         led = Ledger(capital)
         frais = ZERO
-        for f in db.q("SELECT * FROM fills WHERE mode='simulation' ORDER BY ts, id"):
+        for f in db.q("SELECT * FROM fills WHERE mode='simulation' ORDER BY ts, rowid"):
             try:
                 led.apply_fill(Fill(f["ts"], f["market"], f["side"], D(f["amount"]), D(f["price"]), D(f["fee"]),
                                     f["fee_currency"], D(f["fee_eur"]) if f["fee_eur"] else None, f["id"]))

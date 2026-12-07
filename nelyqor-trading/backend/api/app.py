@@ -1538,7 +1538,7 @@ def _natures(database: Any) -> dict[str, str]:
     ouverture, renfort, vente partielle ou vente complète (clôture de la position)."""
     out: dict[str, str] = {}
     qte: dict[tuple[str, str], Decimal] = {}
-    for f in database.q("SELECT id, mode, market, side, amount FROM fills ORDER BY ts, id"):
+    for f in database.q("SELECT id, mode, market, side, amount FROM fills ORDER BY ts, rowid"):
         k = (f["mode"], f["market"])
         avant = qte.get(k, D(0))
         apres = avant + D(f["amount"]) if f["side"] == "buy" else avant - D(f["amount"])

@@ -167,7 +167,15 @@ méthodes de sortie sont faibles (< 0,05 point) et **aucune** ne rend une strat�
    `shell: bash` (pipefail) dans les workflows d'étude.
 3. **Monte-Carlo : compétence fictive +1,0** sur les horizons triviaux (lissage de la référence) : référence non lissée,
    ≥ 20 issues passées, « non définie » si l'issue est triviale.
-4. **Régression de tests CI** : deux tests anciens simulaient `evaluate_exit` sans l'argument `df_signal` ; simulations
+4. **Ordre des exécutions d'une même milliseconde.** Le journal relisait les exécutions par `ts, id` ; l'identifiant
+   étant aléatoire, un achat et une vente enregistrés à la même milliseconde pouvaient être relus dans le désordre
+   (constaté : 5 puis 21 « faux signaux » sur deux exécutions identiques du scénario de volatilité). Effets possibles :
+   positions fusionnées ou résultat faux dans les cartes et marqueurs, nature « ouverture/renfort » erronée dans
+   l'historique, fausse alerte « vente supérieure à la position » au rejeu du moteur d'essai. Correction : tri par
+   ordre d'enregistrement (`ts, rowid`) dans `api/activite.py`, `api/app.py` (`_natures`), `api/historique.py`,
+   `learning/bilan.py`, `essai/moteur.py`, `essai/verification.py`. Aucune règle financière modifiée ; test de
+   non-régression (échoue avec l'ancien tri, passe avec le nouveau).
+5. **Régression de tests CI** : deux tests anciens simulaient `evaluate_exit` sans l'argument `df_signal` ; simulations
    mises à jour (le code de production n'est pas affaibli).
 
 ## 10. Simulation Monte-Carlo (informative)
