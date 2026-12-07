@@ -265,8 +265,11 @@ class DecisionEngine:
                        depth_quote: Decimal, held_returns: dict[str, Any] | None = None,
                        profil: Profil | None = None, filtres: set[str] | None = None,
                        seuil_t: float | None = None, dernier_achat: dict[str, Any] | None = None,
-                       df_signal: pd.DataFrame | None = None) -> list[Proposal]:
-        """`profil` (simulation seulement) : sélectivité et taille des NOUVELLES entrées (backend/portfolio/profils.py).
+                       df_signal: pd.DataFrame | None = None, risque_auto: bool = False) -> list[Proposal]:
+        """PATCH 25 — `risque_auto` (simulation seulement, remplace les profils) : taille et prise de risque déterminées
+        pour CHAQUE opportunité par `risque_auto.profil_pour` (risque mesuré, solidité statistique, rendement attendu
+        après frais), dans l'enveloppe Prudent -> Équilibré ; exigence statistique inchangée (k = max(2, seuil corrigé)).
+        `profil` (ancien paramètre, conservé pour le laboratoire et la compatibilité) : sélectivité et taille des NOUVELLES entrées (backend/portfolio/profils.py).
         None = paramètres d'origine (identiques au profil « equilibre »). Les sorties ne dépendent jamais du profil.
         `filtres` (simulation seulement) : filtres des piliers VALIDÉS par le laboratoire et activés par le propriétaire ;
         ils ne peuvent que refuser une entrée (backend/analyse/filtres.py).
@@ -283,7 +286,11 @@ class DecisionEngine:
         from ..strategies.cycle import horizon as horizon_de
 
         out: list[Proposal] = []
-        k = max(profil.incertitude_k if profil is not None else self.k, seuil_t or 0.0)
+        from . import risque_auto as RA
+
+        if risque_auto:
+            profil = None
+        k = max(RA.K_MIN if risque_auto else profil.incertitude_k if profil is not None else self.k, seuil_t or 0.0)
         if len(df) < 250:
             return [Proposal(m.market, "attendre", "-", reasons=["historique insuffisant (<250 bougies)"])]
         # PATCH 23 (refonte) : signal lu sur les BARRES_SIGNAL dernières bougies de la série glissante (fenêtres les plus
@@ -301,7 +308,9 @@ class DecisionEngine:
         # PATCH 16 (P0) : coût aller-retour EXACT, identique à celui déduit des cycles (cycle.simuler) : frais taker à
         # l'achat et à la vente, demi-écart ET glissement à CHAQUE ordre (avant : un seul demi-écart, aucun glissement)
         rt_cost = cout_aller_retour(regles)
+        profil_base = profil
         for s in self.strategies:
+            profil = profil_base       # PATCH 25 : paramètres automatiques recalculés pour CHAQUE opportunité
             sig = self.signaux(m.market, s, dfs)
             if not sig.entry[-1]:
                 continue
@@ -337,7 +346,8 @@ class DecisionEngine:
                                   "n_signaux_independants": n, "cout_aller_retour": rt_cost,
                                   "spread_bps": float(spread) if spread is not None else None,
                                   "correlation_max_positions": corr_max, "label": "estimation non calibrée",
-                                  "profil": profil.nom if profil is not None else None, "objectifs": objectifs,
+                                  "profil": RA.NOM if risque_auto else profil.nom if profil is not None else None,
+                                  "objectifs": objectifs,
                                   "methode": "cycle complet (PATCH 15)", "seuil_t": round(k, 3),
                                   "t_statistique": round(est["t"], 3) if est["t"] is not None else None,
                                   "horizon": horizon_de(duree_med, 3_600_000), "duree_mediane_barres": duree_med,
@@ -371,6 +381,13 @@ class DecisionEngine:
                 out.append(p)
                 continue
             echelle = 1.0
+            if risque_auto:
+                # PATCH 25 : paramètres de CETTE opportunité (risque mesuré, solidité, rendement après frais)
+                ev = RA.Evaluation(risque=rs, t=est["t"], seuil_t=k, esperance_nette=mean, cout_aller_retour=rt_cost)
+                profil = RA.profil_pour(ev)
+                echelle = RA.facteur_rendement(ev)
+                p.details["profil"] = RA.NOM
+                p.details["risque_automatique"] = RA.details(ev, profil)
             # profils Équilibré à Agressif : prise de risque (½ Kelly si le risque est élevé mais l'espérance DÉMONTRÉE
             # positive), jamais l'exigence statistique
             actif = profil is not None and profil.t_min_reduit is not None

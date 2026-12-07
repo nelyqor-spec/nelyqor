@@ -282,6 +282,11 @@ class Engine:
             self.manquees.restaurer(self.db.kv_get("opportunites_manquees_etat"))
         except Exception:  # noqa: BLE001 — un journal illisible n'empêche jamais le démarrage
             log.warning("journal des opportunités manquées non relu (repart vide)", exc_info=True)
+        if self.db is not None and not getattr(self.db, "read_only", False):
+            try:                                   # PATCH 25 : profils manuels -> gestion automatique (une seule fois)
+                self.migrer_profil()
+            except Exception:  # noqa: BLE001 — la migration n'empêche jamais le démarrage (rien n'est modifié)
+                log.warning("migration vers la gestion automatique du risque non enregistrée", exc_info=True)
         self.requetes_courtes = 0
         self.erreurs_courtes = 0
         sim = self.params["simulation"]
@@ -1777,30 +1782,36 @@ class Engine:
         return {"ok": True, "note": "demande transmise au service de mise à jour du serveur ; suivez la progression ici"}
 
     # ------------------------------------------------------------ profil de stratégie et capital fictif
-    def profile(self) -> P.Profil:
-        """Profil actif de la SIMULATION (base du moteur ; défaut « equilibre » = paramètres d'origine)."""
-        cur = self.db.kv_get("profil_strategie") or {}
-        return P.get(cur.get("profil") if isinstance(cur, dict) else None)
+    def profile(self) -> P.Profil | None:
+        """PATCH 25 : les profils manuels sont SUPPRIMÉS. La simulation utilise la gestion automatique du risque
+        (`portfolio/risque_auto.py`) ; None = aucun profil uniforme. Conservé pour la compatibilité des appels."""
+        return None
 
-    def set_profile(self, name: Any, actor: str = "owner") -> dict[str, Any]:
-        """Change le profil des NOUVELLES décisions de la simulation, appliqué dès ce cycle. Les positions ouvertes, leurs
-        stops et leurs protections ne sont pas modifiés ; le mode réel n'est jamais concerné."""
-        name = str(name or "")
-        if name not in P.PROFILS:
-            return {"ok": False, "reasons": ["profil inconnu (prudent, equilibre, dynamique ou agressif)"]}
+    def migrer_profil(self) -> dict[str, Any] | None:
+        """PATCH 25 — migration UNIQUE des données existantes : l'ancien choix de profil (kv `profil_strategie`) et son
+        historique sont CONSERVÉS tels quels (lecture, audit) ; la marque `risque_migration` enregistre la bascule vers
+        la gestion automatique. Aucune position, aucun stop, aucune transaction n'est modifié. Idempotent."""
+        if self.db.kv_get("risque_migration"):
+            return None
         now = self.clock.now_ms()
-        old = self.profile().nom
-        self.db.kv_set("profil_strategie", {"profil": name, "depuis_ms": now, "par": actor}, now)
+        cur = self.db.kv_get("profil_strategie") or {}
+        ancien = cur.get("profil") if isinstance(cur, dict) else None
+        mig = {"ts": now, "ancien_profil": ancien or P.DEFAULT, "ancien_profil_choisi": bool(ancien),
+               "nouveau": "automatique", "positions_modifiees": 0,
+               "note": "profils manuels supprimés (patch 25) ; les positions ouvertes gardent leurs stops et protections"}
+        self.db.kv_set("risque_migration", mig, now)
         hist = self.db.kv_get("profil_historique", []) or []
-        hist = (hist + [{"ts": now, "de": old, "vers": name, "par": actor}])[-50:]
+        hist = (hist + [{"ts": now, "de": ancien or P.DEFAULT, "vers": "automatique", "par": "migration patch 25"}])[-50:]
         self.db.kv_set("profil_historique", hist, now)
         self.db.exec("INSERT INTO audit(ts,actor,action,ip,ok,details) VALUES(?,?,?,?,?,?)",
-                     (now, actor, "profil de stratégie", "moteur", 1,
-                      json.dumps({"de": old, "vers": name, "portee": "simulation, nouvelles décisions"},
-                                 ensure_ascii=False)))
-        self.last_decision_ms = 0  # application immédiate : décision dans ce même cycle
-        return {"ok": True, "profil": name, "note": "appliqué aux nouvelles décisions de la simulation ; positions "
-                "ouvertes, stops et protections inchangés"}
+                     (now, "moteur", "gestion automatique du risque", "moteur", 1, json.dumps(mig, ensure_ascii=False)))
+        return mig
+
+    def set_profile(self, name: Any, actor: str = "owner") -> dict[str, Any]:
+        """PATCH 25 : commande retirée (profils supprimés). Une demande ancienne est REFUSÉE et journalisée ; rien ne
+        change."""
+        return {"ok": False, "reasons": ["les profils de risque manuels ont été supprimés : la gestion automatique du "
+                                         "risque règle chaque opportunité"]}
 
     def add_sim_capital(self, amount: Any, actor: str = "owner") -> dict[str, Any]:
         """Apport de capital FICTIF à la simulation : un flux externe « dépôt » identifié, comme un virement. Rien n'est
@@ -2364,8 +2375,10 @@ class Engine:
         held = self.held_positions(mode)
         meta = self._kv_get(f"position_meta_{mode}", {}, mode)
         returns = {m: df["close"].pct_change() for m, df in self.candles.items()}
-        # profil choisi par le propriétaire : SIMULATION seulement (le réel garde les paramètres d'origine)
-        profil = self.profile() if mode == "simulation" else None
+        # PATCH 25 : gestion AUTOMATIQUE du risque en simulation (profils supprimés) ; le réel garde les paramètres
+        # d'origine
+        profil = None
+        risque_auto = mode == "simulation"
         filtres = set(self.db.kv_get("filtres_actifs_simulation", []) or []) if mode == "simulation" else None
         scanner = []
         entrees: list[dict[str, Any]] = []
@@ -2421,7 +2434,7 @@ class Engine:
                     props = self.decider.evaluate_entry(st.info, st, df, equity, cash, committed, held.get(mk), depth,
                                                         held_returns=held_rets, profil=profil, filtres=filtres,
                                                         seuil_t=seuil_t, dernier_achat=derniers_achats.get(mk),
-                                                        df_signal=dfs)
+                                                        df_signal=dfs, risque_auto=risque_auto)
                     serie["duree_calcul_ms"] = round((time.perf_counter() - t_mk) * 1000, 2)
                     dfd = dfs if dfs is not None else df
                     row["serie_decision"] = serie.get("serie")
@@ -2504,7 +2517,8 @@ class Engine:
                 committed = self._exposure(mode, px) + ex.pending_buy_quote()
                 nouv = [q for q in self.decider.evaluate_entry(
                     info, st_, df_, equity, cash, committed, held.get(mk), depth_, held_returns=held_rets_, profil=profil,
-                    filtres=filtres, seuil_t=seuil_t, dernier_achat=derniers_achats.get(mk), df_signal=dfs_)
+                    filtres=filtres, seuil_t=seuil_t, dernier_achat=derniers_achats.get(mk), df_signal=dfs_,
+                    risque_auto=risque_auto)
                     if q.strategy == p.strategy]
                 if not nouv or nouv[0].action != "acheter":
                     motifs = (nouv[0].reasons if nouv else []) + [f"classée {rang}e : trésorerie engagée par de meilleures "
@@ -2928,11 +2942,15 @@ class Engine:
         """Explication du cycle (backend/analyse/explication.py) + piliers détaillés, publiés pour l'API. Ne lève jamais."""
         try:
             from .analyse.explication import build
+            from .portfolio import risque_auto as RA
 
-            prof = self.profile() if mode == "simulation" else P.get(P.DEFAULT)
-            exp = build(now_ms=now, mode=mode, etat=self.guardian.state.value, profil={"nom": prof.nom,
-                        "libelle": prof.libelle, "portee": "simulation" if mode == "simulation" else
-                        "réel : paramètres d'origine"}, scanner=scanner, entrees=entrees,
+            prof = P.get(P.DEFAULT)
+            k_min = RA.K_MIN if mode == "simulation" else float(prof.incertitude_k)
+            exp = build(now_ms=now, mode=mode, etat=self.guardian.state.value, profil={
+                        "nom": RA.NOM if mode == "simulation" else prof.nom,
+                        "libelle": RA.LIBELLE if mode == "simulation" else prof.libelle,
+                        "portee": "simulation" if mode == "simulation" else "réel : paramètres d'origine"},
+                        scanner=scanner, entrees=entrees,
                         sorties=self._exits.get(mode, []), equity=float(equity),
                         exposition=float(self._exposure(mode, px)), n_positions=len(self.held_positions(mode)),
                         filtres=sorted(self.db.kv_get("filtres_actifs_simulation", []) or []) if mode == "simulation"
@@ -2944,11 +2962,12 @@ class Engine:
             n_hyp = max(1, len(self.decider.strategies) * len(self.states))
             corrige = float(seuil_tests_multiples(n_hyp))
             exp["seuil_statistique"] = {
-                "k_profil": float(prof.incertitude_k), "seuil_corrige": round(corrige, 3),
-                "effectif": round(max(float(prof.incertitude_k), corrige), 3), "hypotheses": n_hyp,
+                "k_profil": k_min, "seuil_corrige": round(corrige, 3),
+                "effectif": round(max(k_min, corrige), 3), "hypotheses": n_hyp,
                 "strategies": len(self.decider.strategies), "marches_surveilles": len(self.states),
-                "note": "seuil t effectif = max(k du profil, seuil corrigé des tests multiples sur stratégies × marchés "
-                        "surveillés, α = 10 %) ; le profil règle la taille et le risque, jamais l'exigence statistique"}
+                "note": "seuil t effectif = max(2, seuil corrigé des tests multiples sur stratégies × marchés "
+                        "surveillés, α = 10 %) ; la gestion automatique du risque règle la taille, jamais l'exigence "
+                        "statistique"}
             self.db.kv_set("robot_explication", exp, now)
             if mode == "simulation":
                 self._suivre_refus(now, entrees)

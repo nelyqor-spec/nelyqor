@@ -37,14 +37,10 @@ const data = {
 };
 
 // Onglet Stratégies (mise à jour « Stratégies ») : contenu FICTIF de démonstration.
-const PROFILS = [
-  { nom: "prudent", libelle: "Prudent", accroche: "Peu d'achats, petites positions", resume: "Peu d'entrées, petites positions, beaucoup d'euros gardés. Refuse les marchés baissiers et les signaux à risque élevé.", incertitude_k: 2.5, reserve: "0.30", exposition_max: "0.60" },
-  { nom: "equilibre", libelle: "Équilibré", accroche: "Réglages d'origine du robot", resume: "Paramètres d'origine du robot : exigence d'un avantage net prudent, taille réduite quand le risque monte.", incertitude_k: 2.0, reserve: "0", exposition_max: "1" },
-  { nom: "dynamique", libelle: "Dynamique", accroche: "Plus d'achats, positions plus grandes", resume: "Accepte des signaux un peu moins certains et des positions plus grandes, toujours avec un avantage net positif après frais.", incertitude_k: 1.5, reserve: "0", exposition_max: "1" },
-  { nom: "agressif", libelle: "Agressif", accroche: "Exigence minimale, pertes plus fortes possibles", resume: "Exigence statistique la plus basse et positions les plus grandes autorisées par les bornes immuables. Pertes plus fortes possibles. Aucune transaction n'est forcée.", incertitude_k: 1.0, reserve: "0", exposition_max: "1" }];
-data["/api/robot"] = { filtres_actifs: [], profil: { actif: "equilibre", depuis_ms: null, catalogue: PROFILS, historique: [],
-  limites: ["Les stops et protections des positions déjà ouvertes ne changent jamais avec le profil.", "Les bornes immuables du serveur s'appliquent à tous les profils.", "Un achat exige toujours un avantage net estimé positif après frais, écart de prix et incertitude.", "Le profil ne concerne que la simulation : le mode réel garde les paramètres d'origine."] },
-  explication: { ts: now - 40e3, mode: "simulation", etat: "SIMULATION", profil: { nom: "equilibre", libelle: "Équilibré" }, filtres_actifs: [], surveilles: 11, eligibles: 10,
+data["/api/robot"] = { filtres_actifs: [], profil: { actif: "automatique", libelle: "Gestion automatique du risque", automatique: true, historique: [],
+  description: { mode: "automatique", libelle: "Gestion automatique du risque", resume: "Le robot détermine lui-même, pour chaque opportunité, le risque, la solidité statistique, le potentiel après frais, la perte possible, la volatilité, la liquidité, le montant et la protection.",
+    regles: ["Une opportunité plus risquée reçoit un montant plus faible, si son espérance nette démontrée et sa protection le permettent.", "Un risque faible ne suffit pas : la taille n'est pleine que si l'espérance nette atteint au moins deux fois le coût aller-retour.", "L'exigence statistique n'est jamais abaissée.", "Les bornes immuables du serveur et le Guardian s'appliquent toujours.", "Le mode réel reste désactivé."] } },
+  explication: { ts: now - 40e3, mode: "simulation", etat: "SIMULATION", profil: { nom: "automatique", libelle: "Gestion automatique du risque" }, filtres_actifs: [], surveilles: 11, eligibles: 10,
     analyses: ["BTC-EUR", "ETH-EUR", "SOL-EUR", "XRP-EUR", "HYPE-EUR", "ADA-EUR", "DOGE-EUR", "LINK-EUR", "DOT-EUR", "AVAX-EUR"], non_eligibles: [{ raison: "liquidité insuffisante", n: 1 }],
     n_signaux: 3, n_achats: 0, n_refuses: 3,
     opportunites: [
@@ -77,7 +73,7 @@ const bougiesDemo = (n, pas, p0) => { let p = p0; return Array.from({ length: n 
 const POS = { marche: "BTC-EUR", mode: "simulation", frais_taux: "0.0025", meta: { strategy: "trend_following", stop: "81234.5" },
   graphique: { ts: now, prix: 85400, bougies: Object.fromEntries([["1m", 6e4], ["5m", 3e5], ["15m", 9e5], ["1h", 36e5], ["4h", 144e5], ["1d", 864e5]].map(([k, v]) => [k, bougiesDemo(120, v, 83500)])) },
   ouverture: { ts: now - 5 * 3600e3, strategie: "trend_following", type_ordre: "limit", montant_eur: "42.00", raisons: ["démo : exemple fictif de raison enregistrée"],
-    risque: 32, confiance: 61, details: { esperance_nette: 0.0041, n_signaux_independants: 37, t_statistique: 1.4, regime: "haussier", cout_aller_retour: 0.006, profil: "agressif",
+    risque: 32, confiance: 61, details: { esperance_nette: 0.0041, n_signaux_independants: 37, t_statistique: 1.4, regime: "haussier", cout_aller_retour: 0.006, profil: "automatique",
       objectifs: { prix_favorable: 89100 }, stop: 81234.5 }, sortie: { max_bougies_1h: 48 } },
   stops: [{ ts: now - 5 * 3600e3, statut: "awaitingTrigger", type: "stopLoss", declencheur: "81234.5" }],
   executions: [{ ts: now - 5 * 3600e3, side: "buy", amount: "0.0005", price: "84000", fee_eur: "0.11" }], cloturees: [] };

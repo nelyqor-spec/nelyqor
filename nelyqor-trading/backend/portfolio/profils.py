@@ -1,4 +1,10 @@
-"""Profils de stratégie sélectionnables depuis l'iPhone : Prudent, Équilibré, Dynamique, Agressif.
+"""ANCIENS profils de stratégie : Prudent, Équilibré, Dynamique, Agressif.
+
+PATCH 25 : ces profils ne sont PLUS sélectionnables (sélecteur retiré de l'application, commande et route refusées).
+La simulation utilise la gestion automatique du risque (`risque_auto.py`), qui réutilise la structure `Profil` avec des
+valeurs calculées pour chaque opportunité. Les quatre jeux de valeurs ci-dessous sont CONSERVÉS pour le laboratoire
+(comparaison historique avec la gestion automatique) et pour relire l'historique des décisions ; « equilibre » reste
+la référence des paramètres d'origine (mode réel). Texte d'origine :
 
 Un profil ne règle QUE la sélectivité et la taille des NOUVELLES entrées de la SIMULATION. Il ne touche jamais :
 - les sorties, les stops déjà posés et les protections chez l'échange (positions existantes inchangées) ;
