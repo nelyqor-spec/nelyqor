@@ -1,14 +1,14 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261209-23";
-import { ICON, LOGO } from "./icons.js?v=20261209-23";
-import { signCommand } from "./sig.js?v=20261209-23";
-import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261209-23";
-import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261209-23";
-import { DUREE_PERIODE, PERIODES_COURBE, courbe as courbePrix, fenetre, fusionBougies, fusionTransactions } from "./courbe.js?v=20261209-23";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios, objectifPrix } from "./position.js?v=20261209-23";
-import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261209-23";
-import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261209-23";
+import { DEMO } from "./demo.js?v=20261210-24";
+import { ICON, LOGO } from "./icons.js?v=20261210-24";
+import { signCommand } from "./sig.js?v=20261210-24";
+import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261210-24";
+import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261210-24";
+import { DUREE_PERIODE, PERIODES_COURBE, courbe as courbePrix, fenetre, fusionBougies, fusionTransactions } from "./courbe.js?v=20261210-24";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios, objectifPrix } from "./position.js?v=20261210-24";
+import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261210-24";
+import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261210-24";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -321,6 +321,29 @@ function htmlCourbe(px, d, u, petit = false) {
 }
 // Liaison : courbe + flux en direct (transactions ou bougies clôturées + dernier prix), fenêtre glissante,
 // « Dernière donnée » à la seconde. Un seul flux WebSocket par écran (partagé, fermé quand l'écran change).
+// PATCH 23 — marqueurs des exécutions réelles (achat vert, vente rouge) : chargés une fois par marché, en arrière-plan
+function marqueursDe(m) {
+  const c = (ui.marq || {})[m];
+  if (c === undefined) {
+    ui.marq = ui.marq || {}; ui.marq[m] = null;
+    api(`/api/marqueurs/${encodeURIComponent(m)}`).then((r) => {
+      ui.marq[m] = r.marqueurs || [];
+      if (ui.marq[m].length && ui.courbe && ui.courbe.cle && ui.courbe.cle.startsWith(`${m}|`)) { dernierHtml = ""; render(); }
+    }).catch(() => { ui.marq[m] = []; });
+    return [];
+  }
+  return c || [];
+}
+function marqueurProche(l, t, tol) {
+  let best = null;
+  for (const x of l || []) { const d = Math.abs(x.t - t); if (d <= tol && (!best || d < Math.abs(best.t - t))) best = x; }
+  return best;
+}
+function marqueurTexte(x) {
+  const achat = x.sens === "achat";
+  const res = x.resultat_eur !== null && x.resultat_eur !== undefined ? ` · résultat <span class="${cls(x.resultat_eur)}">${eur(x.resultat_eur)}${x.rendement !== null && x.rendement !== undefined ? ` (${spct(x.rendement)})` : ""}</span>` : "";
+  return `<span class="${achat ? "good" : "bad"}">${achat ? "▲ Achat" : "▼ Vente"}</span> ${prixFmt(x.prix)} · ${esc(dateHeure(x.t))} · ${esc(nomStrategie(x.strategie))}${res}`;
+}
 function lierCourbe(px, m, u, d, niveaux, ecran) {
   if (ui.courbe) { ui.courbe.h.detruire(); ui.courbe = null; }
   document.querySelectorAll("[data-gper]").forEach((b) => { b.onclick = () => {
@@ -336,11 +359,12 @@ function lierCourbe(px, m, u, d, niveaux, ecran) {
   const tip = $(`#${px}-tip`), duree = DUREE_PERIODE[u];
   const etat = { pts: d.points.map((p) => [Number(p[0]), Number(p[1])]), queue: d.queue, dernierTx: d.points.length ? d.points[d.points.length - 1][0] : 0, recu: d.dernier_ms || 0 };
   const debut = () => (duree ? Date.now() - duree : d.debut_ms);
-  const vue = () => ({ points: duree ? fenetre(etat.pts, debut()) : etat.pts, queue: etat.queue, debut: debut(), fin: duree ? Date.now() : Math.max(Date.now(), d.fin_ms), trace: d.trace, niveaux,
+  const vue = () => ({ points: duree ? fenetre(etat.pts, debut()) : etat.pts, queue: etat.queue, debut: debut(), fin: duree ? Date.now() : Math.max(Date.now(), d.fin_ms), trace: d.trace, niveaux, marqueurs: marqueursDe(m),
     prolonger: d.trace === "escalier" && !!(ui.flux && ui.flux.h.vivant() && ui.flux.etat !== "hors_ligne") });
   const h = courbePrix(cv, vue(), { prixFmt, heureFmt: (t) => (duree && duree <= 9e5 ? hms(t) : dateHeure(t)),
     lecture: (p) => {
-      if (p) { const v = varTexte(vue().points[0][1], p[1]); tip.innerHTML = `<b>${prixFmt(p[1])}</b> · ${esc(duree && duree <= 9e5 ? hms(p[0]) : dateHeure(p[0]))} · <span class="${v.cls}">${esc(v.txt)}</span>`; }
+      if (p) { const v = varTexte(vue().points[0][1], p[1]); const v0 = vue(), mq = marqueurProche(v0.marqueurs, p[0], (v0.fin - v0.debut) * 0.015);
+        tip.innerHTML = `<b>${prixFmt(p[1])}</b> · ${esc(duree && duree <= 9e5 ? hms(p[0]) : dateHeure(p[0]))} · <span class="${v.cls}">${esc(v.txt)}</span>${mq ? `<br>${marqueurTexte(mq)}` : ""}`; }
       else tip.textContent = "Glissez le doigt sur la courbe pour lire le prix exact et l'heure.";
     } });
   const entete = () => {
@@ -379,6 +403,63 @@ function niveauxSR() {
   if (!n || !ui.gSRon) return [];
   return [...(n.supports || []).map((x) => ({ prix: Number(x.prix), libelle: "Support", couleur: "#0ea5e9" })),
     ...(n.resistances || []).map((x) => ({ prix: Number(x.prix), libelle: "Résistance", couleur: "#f59e0b" }))];
+}
+// PATCH 23 — simulation Monte-Carlo (INFORMATIVE : jamais utilisée par le moteur), calculée à la demande
+function mcCarte(m, strat) {
+  const st = (ui.mc || {})[m];
+  const tete = `<div class="card-t">${ICON.layers}<span class="grow"><b>Simulation Monte-Carlo</b> <span class="pill sim">informative</span></span></div>`;
+  if (!st || st.etat === "attente") return `<div class="card mc" id="mc-card">${tete}
+    <p class="mute">2 000 trajectoires possibles du prix, recollées par blocs à partir des 60 derniers jours réels (bougies 15 min). Objectif et stop de la stratégie « ${esc(nomStrategie(strat))} ».</p>
+    <button type="button" class="btn ghost" id="mc-go" data-mc="${esc(m)}" data-mcs="${esc(strat)}" ${st ? "disabled" : ""}>${st ? "⏳ Calcul en cours…" : "Lancer la simulation"}</button></div>`;
+  const d = st.d;
+  if (!d || !d.disponible) return `<div class="card mc" id="mc-card">${tete}<p class="mute">Simulation indisponible : ${esc((d && d.raison) || st.erreur || "données insuffisantes")}.</p></div>`;
+  const W = 320, H = 150, tr = d.traces || [];
+  const tous = tr.flatMap((x) => x.points);
+  const lo = Math.min(d.stop_relatif, ...tous), hi = Math.max(d.objectif_relatif, ...tous), n = Math.max(1, ...tr.map((x) => x.points.length)) - 1;
+  const y = (v) => (H - 6 - ((v - lo) / ((hi - lo) || 1)) * (H - 12)).toFixed(1), x = (i) => ((i / n) * W).toFixed(1);
+  const coul = { vert: "var(--good)", rouge: "var(--bad)", bleu: "#4a8bdf" };
+  const svg = `<svg class="mc-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Échantillon de ${tr.length} trajectoires simulées sur 24 h">
+    ${tr.map((t) => `<polyline fill="none" stroke="${coul[t.issue]}" stroke-opacity=".45" stroke-width="1" points="${t.points.map((v, i) => `${x(i)},${y(v)}`).join(" ")}"/>`).join("")}
+    <line x1="0" x2="${W}" y1="${y(d.objectif_relatif)}" y2="${y(d.objectif_relatif)}" stroke="var(--good)" stroke-dasharray="4 3"/>
+    <line x1="0" x2="${W}" y1="${y(d.stop_relatif)}" y2="${y(d.stop_relatif)}" stroke="var(--bad)" stroke-dasharray="4 3"/>
+    <line x1="0" x2="${W}" y1="${y(0)}" y2="${y(0)}" stroke="currentColor" stroke-opacity=".3"/></svg>`;
+  const p = (v) => `${(v * 100).toFixed(1).replace(".", ",")} %`;
+  const lignes = Object.entries(d.horizons || {}).map(([h, v]) => `<div class="mc-row"><span>${esc(h)}</span>
+    <span class="mc-barre" aria-hidden="true"><i style="width:${(v.vert * 100).toFixed(1)}%;background:var(--good)"></i><i style="width:${(v.rouge * 100).toFixed(1)}%;background:var(--bad)"></i><i style="width:${(v.bleu * 100).toFixed(1)}%;background:#4a8bdf"></i></span>
+    <b class="good">${p(v.vert)}</b><b class="bad">${p(v.rouge)}</b><b style="color:#4a8bdf">${p(v.bleu)}</b></div>`).join("");
+  return `<div class="card mc" id="mc-card">${tete}
+    <p class="mute">${esc(d.trajectoires)} trajectoires · ${esc(d.methode)} · objectif ${p(d.objectif_relatif)} (net de frais) · stop ${p(d.stop_relatif)} · calculé ${esc(paris(Date.parse(d.calcule_a) || Date.now()))}</p>
+    ${svg}<p class="mute">Échantillon de ${tr.length} trajectoires sur 24 h : <b class="good">vert</b> = objectif atteint en premier, <b class="bad">rouge</b> = stop atteint en premier, <b style="color:#4a8bdf">bleu</b> = ni l'un ni l'autre.</p>
+    <div class="mc-row mc-tete"><span>Horizon</span><span></span><b class="good">Objectif</b><b class="bad">Stop</b><b style="color:#4a8bdf">Aucun</b></div>${lignes}
+    <details><summary>Limites du modèle (à lire)</summary><ul class="why">${(d.limites || []).map((l) => `<li>${esc(l)}</li>`).join("")}</ul></details>
+    <p class="reason">Ces pourcentages ne sont pas des probabilités démontrées et ne déclenchent aucun achat ni aucune vente.</p></div>`;
+}
+function bindMc() {
+  const b = $("#mc-go"); if (!b) return;
+  b.onclick = () => {
+    const m = b.dataset.mc, s = b.dataset.mcs;
+    ui.mc = ui.mc || {}; ui.mc[m] = { etat: "attente" }; dernierHtml = ""; render();
+    api(`/api/montecarlo/${encodeURIComponent(m)}?strategie=${encodeURIComponent(s)}`)
+      .then((d) => { ui.mc[m] = { etat: "ok", d }; }).catch((e) => { ui.mc[m] = { etat: "ok", d: null, erreur: e.message }; })
+      .finally(() => { dernierHtml = ""; render(); });
+  };
+}
+// PATCH 23 — une carte par stratégie, reconstituée du journal réel (lecture seule)
+function stratCartes(a) {
+  if (!a || !a.strategies) return `<div class="card" id="strat-activite"><p class="mute">Activité par stratégie momentanément indisponible.</p></div>`;
+  const dec = (d, lib) => d ? `<p class="raison"><b>${lib}</b> ${esc(paris(d.ts))} · ${esc(d.marche)} · ${esc(d.action)}${d.acceptee ? "" : " (refusé)"}${d.raisons && d.raisons.length ? ` — ${esc(d.raisons.slice(0, 2).join(" ; "))}` : ""}</p>` : "";
+  const carte = (s) => `<div class="card strat-c"><div class="card-t"><span class="grow"><b>${esc(s.libelle && s.libelle !== s.nom ? s.libelle : nomStrategie(s.nom))}</b></span><span class="pill ${s.etat === "active" ? "ok" : "sim"}">${esc(s.etat)}</span></div>
+    <div class="row"><span>Cryptos surveillées</span><b>${esc(s.marches_surveilles ?? "—")}</b></div>
+    <div class="row"><span>Positions ouvertes</span><b>${s.positions_ouvertes.length ? esc(s.positions_ouvertes.join(", ")) : "aucune"}</b></div>
+    <div class="row"><span>Achats / ventes</span><b>${esc(s.achats)} / ${esc(s.ventes)}</b></div>
+    <div class="row"><span>Résultat réalisé (après frais)</span><b class="${cls(s.resultat_realise_eur)}">${eur(s.resultat_realise_eur)}</b></div>
+    <div class="row"><span>Taux de réussite</span><b>${s.taux_reussite === null ? "—" : `${Math.round(s.taux_reussite * 100)} % (${esc(s.positions_cloturees)} clôturées)`}</b></div>
+    ${dec(s.dernier_signal, "Dernier signal :")}${dec(s.dernier_achat, "Dernier achat :")}${dec(s.dernier_refus, "Dernier non-achat :")}${dec(s.derniere_vente, "Dernière vente :")}
+    ${!s.dernier_signal && s.etat !== "active" ? `<p class="raison">Désactivée : évaluée au laboratoire seulement, jamais activée sans validation et autorisation.</p>` : ""}</div>`;
+  const actives = a.strategies.filter((s) => s.etat === "active"), autres = a.strategies.filter((s) => s.etat !== "active");
+  return `<div class="card" id="strat-activite"><div class="card-t">${ICON.robot}<span class="grow"><b>Activité par stratégie</b></span></div>
+    <p class="mute">${esc(a.note || "")}</p><div class="strat-grid">${actives.map(carte).join("")}</div>
+    <details><summary class="mute">Stratégies du laboratoire (${autres.length})</summary><div class="strat-grid">${autres.map(carte).join("")}</div></details></div>`;
 }
 function bindGraphiqueMarche() {
   if (!$("#g-page")) return;
@@ -1211,6 +1292,7 @@ const views = {
           <li>Invalidation de la thèse : signal de sortie de la stratégie ${esc(o.strategie)} (après 3 bougies 1 h minimum).</li>
           <li>Durée maximale : ${sortie.max_bougies_1h ? `${esc(sortie.max_bougies_1h)} h` : "selon la stratégie"}.</li><li>Pas de Take Profit fixe.</li></ul></div>`
         : `<div class="card"><p class="mute">Décision d'achat non enregistrée pour cette position (ouverte avant le patch 9) : aucune explication n'est reconstituée.</p></div>`;
+      body += mcCarte(m, (o && o.strategie) || (row && row.strategie) || "defaut");
       body += `<div class="card"><h3>Changements de protection</h3>${(d.stops || []).length ? d.stops.slice().reverse().map((x) => `<div class="row"><span class="mute">${paris(x.ts)}</span><span>${esc(x.type)} ${x.declencheur ? prixFmt(x.declencheur) : ""} · ${esc(x.statut)}</span></div>`).join("") : `<p class="mute">Aucun ordre de protection enregistré${actif ? "" : " : " + esc((row && row.raison) || "")}.</p>`}</div>`;
     } else {
       body = `<div class="card"><h3>Exécutions</h3>${(d.executions || []).slice().reverse().map((x) => `<div class="row"><span>${x.side === "buy" ? "Achat" : x.nature === "vente_complete" ? "Vente complète" : x.nature === "vente_partielle" ? "Vente partielle" : "Vente"} · ${paris(x.ts)}</span><span>${esc(x.amount)} × ${prixFmt(x.price)} · frais ${eur(x.fee_eur)}</span></div>`).join("") || `<p class="mute">Aucune exécution.</p>`}</div>
@@ -1305,6 +1387,7 @@ const views = {
         ${(n.resistances || []).slice().reverse().map((x) => `<div class="drow"><span class="pill inc">Résistance</span><span>${esc(x.touches)} contacts</span><b>${prixFmt(x.prix)}</b></div>`).join("")}
         ${(n.supports || []).map((x) => `<div class="drow"><span class="pill ok">Support</span><span>${esc(x.touches)} contacts</span><b>${prixFmt(x.prix)}</b></div>`).join("")}
         <p class="mute">${esc(n.methode || "")}${ui.gSR.rsi !== null && ui.gSR.rsi !== undefined ? ` · RSI 14 (bougies 4 h) : ${ui.gSR.rsi.toFixed(0)}` : ""}</p></div>` : ""}
+      ${mcCarte(m, "defaut")}
       <div class="card"><p class="mute">Source : ${esc((d && d.source) || "Bitvavo")}. Courbe verte si le prix est au-dessus de son niveau au début de la période (ligne pointillée), rouge en dessous. Aucun point inventé : un trou dans les données reste un trou.</p></div></div>`;
   },
   async actus() {
@@ -1322,6 +1405,7 @@ const views = {
     const [r, l, pf, mk, sr] = await Promise.all([api("/api/robot"), api("/api/laboratoire").catch(() => ({})), api("/api/portfolio").catch(() => ({})),
       api("/api/markets").catch(() => ({ rows: [] })), api("/api/robot/refus").catch(() => ({})), noms()]);
     ui.robot = r; ui.mData = mk;
+    const activiteStrat = await api("/api/strategies/activite").catch(() => null);
     const e = r.explication || null;
     const prof = r.profil || { actif: "equilibre", catalogue: [] };
     const lvl = { prudent: 1, equilibre: 2, dynamique: 3, agressif: 4 };
@@ -1355,6 +1439,7 @@ const views = {
       <div class="row sub"><span>Exposition totale maximale</span><span>${pct(Math.min(0.9, Number(actif.exposition_max)))}</span></div>` : ""}
       ${prof.depuis_ms ? `<p class="reason">Choisi ${esc(relTime(prof.depuis_ms))}. Effet immédiat sur les nouvelles décisions de la simulation.</p>` : `<p class="reason">Profil par défaut : réglages d'origine du robot.</p>`}
       <details><summary class="mute">Ce qui ne change jamais</summary><ul class="why">${(prof.limites || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ul></details></div>
+    ${stratCartes(activiteStrat)}
 
     <div class="card" id="raisonnement"><div class="card-t">${ICON.robot}<span class="grow">Ce que fait le robot</span>${q("raisonnement")}</div>
       ${e ? `<div class="row"><span>État</span>${statePill(e.etat)}</div>
@@ -1890,6 +1975,7 @@ function bind() {
   bindCourbe();
   bindPosition();
   bindGraphiqueMarche();
+  bindMc();
   if (!$("#g-chart") && !$("#pos-chart") && !$("#p-chart")) { arreterFlux(); if (ui.courbe) { ui.courbe.h.detruire(); ui.courbe = null; } }   // plus aucun graphique affiché : flux fermé
   document.querySelectorAll("[data-radar-mode]").forEach((b) => { b.onclick = () => run(() => cmd("/api/control/radar_mode", { mode: b.dataset.radarMode })); });
   document.querySelectorAll("[data-baleines-mode]").forEach((b) => { b.onclick = () => run(() => cmd("/api/control/baleines_mode", { mode: b.dataset.baleinesMode })); });

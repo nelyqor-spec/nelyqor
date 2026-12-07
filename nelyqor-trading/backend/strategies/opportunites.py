@@ -87,8 +87,8 @@ class CreuxReprise(_Labo):
     """Achat d'un creux APRÈS une reprise confirmée — jamais pendant la chute.
 
     1. Chute significative : le prix a perdu au moins `chute_atr` ATR depuis le plus haut de la fenêtre ;
-    2. Ralentissement de la baisse : le plus bas n'a pas été enfoncé depuis `stabilise` bougies et les rendements
-       récents sont supérieurs à ceux de la phase de chute (la pression vendeuse s'épuise) ;
+    2. Fin de la baisse : le plus bas n'a pas été enfoncé depuis `stabilise` bougies et le rendement moyen de ces
+       bougies est positif ou nul (la pression vendeuse s'est épuisée) ;
     3. Pression acheteuse : part du volume échangé sur bougies haussières ≥ `part_achat` sur les dernières bougies ;
     4. Filtre anti-rebond sans suite (« dead-cat bounce ») : la reprise doit regagner au moins `retracement` de la
        chute ET clôturer au-dessus du plus haut de la bougie du creux ; un rebond faible, à faible volume, est rejeté.
@@ -109,10 +109,10 @@ class CreuxReprise(_Labo):
         # le creux de la fenêtre est plus ancien que `stabilise` bougies (non enfoncé depuis)
         creux_recents = _roll(lo, k, "min")
         stabilise = creux_recents > creux
-        # ralentissement : rendement moyen des k dernières bougies > rendement moyen des k précédentes
+        # la baisse s'est arrêtée : rendement moyen des k dernières bougies ≥ 0 (la pression vendeuse est épuisée)
         r = np.concatenate([[np.nan], np.diff(np.log(np.maximum(c, 1e-12)))])
         rk = pd.Series(r).rolling(k, min_periods=k).mean().to_numpy()
-        ralentit = rk > pd.Series(rk).shift(k).to_numpy()
+        ralentit = rk >= 0
         # pression acheteuse (volume sur bougies haussières), connue à la clôture
         haussier = np.where(c > o, v, 0.0)
         part = _roll(haussier, 2 * k, "sum") / np.maximum(_roll(v, 2 * k, "sum"), 1e-12)
@@ -141,7 +141,7 @@ DESCRIPTIONS: dict[str, dict[str, str]] = {
                      "réaction + reprise de la moyenne 21, volume > normale, après une baisse établie",
                      "sortie": "clôture sous le dernier creux (structure cassée)", "stop": "sous le dernier creux"},
     "creux_reprise": {"libelle": "Achat du creux après reprise confirmée", "entree": "chute ≥ 5 ATR, creux non "
-                      "enfoncé depuis 4 bougies, baisse qui ralentit, volume acheteur ≥ 55 %, reprise ≥ 38,2 % de la "
+                      "enfoncé depuis 4 bougies, baisse arrêtée, volume acheteur ≥ 55 %, reprise ≥ 38,2 % de la "
                       "chute et au-dessus du plus haut de la bougie du creux", "sortie": "clôture sous le creux",
                       "stop": "sous le creux"},
 }

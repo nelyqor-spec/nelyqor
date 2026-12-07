@@ -202,6 +202,14 @@ export function courbe(canvas, data0, opts = {}) {
       ctx.fillStyle = l.couleur || C.txt; rond(ctx, pw - tw - 4, ye - 8, tw, 16, 4); ctx.fill();
       ctx.fillStyle = "#fff"; ctx.fillText(t, pw - tw + 1, ye);
     }
+    // PATCH 23 — marqueurs des exécutions réelles du portefeuille : triangle vert sous le prix (achat), rouge au-dessus
+    // (vente), au prix et à l'heure EXACTS de l'exécution ; seuls ceux de la période affichée sont dessinés
+    for (const m of data.marqueurs || []) {
+      if (!(m.t >= t0 && m.t <= t1) || !(m.prix > 0)) continue;
+      const x = X(m.t), y = Y(m.prix), achat = m.sens === "achat", d = achat ? 1 : -1;
+      ctx.fillStyle = achat ? C.up : C.down; ctx.strokeStyle = C.fond; ctx.lineWidth = 1.5;
+      ctx.beginPath(); ctx.moveTo(x, y + d * 3); ctx.lineTo(x - 6, y + d * 13); ctx.lineTo(x + 6, y + d * 13); ctx.closePath(); ctx.fill(); ctx.stroke();
+    }
     // dernier point : pastille et prix courant sur l'échelle
     const der = pts[pts.length - 1], colD = der[1] >= base ? C.up : C.down, yd = Y(der[1]);
     ctx.fillStyle = colD; ctx.beginPath(); ctx.arc(xFin, yd, 3.5, 0, 7); ctx.fill();

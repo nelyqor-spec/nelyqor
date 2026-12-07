@@ -504,9 +504,11 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         from ..analyse import montecarlo as MC
         from ..graphiques.magasin import Magasin
 
-        if (not re.fullmatch(r"[A-Z0-9]{1,15}-EUR", market) or strategie not in MC.PROFILS
+        if (not re.fullmatch(r"[A-Z0-9]{1,15}-EUR", market) or not re.fullmatch(r"[a-z_+]{1,60}", strategie)
                 or methode not in ("blocs", "regime", "iid")):
             raise HTTPException(400, "paramètre invalide")
+        if strategie not in MC.PROFILS:            # stratégie sans profil propre (ex. combinée) : profil par défaut
+            strategie = "defaut"
         cle = (market, strategie, methode)
         mono = time.monotonic()
         c = mc_cache.get(cle)
@@ -520,7 +522,8 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         r["calcule_a"] = utc_iso(int(time.time() * 1000))
         if len(mc_cache) > 256:
             mc_cache.clear()
-        mc_cache[cle] = (mono + 300.0, r)
+        if r.get("disponible"):                    # un résultat indisponible n'est pas mémorisé (nouvel essai possible)
+            mc_cache[cle] = (mono + 300.0, r)
         return r
 
     courbes_cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
@@ -679,6 +682,39 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
             except (OSError, ValueError):
                 suivi = None
         return {"registre": reg, "experiences": exps, "rapport_lab": report, "suivi_prospectif": suivi}
+
+    @app.get("/api/strategies/activite")
+    def strategies_activite(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 23 — une carte par stratégie (active ou de laboratoire) : marchés surveillés, positions ouvertes,
+        achats, ventes, résultat réalisé net de frais, taux de réussite, dernier signal et raisons. Lecture seule."""
+        from ..core.config import load_strategy_params
+        from ..strategies.base import build_strategies
+        from ..strategies.opportunites import DESCRIPTIONS
+        from ..strategies.pro import STRATEGIES_PRO
+        from .activite import activite
+
+        hb = database.kv_get("engine_heartbeat") or {}
+        mode = hb.get("mode", "simulation")
+        try:
+            actives = [s.name for s in build_strategies(load_strategy_params())]
+        except Exception:  # noqa: BLE001 — configuration illisible : la carte le dit, rien n'est inventé
+            actives = []
+        cat = [{"nom": n, "libelle": n, "etat": "active"} for n in actives]
+        cat += [{"nom": n, "libelle": d["libelle"], "etat": "laboratoire (désactivée)"} for n, d in DESCRIPTIONS.items()]
+        cat += [{"nom": n, "libelle": n, "etat": "laboratoire (désactivée)"} for n in STRATEGIES_PRO]
+        return {**activite(database, mode, cat, hb.get("n_markets")),
+                "regles": DESCRIPTIONS, "source": "journal réel du moteur (lecture seule)"}
+
+    @app.get("/api/marqueurs/{market}")
+    def marqueurs_marche(market: str, _: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 23 — exécutions réelles du portefeuille sur ce marché (prix et heure exacts, stratégie, résultat)."""
+        from .activite import cycles
+
+        if not re.fullmatch(r"[A-Z0-9]{1,15}-EUR", market):
+            raise HTTPException(400, "marché invalide")
+        mode = (database.kv_get("engine_heartbeat") or {}).get("mode", "simulation")
+        _, marq = cycles(database, mode, market)
+        return {"marche": market, "mode": mode, "marqueurs": marq[-300:]}
 
     # ---------------------------------------------------------------- stratégies (mise à jour « Stratégies »)
     def labo() -> dict[str, Any] | None:

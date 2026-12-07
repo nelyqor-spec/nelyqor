@@ -156,6 +156,32 @@ export function DEMO(path) {
       couverture_complete: true, debut_donnees_ms: debut, base, dernier: der, dernier_ms: fin, variation_eur: der - base, variation_pct: (der / base - 1) * 100,
       source: "DÉMONSTRATION — données fictives, aucune valeur de marché" });
   }
+  if (path.startsWith("/api/strategies/activite")) { // PATCH 23 : activité DÉMO explicitement étiquetée
+    const c = (nom, libelle, etat, o = {}) => ({ nom, libelle, etat, marches_surveilles: etat === "active" ? 171 : 0, positions_ouvertes: [], achats: 0, ventes: 0,
+      positions_cloturees: 0, resultat_realise_eur: "0.00", taux_reussite: null, dernier_signal: null, dernier_achat: null, dernier_refus: null, derniere_vente: null, ...o });
+    const t = Date.now();
+    return Promise.resolve({ mode: "simulation", note: "DÉMONSTRATION — chiffres fictifs, aucune transaction réelle.", strategies: [
+      c("momentum", "momentum", "active", { positions_ouvertes: ["BTC-EUR"], achats: 3, ventes: 2, positions_cloturees: 2, resultat_realise_eur: "4.10", taux_reussite: 0.5,
+        dernier_signal: { ts: t - 6e5, marche: "BTC-EUR", action: "acheter", acceptee: true, raisons: ["signal confirmé (démo)"] } }),
+      c("breakout", "breakout", "active", { dernier_refus: { ts: t - 9e5, marche: "ETH-EUR", action: "acheter", acceptee: false, raisons: ["garde statistique non passée (démo)"] } }),
+      c("retournement", "Retournement de tendance", "laboratoire (désactivée)"), c("creux_reprise", "Achat du creux après reprise confirmée", "laboratoire (désactivée)")] });
+  }
+  if (path.startsWith("/api/marqueurs/")) { // PATCH 23 : marqueurs DÉMO (aucune exécution réelle)
+    const mk = decodeURIComponent(path.split("/")[3].split("?")[0]), ref = mk === "BTC-EUR" ? 85400 : mk === "ETH-EUR" ? 3214.8 : 100, t = Date.now();
+    return Promise.resolve({ marche: mk, mode: "simulation", marqueurs: [
+      { t: t - 18 * 36e5, prix: ref * 0.986, sens: "achat", strategie: "momentum", nature: "ouverture", resultat_eur: null, rendement: null },
+      { t: t - 7 * 36e5, prix: ref * 0.999, sens: "vente", strategie: "momentum", nature: "vente_complete", resultat_eur: "1.05", rendement: 0.0082 }] });
+  }
+  if (path.startsWith("/api/montecarlo/")) { // PATCH 23 : simulation DÉMO explicitement étiquetée (aucune donnée de marché)
+    const tr = []; let g = 7;
+    const rnd = () => { g = (g * 16807) % 2147483647; return g / 2147483647 - 0.5; };
+    for (let k = 0; k < 40; k++) { let v = 0; const pts = []; for (let i = 0; i < 48; i++) { v += rnd() * 0.008; pts.push(+v.toFixed(5)); }
+      tr.push({ issue: v > 0.03 ? "vert" : v < -0.02 ? "rouge" : "bleu", points: pts }); }
+    const hz = (a, b) => ({ vert: a, rouge: b, bleu: +(1 - a - b).toFixed(3), barres: 1, ambigus: 0, variation_quantiles: {} });
+    return Promise.resolve({ disponible: true, methode: "DÉMONSTRATION — données fictives", trajectoires: 2000, objectif_relatif: 0.056, stop_relatif: -0.024,
+      horizons: { "15 min": hz(0, 0), "1 h": hz(0.001, 0.004), "4 h": hz(0.01, 0.05), "24 h": hz(0.08, 0.41), "7 j": hz(0.24, 0.74) }, traces: tr,
+      limites: ["Mode démonstration : aucune donnée de marché."], informatif: true, calcule_a: new Date().toISOString() });
+  }
   if (path.startsWith("/api/robot/piliers/")) return Promise.resolve(structuredClone(PIL));
   if (path.startsWith("/api/control/")) return Promise.resolve({ ok: false, reasons: ["mode démo : aucune commande n'est envoyée"] });
   if (path.startsWith("/api/compte/")) return Promise.reject(new Error("mode démo : aucun réglage de sécurité n'est modifié"));
