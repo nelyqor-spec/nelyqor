@@ -186,7 +186,7 @@ au réseau de cet environnement de développement. Le serveur n'est pas concern�
 `reports/patch25/etude_patch25.json` et `.txt`.
 
 Données : 30 marchés EUR liquides, bougies 1 h du 18/12/2024 au 07/12/2026 (environ 17 400 par marché). Bougies
-15 min : 27 marchés sur 30 complets au moment de l'étude (téléchargement long). Période **historique** = 70 % premiers
+15 min : les 30 marchés (environ 69 800 par marché, du 10/12/2024 au 07/12/2026). Période **historique** = 70 % premiers
 (jusqu'au 05/05/2026), période **inédite** = 30 % suivants, jamais utilisés pour régler quoi que ce soit. Coûts : frais
 taker, demi-écart et glissement à chaque ordre.
 
@@ -234,8 +234,10 @@ signaux serait refusée pour espérance négative.
   31 perdantes sur 32). Un marché dont les cycles récents « semblent » bons est souvent en fin de mouvement : c'est un
   effet de sélection. La mutualisation ne compense pas un ensemble de stratégies sans avantage.
 
-Détection précoce (15 min, 27 marchés) : tous signaux confondus, −0,81 % net par position en historique et −0,77 % en
-inédit ; les trois règles sont négatives avant frais. Aucune garde n'accepte de signal sur la période inédite.
+Détection précoce (15 min, 30 marchés) : tous signaux confondus, −0,82 % net par position en historique (12 694
+signaux) et −0,76 % en inédit (5 405) ; les trois règles sont négatives avant frais. Elles déclenchent même MOINS
+souvent que les six stratégies pendant les hausses réelles : sur 10 906 hausses (≥ 3 % plus les coûts en 3 h), 5 % ont
+un signal précoce et 19 % un signal des six stratégies. Sur 1 h, 82 % des 5 208 hausses n'ont aucun signal. Aucune garde n'accepte de signal sur la période inédite.
 **Ces règles ne sont pas meilleures que les six stratégies et restent au laboratoire.**
 
 ### 8.4 Portefeuille fictif de 500 € : anciens profils et gestion automatique

@@ -72,35 +72,38 @@
   "TAO-EUR": 68807,
   "PEPE-EUR": 69282,
   "SUI-EUR": 69686,
-  "APT-EUR": 28062
+  "APT-EUR": 54010,
+  "ARB-EUR": 65342,
+  "OP-EUR": 58986,
+  "RENDER-EUR": 66330
  },
  "hausses_15m_detection_precoce": {
-  "hausses": 9117,
-  "avec_signal": 489,
-  "sans_signal": 8628,
-  "part_sans_signal": 0.9464,
+  "hausses": 10906,
+  "avec_signal": 590,
+  "sans_signal": 10316,
+  "part_sans_signal": 0.9459,
   "par_strategie": {
-   "reprise_consolidation": 330,
-   "acceleration": 144,
-   "retournement_precoce": 41
+   "reprise_consolidation": 398,
+   "acceleration": 174,
+   "retournement_precoce": 53
   }
  },
  "hausses_15m_six_strategies": {
-  "hausses": 9117,
-  "avec_signal": 1741,
-  "sans_signal": 7376,
-  "part_sans_signal": 0.809,
+  "hausses": 10906,
+  "avec_signal": 2072,
+  "sans_signal": 8834,
+  "part_sans_signal": 0.81,
   "par_strategie": {
-   "rebound": 328,
-   "trend_following": 145,
-   "momentum": 1011,
-   "breakout": 516,
-   "swing": 44,
-   "mean_reversion": 172
+   "rebound": 393,
+   "trend_following": 171,
+   "momentum": 1184,
+   "breakout": 603,
+   "swing": 56,
+   "mean_reversion": 213
   }
  },
  "ressources": {
-  "rss_max_mo": 515.6
+  "rss_max_mo": 516.0
  }
 }
 
@@ -154,7 +157,7 @@
   500 € EXP  agressif    hist=466.26 (42) inédit=438.44 (30) pertemax=0.12311
   500 € EXP  automatique hist=489.7 (32) inédit=485.07 (24) pertemax=0.02987
 
-=== detection_precoce_15m : 15919 signaux, seuil actuel t = 3.716
+=== detection_precoce_15m : 18099 signaux, seuil actuel t = 3.716
 --- historique
   G0    acceptés=    0 moy=None t=None faux=None somme=None
   G0b   acceptés=    0 moy=None t=None faux=None somme=None
@@ -162,8 +165,8 @@
   G2    acceptés=    2 moy=-0.01352 t=-0.657 faux=1 somme=-0.027
   G2b   acceptés=    0 moy=None t=None faux=None somme=None
   G3    acceptés=    0 moy=None t=None faux=None somme=None
-  EXP   acceptés=   11 moy=-0.01183 t=-2.511 faux=9 somme=-0.1302
-  TOUS  acceptés=11218 moy=-0.00806 t=-51.864 faux=9520 somme=-90.4695
+  EXP   acceptés=   33 moy=-0.01109 t=-4.775 faux=29 somme=-0.3658
+  TOUS  acceptés=12694 moy=-0.00819 t=-55.924 faux=10766 somme=-103.9411
 --- inedite
   G0    acceptés=    0 moy=None t=None faux=None somme=None
   G0b   acceptés=    0 moy=None t=None faux=None somme=None
@@ -172,7 +175,7 @@
   G2b   acceptés=    0 moy=None t=None faux=None somme=None
   G3    acceptés=    0 moy=None t=None faux=None somme=None
   EXP   acceptés=    0 moy=None t=None faux=None somme=None
-  TOUS  acceptés= 4701 moy=-0.00771 t=-36.592 faux=3963 somme=-36.2579
+  TOUS  acceptés= 5405 moy=-0.0076 t=-35.291 faux=4542 somme=-41.0972
   500 € G0   prudent     hist=500.0 (0) inédit=500.0 (0) pertemax=0.0
   500 € G0   equilibre   hist=500.0 (0) inédit=500.0 (0) pertemax=0.0
   500 € G0   dynamique   hist=500.0 (0) inédit=500.0 (0) pertemax=0.0
@@ -184,10 +187,10 @@
   500 € G1   agressif    hist=500.0 (0) inédit=500.0 (0) pertemax=0.0
   500 € G1   automatique hist=500.0 (0) inédit=500.0 (0) pertemax=0.0
   500 € G2   prudent     hist=500.0 (0) inédit=500.0 (0) pertemax=0.0
-  500 € G2   equilibre   hist=499.11 (2) inédit=500.0 (0) pertemax=0.0
-  500 € G2   dynamique   hist=498.94 (2) inédit=500.0 (0) pertemax=0.0
-  500 € G2   agressif    hist=498.76 (2) inédit=500.0 (0) pertemax=0.0
-  500 € G2   automatique hist=500.05 (2) inédit=500.0 (0) pertemax=0.0
+  500 € G2   equilibre   hist=499.2 (2) inédit=500.0 (0) pertemax=0.0
+  500 € G2   dynamique   hist=499.04 (2) inédit=500.0 (0) pertemax=0.0
+  500 € G2   agressif    hist=498.88 (2) inédit=500.0 (0) pertemax=0.0
+  500 € G2   automatique hist=500.02 (2) inédit=500.0 (0) pertemax=0.0
   500 € G2b  prudent     hist=500.0 (0) inédit=500.0 (0) pertemax=0.0
   500 € G2b  equilibre   hist=500.0 (0) inédit=500.0 (0) pertemax=0.0
   500 € G2b  dynamique   hist=500.0 (0) inédit=500.0 (0) pertemax=0.0
@@ -199,7 +202,7 @@
   500 € G3   agressif    hist=500.0 (0) inédit=500.0 (0) pertemax=0.0
   500 € G3   automatique hist=500.0 (0) inédit=500.0 (0) pertemax=0.0
   500 € EXP  prudent     hist=500.0 (0) inédit=500.0 (0) pertemax=0.0
-  500 € EXP  equilibre   hist=496.61 (11) inédit=500.0 (0) pertemax=0.0
-  500 € EXP  dynamique   hist=495.94 (11) inédit=500.0 (0) pertemax=0.0
-  500 € EXP  agressif    hist=493.57 (11) inédit=500.0 (0) pertemax=0.0
-  500 € EXP  automatique hist=499.01 (9) inédit=500.0 (0) pertemax=0.0
+  500 € EXP  equilibre   hist=489.92 (33) inédit=500.0 (0) pertemax=0.0
+  500 € EXP  dynamique   hist=488.2 (33) inédit=500.0 (0) pertemax=0.0
+  500 € EXP  agressif    hist=484.88 (30) inédit=500.0 (0) pertemax=0.0
+  500 € EXP  automatique hist=495.86 (33) inédit=500.0 (0) pertemax=0.0
