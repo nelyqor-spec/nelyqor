@@ -1,14 +1,14 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261208-23";
-import { ICON, LOGO } from "./icons.js?v=20261208-23";
-import { signCommand } from "./sig.js?v=20261208-23";
-import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261208-23";
-import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261208-23";
-import { DUREE_PERIODE, PERIODES_COURBE, courbe as courbePrix, fenetre, fusionBougies, fusionTransactions } from "./courbe.js?v=20261208-23";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios, objectifPrix } from "./position.js?v=20261208-23";
-import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261208-23";
-import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261208-23";
+import { DEMO } from "./demo.js?v=20261209-23";
+import { ICON, LOGO } from "./icons.js?v=20261209-23";
+import { signCommand } from "./sig.js?v=20261209-23";
+import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261209-23";
+import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261209-23";
+import { DUREE_PERIODE, PERIODES_COURBE, courbe as courbePrix, fenetre, fusionBougies, fusionTransactions } from "./courbe.js?v=20261209-23";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios, objectifPrix } from "./position.js?v=20261209-23";
+import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261209-23";
+import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261209-23";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -639,6 +639,13 @@ function pnlRows(pf, p) {
     ${c.ok ? "" : `<div class="alert orange" id="${p}pnl-ecart"><div class="alert-t">Attention — écart de ${eur(c.ecart)} entre le total et réalisé + latent</div><div class="alert-x">${esc(c.raison)}</div></div>`}`;
 }
 
+// PATCH 23 : deux rendements nommés sans ambiguïté, calculés sur la même valorisation que le résultat
+function rendementRows(pf, p) {
+  return `<div class="row"><span>Rendement simple depuis le départ</span><b class="${cls(pf.rendement_simple)}" id="${p}rdt-simple">${spct(pf.rendement_simple)}</b></div>
+    <div class="row sub"><span>Rendement pondéré dans le temps ${q("twr")}</span><b class="${cls(pf.twr)}" id="${p}twr">${spct(pf.twr)}</b></div>
+    ${pf.valorisation_source ? `<p class="mute">Valorisation : ${esc(pf.valorisation_source)}. Résultat = capital actuel − capital engagé ; rendement simple = résultat ÷ capital engagé ; le rendement pondéré neutralise les apports.</p>` : ""}`;
+}
+
 function alertsCard(st, pf, inc) {
   const al = alertsFrom(st, pf);
   const day = Date.now() - 86_400_000;
@@ -818,13 +825,17 @@ const jourFr = (t) => (t ? new Date(t).toLocaleDateString("fr-FR", { timeZone: "
 // Version 2026.12 : UN SEUL portefeuille principal sur l'accueil (capital total, disponible, investi, résultats,
 // graphique de performance). Les portefeuilles expérimentaux ne sont JAMAIS additionnés : onglet IA uniquement.
 function portefeuillePrincipal(pp, pf, reel) {
-  const val = pp.valeur_eur ?? pf.equity_eur;
+  // PATCH 23 : capital, variation et résultat issus de la MÊME réponse que « Résultat total » (avant : deux requêtes
+  // évaluées à des instants différents, −29,11 € et −29,41 € affichés ensemble)
+  const val = pf.equity_eur ?? pp.valeur_eur;
+  const res = pf.pnl_trading_eur !== undefined ? pf.pnl_trading_eur : pp.resultat_eur;
+  const rdt = pf.rendement_simple !== undefined ? pf.rendement_simple : pp.rendement;
   return `<div class="card hero pf-hero ${reel ? "real" : "sim"}" id="capital-card">
     <div class="pf-tete"><span class="mute">Mon portefeuille</span><span class="pill ${reel ? "real" : "ok"}">${reel ? "RÉEL" : "Simulation"}</span></div>
     <div class="cap-label">${reel ? "Capital RÉEL total" : "Capital FICTIF total"} ${q(reel ? "mode" : "capital")}</div>
     <div class="big" id="pf-total">${eur(val)}</div>
-    <div class="pf-var ${cls(pp.resultat_eur)}" id="pf-var">${varTxt(pp.resultat_eur, pp.rendement)}</div>
-    <div class="mute">Capital initial : ${eur(pp.capital_initial_eur)}</div>
+    <div class="pf-var ${cls(res)}" id="pf-var">${varTxt(res, rdt)} <span class="mute">depuis le départ</span></div>
+    <div class="mute" id="pf-engage">${pf.capital_engage_eur !== undefined && Number(pf.apports_nets_eur) !== 0 ? `Capital engagé : ${eur(pf.capital_engage_eur)} (départ ${eur(pf.capital_initial_eur)} + apports ${eur(pf.apports_nets_eur)})` : `Capital initial : ${eur(pf.capital_engage_eur ?? pp.capital_initial_eur)}`}</div>
     ${reel ? `<p class="reason bad">Argent réel : il peut être perdu en totalité.</p>` : `<p class="reason">Ces euros n'existent pas : c'est un entraînement, aucun ordre réel n'est envoyé.</p>`}
     ${graphePf(pp.points, COULEURS_PF.total, { grand: true, cible: "principal", label: "performance du portefeuille principal" })}
     ${periodesPf()}
@@ -832,7 +843,7 @@ function portefeuillePrincipal(pp, pf, reel) {
     <div class="row"><span>Investissements en cours</span><b id="pf-investi">${eur(pp.investi_eur)}</b></div>
     ${pnlRows(pf, "")}
     <div class="row"><span>Frais cumulés ${q("frais")}</span><span id="frais">${eur(pf.frais_eur)}</span></div>
-    <div class="row"><span>Rendement ${q("twr")}</span><b class="${cls(pf.twr)}" id="twr">${pct(pf.twr)}</b></div>
+    ${rendementRows(pf, "")}
     ${pf.pnl_note ? `<p class="reason">${esc(pf.pnl_note)}${pf.valorisation_ts ? ` (valorisation : ${esc(pf.valorisation_ts)})` : ""}</p>` : ""}
     <button class="link" data-goto="capital" id="go-capital"><span>Détail financier, protections et historique</span>${ICON.chevron}</button>
   </div>`;
@@ -1450,7 +1461,7 @@ const views = {
       <div class="row"><span>Valeur</span><b>${eur(pf.equity_eur)}</b></div>
       ${pnlRows(pf, "cap-")}
       <div class="row"><span>Frais cumulés ${q("frais")}</span><span>${eur(pf.frais_eur)}</span></div>
-      <div class="row"><span>Rendement ${q("twr")}</span><b class="${cls(pf.twr)}">${pct(pf.twr)}</b></div></div>
+      ${rendementRows(pf, "cap-")}</div>
     <div class="card" id="rubrique-financiere"><div class="card-t">${ICON.server}<span class="grow">Rubrique financière secondaire</span></div>
       <div class="row"><span>Hébergement estimé ${q("hebergement")}</span><span>${eur(pf.cout_hebergement_estime_eur)}</span></div>
       <div class="row"><span>Résultat économique (après hébergement)</span><b class="${cls(pf.resultat_economique_eur)}">${eur(pf.resultat_economique_eur)}</b></div>

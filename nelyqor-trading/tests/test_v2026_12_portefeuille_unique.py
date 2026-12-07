@@ -39,7 +39,7 @@ def test_accueil_un_seul_portefeuille_principal():
     assert acc.count('id="capital-card"') == 0 and js.count('id="capital-card"') == 1
     carte = js.split("function portefeuillePrincipal")[1].split("\n}\n")[0]
     for k in ("Capital FICTIF total", "Capital disponible", "Investissements en cours", "pnlRows(pf", "graphePf(",
-              "periodesPf()", "Frais cumulés", "Rendement", "n'existent pas"):
+              "periodesPf()", "Frais cumulés", "rendementRows(pf", "n'existent pas"):  # PATCH 23 : deux rendements nommés
         assert k in carte, k
     assert 'data-inv="principal"' in acc and "Historique des investissements" in acc
     assert "positionsCard(pf, mk)" in acc and "alertsCard(" in acc and "btn-stop" in acc

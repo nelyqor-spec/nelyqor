@@ -380,7 +380,6 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         net = sum((D(f["value_eur"]) * (1 if f["kind"] == "deposit" else -1) for f in flows), D(0))
         initial = capital_initial(database, s.initial_capital_eur) if mode == "simulation" else D(0)
         last = D(snaps[-1]["equity_eur"]) if snaps else initial
-        series = _twr_series(snaps, flows)
         fees = database.one("SELECT COALESCE(SUM(CAST(fee_eur AS REAL)),0) f FROM fills WHERE mode=?", (mode,))
         months = _months_since(int(snaps[0]["ts"])) if snaps else 0
         hosting = s.monthly_hosting_eur * D(str(round(months, 3)))
@@ -390,6 +389,21 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
             last = D(split["valorisation_recalculee"]["equity_eur"])
         pnl = last - initial - net  # les apports (capital fictif ajouté) ne sont JAMAIS comptés comme un bénéfice
         perimee = bool(split.get("valorisation_perimee"))
+        # PATCH 23 : rendement pondéré dans le temps sur TOUT l'historique (avant : 2000 derniers instantanés, environ
+        # 33 h, affichés comme « Rendement » : +2,17 % alors que le résultat depuis le départ était de −29 €), terminé par
+        # la MÊME valorisation que le capital et le résultat affichés
+        series = _twr_series(_instantanes_twr(database, mode, flows), flows)
+        if series and not perimee:
+            ts_f, _v, f_f = series[-1]
+            # apport plus récent que le dernier instantané : il est déjà dans `last` (valorisation recalculée) -> nouvelle
+            # sous-période, valeur AVANT ce flux = last − flux (jamais compté comme un gain)
+            recent = sum((D(f["value_eur"]) * (1 if f["kind"] == "deposit" else -1) for f in flows
+                          if int(f["ts"]) > ts_f), D(0))
+            if recent != 0:
+                series.append((int(time.time() * 1000), last - recent, recent))
+            else:
+                series[-1] = (ts_f, last - f_f, f_f)
+        engage = initial + net
         # positions publiées = positions RÉELLEMENT détenues (journal), protégées, ou avec un achat encore en attente
         actifs = {r["market"] for r in database.q("SELECT DISTINCT market FROM intents WHERE mode=? AND side='buy' AND "
                                                   "status IN ('PENDING','SUBMITTING','UNKNOWN','new','partiallyFilled')",
@@ -400,6 +414,13 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         return {**split, "mode": mode, "equity_eur": None if perimee else str(last), "capital_initial_eur": str(initial),
                 "apports_nets_eur": str(net), "nouveau_depart": _depart_public(database) if mode == "simulation" else None,
                 "pnl_trading_eur": None if perimee else str(pnl), "twr": str(twr(series)) if len(series) > 1 else "0",
+                "twr_depuis_ms": series[0][0] if series else None,
+                "capital_engage_eur": str(engage),
+                "rendement_simple": None if perimee or engage <= 0 else str((pnl / engage).quantize(D("0.000001"))),
+                "valorisation_source": None if perimee else ("recalculée (journal + derniers cours)"
+                                                             if split.get("valorisation_recalculee")
+                                                             else "dernier instantané du moteur"),
+                "definitions": DEFINITIONS_FINANCIERES,
                 "frais_eur": f"{fees['f'] if fees else 0:.4f}", "cout_hebergement_estime_eur": str(hosting.quantize(D('0.01'))),
                 "resultat_economique_eur": None if perimee else str((pnl - hosting).quantize(D("0.01"))),
                 "historique": [{"t": r["ts"], "v": r["equity_eur"]} for r in snaps[:: max(1, len(snaps) // 300)]],
@@ -822,7 +843,7 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         principal = {
             "cle": "principal", "nom": "Principal", "sous_titre": "Stratégie actuelle", "capital_initial_eur": str(cap0),
             "valeur_eur": pf["equity_eur"], "resultat_eur": pf["pnl_trading_eur"],
-            "rendement": str((D(pf["pnl_trading_eur"]) / cap0).quantize(D("0.000001"))) if pf["pnl_trading_eur"] is not None and cap0 > 0 else None,
+            "rendement": pf["rendement_simple"],   # PATCH 23 : même calcul et même valorisation que /api/portfolio
             "disponible_eur": dern["cash_eur"] if dern else None, "investi_eur": dern["positions_eur"] if dern else None,
             "debut_ms": int(debut["t"]) if debut and debut["t"] else None, "debut_note": "premier instantané enregistré",
             "strategie": f"Stratégie actuelle du moteur (profil : {prof.get('profil') if isinstance(prof, dict) and prof.get('profil') else 'par défaut'})",
@@ -1497,6 +1518,36 @@ def lire_etat_maj(path: Path) -> dict[str, Any]:
                 "(docs/MISE_A_JOUR_IPHONE.md, installation initiale)"}
     except Exception as e:  # noqa: BLE001
         return {"service_installe": True, "erreur": f"état illisible ({type(e).__name__})"}
+
+
+DEFINITIONS_FINANCIERES = {
+    "capital_engage": "capital initial du départ + apports fictifs − retraits",
+    "capital_actuel": "valorisation courante : euros disponibles + positions aux derniers cours (même valeur partout)",
+    "resultat": "capital actuel − capital engagé (les apports ne sont jamais comptés comme un gain)",
+    "rendement_simple": "résultat ÷ capital engagé",
+    "rendement_pondere": ("rendement pondéré dans le temps depuis le départ : neutralise la date et le montant des "
+                          "apports ; il peut différer du rendement simple quand du capital a été ajouté en cours de route"),
+}
+
+
+def _instantanes_twr(database: Any, mode: str, flows: list[Any]) -> list[dict[str, Any]]:
+    """PATCH 23 — instantanés pour le rendement pondéré sur TOUT l'historique, à coût borné : le dernier de chaque heure,
+    le tout premier, et ceux qui encadrent chaque apport ou retrait (la sous-période se termine juste avant le flux)."""
+    h = 3_600_000
+    rows = {int(r["ts"]): dict(r) for r in database.q(
+        "SELECT ts, equity_eur FROM equity_snapshots WHERE mode=? AND ts IN (SELECT MAX(ts) FROM equity_snapshots "
+        "WHERE mode=? GROUP BY ts / ?)", (mode, mode, h))}
+    extra = [database.one("SELECT ts, equity_eur FROM equity_snapshots WHERE mode=? ORDER BY ts LIMIT 1", (mode,))]
+    for f in flows:
+        t = int(f["ts"])
+        extra.append(database.one("SELECT ts, equity_eur FROM equity_snapshots WHERE mode=? AND ts<? ORDER BY ts DESC "
+                                  "LIMIT 1", (mode, t)))
+        extra.append(database.one("SELECT ts, equity_eur FROM equity_snapshots WHERE mode=? AND ts>=? ORDER BY ts "
+                                  "LIMIT 1", (mode, t)))
+    for r in extra:
+        if r is not None:
+            rows[int(r["ts"])] = dict(r)
+    return [rows[t] for t in sorted(rows)]
 
 
 def _twr_series(snaps: list[dict[str, Any]], flows: list[Any]) -> list[tuple[int, Decimal, Decimal]]:
