@@ -177,8 +177,9 @@ async def test_moteur_publie_le_seuil_effectif_et_le_suivi_sans_changer_les_deci
     e = db.kv_get("robot_explication")
     s = e["seuil_statistique"]
     attendu = seuil_tests_multiples(len(eng.decider.strategies) * len(eng.states))
-    assert s["k_profil"] == 1.0 and abs(s["seuil_corrige"] - attendu) < 1e-3
-    assert s["effectif"] == round(max(1.0, attendu), 3)
+    # PATCH 25 : profils supprimés -> exigence minimale de la gestion automatique (2), jamais abaissée
+    assert s["k_profil"] == 2.0 and abs(s["seuil_corrige"] - attendu) < 1e-3
+    assert s["effectif"] == round(max(2.0, attendu), 3)
     suivi = db.kv_get("suivi_refus_simulation")
     assert suivi is not None and "resume" in suivi and suivi["resume"]["horizons_min"] == [5, 15, 30, 60, 240]
     clock.advance(5 * 60_000)
