@@ -492,6 +492,37 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         return servir(Magasin(os.environ.get("NELYQOR_GRAPHIQUES_DIR", "/graphiques")),
                       Path(os.environ.get("NELYQOR_GRAPHIQUES_DEMANDES", "/graphiques_demandes")), market, unite, fin, n)
 
+    mc_cache: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
+    mc_verrou = asyncio.Semaphore(1)
+
+    @app.get("/api/montecarlo/{market}")
+    async def montecarlo_marche(market: str, strategie: str = "defaut", methode: str = "blocs",
+                                _: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 23 — simulation Monte-Carlo INFORMATIVE de l'onglet Analyse (2 000 trajectoires, 60 jours de bougies
+        15 min réelles clôturées, blocs stationnaires). Jamais lue par le moteur ; calculée hors de la boucle de
+        l'API (fil séparé, un calcul à la fois), mémorisée 5 min par marché."""
+        from ..analyse import montecarlo as MC
+        from ..graphiques.magasin import Magasin
+
+        if (not re.fullmatch(r"[A-Z0-9]{1,15}-EUR", market) or strategie not in MC.PROFILS
+                or methode not in ("blocs", "regime", "iid")):
+            raise HTTPException(400, "paramètre invalide")
+        cle = (market, strategie, methode)
+        mono = time.monotonic()
+        c = mc_cache.get(cle)
+        if c and c[0] > mono:
+            return c[1]
+        async with mc_verrou:
+            mag = Magasin(os.environ.get("NELYQOR_GRAPHIQUES_DIR", "/graphiques"))
+            bougies = await asyncio.to_thread(mag.lire, market, "15m", None, MC.JOURS * 96)
+            r = await asyncio.to_thread(MC.simuler, bougies, strategie, MC.TRAJECTOIRES, methode)
+        r["market"] = market
+        r["calcule_a"] = utc_iso(int(time.time() * 1000))
+        if len(mc_cache) > 256:
+            mc_cache.clear()
+        mc_cache[cle] = (mono + 300.0, r)
+        return r
+
     courbes_cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
     demandes_faites: dict[str, float] = {}
 

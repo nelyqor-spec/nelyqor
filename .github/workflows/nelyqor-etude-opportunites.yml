@@ -1,0 +1,82 @@
+# Nelyqor Trading — PATCH 23 (détection active des opportunités) : études de LABORATOIRE sur données RÉELLES Bitvavo :
+# nouvelles stratégies et sorties (bougies 1 h), calibration de la simulation Monte-Carlo (bougies 15 min).
+# Aucune clé, aucun ordre, aucune activation.
+name: nelyqor-etude-opportunites
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - "nelyqor-trading/scripts/etude_opportunites.py"
+      - "nelyqor-trading/scripts/etude_montecarlo.py"
+      - "nelyqor-trading/backend/strategies/opportunites.py"
+      - "nelyqor-trading/backend/strategies/cycle.py"
+      - "nelyqor-trading/backend/analyse/montecarlo.py"
+      - ".github/workflows/nelyqor-etude-opportunites.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nelyqor-etude-opportunites-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: nelyqor-trading
+
+env:
+  NELYQOR_REAL_TRADING_ALLOWED: "false"
+  NELYQOR_ROLE: lab
+  TZ: UTC
+  MARCHES_1H: BTC-EUR,ETH-EUR,SOL-EUR,XRP-EUR,ADA-EUR,DOGE-EUR,LINK-EUR,AVAX-EUR,DOT-EUR,LTC-EUR,BCH-EUR,TRX-EUR,ATOM-EUR,NEAR-EUR,UNI-EUR,ETC-EUR,XLM-EUR,FIL-EUR,AAVE-EUR,ALGO-EUR
+  MARCHES_15M: BTC-EUR,ETH-EUR,SOL-EUR,XRP-EUR,ADA-EUR,DOGE-EUR,LINK-EUR,AVAX-EUR
+
+jobs:
+  strategies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13", cache: pip, cache-dependency-path: nelyqor-trading/requirements.lock}
+      - run: pip install -r requirements.lock
+      - name: Protocole (synthétique, aucune conclusion)
+        run: python scripts/etude_opportunites.py --synthetique
+      - name: Bougies 1 h publiques (1100 jours)
+        run: python scripts/download_candles.py --interval 1h --days 1100 --pause 0.05 --time-budget 2400 --markets "$MARCHES_1H"
+      - name: Stratégies et sorties (choix puis jugement chronologiques)
+        run: python scripts/etude_opportunites.py --markets "$MARCHES_1H" --out ../etude_opportunites.json | tee ../etude_opportunites.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nelyqor-etude-opportunites
+          path: |
+            etude_opportunites.json
+            etude_opportunites.txt
+          retention-days: 90
+  montecarlo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13", cache: pip, cache-dependency-path: nelyqor-trading/requirements.lock}
+      - run: pip install -r requirements.lock
+      - name: Protocole (synthétique, aucune conclusion)
+        run: python scripts/etude_montecarlo.py --synthetique --trajectoires 300
+      - name: Bougies 15 min publiques (240 jours)
+        run: python scripts/download_candles.py --interval 15m --days 240 --pause 0.05 --time-budget 1800 --markets "$MARCHES_15M"
+      - name: Calibration hors échantillon de la simulation Monte-Carlo
+        run: python scripts/etude_montecarlo.py --markets "$MARCHES_15M" --out ../etude_montecarlo.json | tee ../etude_montecarlo.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nelyqor-etude-montecarlo
+          path: |
+            etude_montecarlo.json
+            etude_montecarlo.txt
+          retention-days: 90
