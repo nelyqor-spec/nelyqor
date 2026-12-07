@@ -22,6 +22,7 @@ import json
 import os
 import re
 import time
+from collections import deque
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -42,6 +43,7 @@ from .execution.protection import ProtectionManager
 from .execution.simulator import SimulatedExchange
 from .features import indicators as ind
 from .guardian.guardian import Guardian, IntentCheck, State
+from .market_data import glissantes as GL
 from .market_data.bitvavo_rest import BitvavoError, BitvavoREST
 from .market_data.models import Candle, MarketInfo
 from .market_data.universe import (
@@ -93,6 +95,22 @@ def invariants_achat(p: Any) -> str | None:
     return None
 
 
+def stop_sous_le_marche(p: Any, best_ask: Any, last_price: Any) -> str | None:
+    """PATCH 23 (P0) — garde-fou final de TOUT achat : le stop visé doit être sous le prix VIVANT du marché (meilleure
+    offre, sinon dernier prix). La série de décision (bougies clôturées) peut être en retard sur un mouvement brutal :
+    après une chute dans la bougie en cours, un stop calculé sous la dernière clôture peut se trouver AU-DESSUS du prix
+    réel — l'achat serait revendu aussitôt par son propre stop, avec perte. Renvoie le motif du refus, ou None.
+    Renforcement seulement : n'autorise ni n'agrandit jamais un achat."""
+    stop = (p.details or {}).get("stop")
+    vivant = best_ask or last_price
+    if stop is None or not vivant:
+        return None
+    if float(stop) >= float(vivant):
+        return (f"stop visé {float(stop):.8g} non situé sous le prix actuel du marché {float(vivant):.8g} "
+                "(série de décision en retard sur le prix) : achat refusé")
+    return None
+
+
 # PATCH 19 : version des règles de décision enregistrée dans chaque instantané d'achat (traçabilité)
 VERSION_REGLES_DECISION = "patch19-1"
 # PATCH 16 (P0) : rafraîchissement horaire borné en REQUÊTES (limite publique Bitvavo : 1000 points de poids par minute,
@@ -118,6 +136,14 @@ def selection_rafraichissement(stale: list[str], deja: set[str]) -> list[str]:
     garde = set(charges) | set(nouveaux)
     return [m for m in stale if m in garde]
 BACKFILL_LIMIT = 1440
+# PATCH 23 (refonte) : requêtes de bougies 5 min au plus par cycle de décision (171 marchés suivis -> toutes relues en
+# deux cycles au pire ; une requête Bitvavo de bougies pèse 1 sur 1000 par minute)
+RAFRAICHIR_COURTES_MAX = 120
+# PATCH 23 (complément) : réactivité. Pas de nouvel achat en réévaluation immédiate dans les 10 min qui suivent une
+# exécution sur le même marché (pas d'achat-vente-rachat en rafale) ; simples changements de prix réévalués dans la
+# limite de 150 ms de calcul par seconde (les positions et les mouvements significatifs passent toujours).
+ANTI_ENCHAINEMENT_MS = 10 * 60_000
+BUDGET_REACTIF_MS = 150.0
 COMMAND_TTL_MS = 10 * 60_000  # une commande non traitée en 10 min expire (sauf pause / arrêt d'urgence)
 ALWAYS_VALID_COMMANDS = {"pause", "emergency_stop"}
 COALESCED_COMMANDS = {"set_profile", "set_filters"}  # réglages : seule la dernière demande en attente est appliquée
@@ -232,6 +258,28 @@ class Engine:
         self.markets: dict[str, MarketInfo] = {}
         self.states: dict[str, MarketState] = {}
         self.candles: dict[str, pd.DataFrame] = {}
+        # PATCH 23 (refonte) : bougies courtes CLÔTURÉES par marché (mémoire seule) -> séries horaires glissantes
+        self.cadence = settings.cadence_decision if settings.cadence_decision in ("glissante", "horaire") else "glissante"
+        self.courts: dict[str, GL.TamponCourt] = {}
+        self._series: dict[str, tuple[tuple[int, int, int], pd.DataFrame | None, dict[str, Any]]] = {}
+        # PATCH 23 (complément) : réactivité en temps réel (détection incrémentale + réévaluation immédiate)
+        from .analyse.manquees import JournalManquees
+        from .analyse.reactif import Reacteur
+        self.reactivite = settings.reactivite if settings.reactivite in ("evenementielle", "arret") else "evenementielle"
+        self.reacteur = Reacteur()
+        self._file_reactive: dict[str, dict[str, Any]] = {}
+        self._px_evalue: dict[str, float] = {}
+        self._verrou_decision = asyncio.Lock()   # cycle normal et réévaluations immédiates : jamais en même temps
+        self._formation = False                  # vrai pendant une réévaluation immédiate (bougie en formation)
+        self.lat_interne_ms: deque[float] = deque(maxlen=2000)    # réception -> début de l'évaluation
+        self.lat_evaluation_ms: deque[float] = deque(maxlen=2000)  # durée de l'évaluation
+        self.lat_reseau_ms: deque[float] = deque(maxlen=2000)      # horodatage échange -> réception (réseau + échange)
+        self.lat_ordre_ms: deque[float] = deque(maxlen=500)        # soumission -> réponse de l'exécuteur
+        self.evaluations_reactives = 0
+        self._journal_reactif: deque[dict[str, Any]] = deque(maxlen=100)
+        self.manquees = JournalManquees()          # PATCH 23 : opportunités manquées (observation seule)
+        self.requetes_courtes = 0
+        self.erreurs_courtes = 0
         sim = self.params["simulation"]
         self.fee_taker, self.fee_maker = D(sim["fee_taker"]), D(sim["fee_maker"])
         self.strategies = build_strategies(self.params)
@@ -689,6 +737,98 @@ class Engine:
             if derniere is not None and len(echecs) == len(markets) and erreur_generale(derniere):
                 raise derniere
 
+    async def refresh_courtes(self, markets: list[str], maximum: int = RAFRAICHIR_COURTES_MAX) -> None:
+        """PATCH 23 (refonte) — bougies 5 min CLÔTURÉES des marchés suivis : 1 requête complète au premier chargement
+        (1440 bougies, 120 h), puis seulement les bougies manquantes (+ 2 pour une éventuelle révision par la source).
+        Au plus `maximum` requêtes par cycle (positions détenues d'abord, puis volume). Un échec ne bloque rien : le
+        marché garde sa série précédente et, si elle devient trop ancienne, la décision revient aux bougies horaires."""
+        now = self.clock.now_ms()
+        n = 0
+        for m in markets:
+            if n >= maximum:
+                break
+            t = self.courts.get(m)
+            if t is not None and not t.a_relire(now):
+                continue
+            if self.clock.now_ms() - getattr(self, "_cmd_last_ms", 0) >= COMMANDS_DURING_LONG_WORK_MS:
+                await self._safe_commands()
+            await self._prix_pendant_long_travail()
+            limite = GL.CAPACITE if t is None else min(GL.CAPACITE, t.manquantes(now) + 2)
+            n += 1
+            self.requetes_courtes += 1
+            try:
+                rows = await self.rest.candles(m, GL.INTERVALLE, limit=limite)
+            except Exception as e:  # noqa: BLE001
+                self.erreurs_courtes += 1
+                log.warning("bougies 5 min non relues (décision sur la série précédente ou horaire)",
+                            extra={"data": {"market": m, "err": type(e).__name__}})
+                continue
+            if t is None:
+                t = self.courts[m] = GL.TamponCourt()
+            t.integrer(rows, self.clock.now_ms())
+
+    def _serie_decision(self, mk: str, df: pd.DataFrame, now: int) -> tuple[pd.DataFrame | None, dict[str, Any]]:
+        """Série de DÉCISION du marché : série horaire glissante à jour, ou None (bougies horaires seules) avec la
+        raison. Jamais de bougie en formation ; une série courte en retard de plus de 2 pas n'est pas utilisée."""
+        info: dict[str, Any] = {"cadence": self.cadence, "bougie_horaire_fin_ms": int(df.index[-1]) + INTERVAL_MS}
+        if self.cadence != "glissante":
+            info["serie"] = "horaire"
+            return None, info
+        t = self.courts.get(mk)
+        fin = t.fin_ms() if t is not None else None
+        if t is None or fin is None:
+            info.update(serie="horaire", repli="bougies 5 min pas encore chargées")
+            return None, info
+        info["ancrage_ms"] = fin
+        if fin + 2 * GL.PAS_MS <= now:
+            info.update(serie="horaire", repli=f"bougies 5 min en retard ({(now - fin) // 1000} s)")
+            return (self._serie_formation(mk, df, now, info) if self._formation else None), info
+        # série et horizons recalculés seulement quand une bougie (5 min ou horaire) change : entre deux, la décision à
+        # la minute relit la même série en mémoire (aucun recalcul, aucune requête)
+        cle = (fin, int(df.index[-1]), len(df))
+        cache = self._series.get(mk)
+        if cache is None or cache[0] != cle:
+            court = t.frame()
+            cache = (cle, GL.serie_glissante(df, court), GL.horizons(court))
+            self._series[mk] = cache
+        dfs = cache[1]
+        if dfs is None:
+            info.update(serie="horaire", repli="historique 5 min trop court")
+            return (self._serie_formation(mk, df, now, info) if self._formation else None), info
+        info.update(serie="glissante", horizons=cache[2])
+        if self._formation:
+            # réévaluation immédiate : la dernière bougie se termine MAINTENANT (en formation) ; à défaut de minutes
+            # réelles suffisantes, la série glissante clôturée est utilisée telle quelle
+            dff = self._serie_formation(mk, dfs, now, info)
+            if dff is not None:
+                return dff, info
+        return dfs, info
+
+    def _serie_formation(self, mk: str, base: pd.DataFrame, now: int, info: dict[str, Any]) -> pd.DataFrame | None:
+        """Série dont la DERNIÈRE bougie couvre l'heure qui se termine maintenant : minutes 1 min réelles du flux
+        (clôturées) + minute EN FORMATION. Les bougies précédentes sont les bougies clôturées de `base` qui se terminent
+        avant le début de cette heure (aucun recouvrement, aucune bougie future). Au moins 50 minutes réelles exigées ;
+        sinon None (la décision garde la série clôturée)."""
+        e = self.hf.marches.get(mk)
+        if e is None or not e.minutes:
+            info["formation"] = "aucune minute réelle reçue du flux"
+            return None
+        debut = now - INTERVAL_MS
+        mins = [m for m in e.minutes if m.t + 60_000 > debut and m.t <= now]
+        if len(mins) < 50:
+            info["formation"] = f"seulement {len(mins)} minutes réelles sur la dernière heure (< 50)"
+            return None
+        px = self.reacteur.marches.get(mk)
+        clo = px.px if px is not None and px.px else mins[-1].c
+        barre = pd.DataFrame({"open": [mins[0].o], "high": [max(max(m.h for m in mins), clo)],
+                              "low": [min(min(m.b for m in mins), clo)], "close": [clo],
+                              "volume": [sum(m.v for m in mins)]}, index=pd.Index([debut], dtype="int64"))
+        anc = base[base.index.to_numpy(dtype="int64") + INTERVAL_MS <= debut]
+        info.update(serie="formation", bougie_en_formation={"debut_ms": debut, "fin_ms": now, "cloturee": False,
+                                                            "minutes_reelles": len(mins),
+                                                            "minute_en_cours": mins[-1].t + 60_000 > now})
+        return pd.concat([anc[["open", "high", "low", "close", "volume"]], barre])
+
     async def refresh_fees(self) -> None:
         """Frais réels du compte (palier) : remplacent les hypothèses de configuration pour le RÉEL."""
         ex = self.real_exchange
@@ -1099,6 +1239,15 @@ class Engine:
         try:
             self.hf.etat(mk).transaction(ts, px, q, cote)
             self.hf_recus += 1
+            if self.reactivite == "evenementielle":
+                t0 = time.perf_counter()
+                recu = self.clock.now_ms()
+                ev = self.reacteur.transaction(mk, ts, px, q, recu)
+                if ts and recu >= ts:
+                    self.lat_reseau_ms.append(float(recu - ts))
+                if ev is not None:
+                    ev["_t0"] = t0
+                    self._signaler(mk, ev)
             self.baleines.transaction(mk, ts, px, q, cote)
             if self.anticipation is not None and self.evenementiel is not None and mk in self.evenementiel.surveillance:
                 self.anticipation.transaction(mk, ts, px, q, cote)
@@ -1148,6 +1297,7 @@ class Engine:
                 if ph and h.stop > 0 and ph["bid"] <= float(h.stop):
                     self._remplis_hors_cycle = True  # revue immédiate des positions par la boucle principale
                     self.reveiller()                 # V2026.12 : la boucle principale repart AUSSITÔT (≤ 1 s)
+        self.marquer_changements()           # PATCH 23 (complément) : positions et marchés dont le prix a bougé
         if self.sorties_dynamiques is not None:
             try:  # toutes les positions, toutes stratégies ; aucune vente, aucun stop modifié (observation)
                 self.sorties_dynamiques.seconde(now, suivies, photos)
@@ -2062,7 +2212,8 @@ class Engine:
         st, df = self.states.get(mk), self.candles.get(mk)
         pm = self.protect[mode]
         if st is not None:
-            p = self.decider.evaluate_exit(st.info, st, df, h) if df is not None else None
+            dfs, _ = self._serie_decision(mk, df, self.clock.now_ms()) if df is not None else (None, {})
+            p = self.decider.evaluate_exit(st.info, st, df, h, df_signal=dfs) if df is not None else None
             hz = self._horizon_de(meta.get(mk, {}), h.strategy)
             if hz is not None and p is not None and p.action != "vendre":
                 # PATCH 15 : position ouverte par une stratégie d'horizon -> invalidation et durée maximale comptées
@@ -2186,7 +2337,11 @@ class Engine:
                          "exchange_order_id IS NOT NULL", (mk,))
         return any(D(r["reserved_base"] or 0) >= need for r in rows)
 
-    async def decide(self) -> None:
+    async def decide(self, seulement: set[str] | None = None, reactif: bool = False) -> None:
+        """Cycle de décision. PATCH 23 (complément) : `seulement` = réévaluation IMMÉDIATE de quelques marchés
+        (mouvement significatif reçu du WebSocket) : mêmes règles, même garde, mêmes protections, mêmes contrôles du
+        Guardian ; seule la série de décision change (bougie d'une heure se terminant MAINTENANT, en formation,
+        signalée comme telle). Aucune publication globale (scanner, explication) n'est écrasée par une réévaluation."""
         ex = self.exec
         assert ex is not None
         mode = ex.mode
@@ -2219,7 +2374,18 @@ class Engine:
         candidats: list[dict[str, Any]] = []
         analyse_echec: dict[str, str] = {}
         for mk, st in self.states.items():
+            if seulement is not None and mk not in seulement:
+                continue
+            # PATCH 23 (refonte) : la boucle asyncio reprend la main entre deux marchés (flux WebSocket, surveillance à la
+            # seconde, vigie) : à chaque bougie 5 min, tous les marchés sont réévalués sans bloquer plusieurs secondes
+            if seulement is None:
+                await asyncio.sleep(0)
             el = check_eligibility(st, self.limits, now, self.s.quote_currency, self.clock_skew_ms)
+            if reactif and el.eligible:
+                frein = self._frein_enchainement(mode, mk, now)
+                if frein:
+                    el.eligible = False
+                    el.reasons.append(frein)
             ws = self.ws_feed.status(mk, st.best_bid, st.best_ask, now) if self.ws_feed is not None else None
             if ws in WS_BLOCKING:  # carnet WS désynchronisé, incohérent avec le REST, ou échange en retard (phase 8)
                 el.eligible = False
@@ -2246,9 +2412,15 @@ class Engine:
                     # exposition ENGAGÉE pour le dimensionnement : positions du journal + achats encore en attente
                     # (phase 6 ; l'exécuteur refait ce calcul de façon atomique au contrôle)
                     committed = self._exposure(mode, px) + ex.pending_buy_quote()
+                    t_mk = time.perf_counter()
+                    dfs, serie = self._serie_decision(mk, df, now)   # PATCH 23 (refonte) : série de décision
                     props = self.decider.evaluate_entry(st.info, st, df, equity, cash, committed, held.get(mk), depth,
                                                         held_returns=held_rets, profil=profil, filtres=filtres,
-                                                        seuil_t=seuil_t, dernier_achat=derniers_achats.get(mk))
+                                                        seuil_t=seuil_t, dernier_achat=derniers_achats.get(mk),
+                                                        df_signal=dfs)
+                    serie["duree_calcul_ms"] = round((time.perf_counter() - t_mk) * 1000, 2)
+                    dfd = dfs if dfs is not None else df
+                    row["serie_decision"] = serie.get("serie")
                     pil = self._piliers(mk, df, rt_cost)
                     if pil.get("disponible"):
                         row["piliers"] = {k: pil[k]["lecture"] for k in ("technique", "statistique", "historique")}
@@ -2260,7 +2432,18 @@ class Engine:
                                                                    "label": "estimation non calibrée"})
                         ent = {"market": mk, "strategy": p.strategy, "action": p.action, "accepted": False,
                                "reasons": list(p.reasons), "risk": p.risk, "edge": p.edge, "confidence": p.confidence,
-                               "objectifs": p.details.get("objectifs")}
+                               "objectifs": p.details.get("objectifs"),
+                               # PATCH 23 : contexte CONNU à la décision, pour le suivi expérimental des refus
+                               "bougie_ms": int(dfd.index[-1]), "prix_achat": float(st.best_ask or 0) or None,
+                               "prix_vente": float(st.best_bid or 0) or None,
+                               "indicateurs": {k: v for k, v in p.details.items()
+                                               if isinstance(v, (int, float, str)) or v is None},
+                               # PATCH 23 (refonte) : journal de décision (heure exacte, horizons, âge des données)
+                               "decision_ms": now, "serie": serie,
+                               "age_donnees_s": round((now - int(serie.get("ancrage_ms") or
+                                                                 serie["bougie_horaire_fin_ms"])) / 1000, 1)}
+                        p.details["serie_decision"] = {k: v for k, v in serie.items() if k != "horizons"}
+                        p.details["horizons_courts"] = serie.get("horizons")
                         entrees.append(ent)
                         if p.action != "acheter":
                             if p.strategy != "-":
@@ -2271,7 +2454,7 @@ class Engine:
                         # PATCH 16 (P0) : aucun ordre ici. Toutes les opportunités du cycle sont d'abord évaluées, puis
                         # CLASSÉES (ci-dessous) : la trésorerie va aux meilleures, plus à l'ordre alphabétique de la cote.
                         candidats.append({"market": mk, "st": st, "p": p, "ent": ent, "cash_eval": cash,
-                                          "args": (st.info, st, df, depth, held_rets)})
+                                          "args": (st.info, st, df, depth, held_rets, dfs)})
                 except Exception as e:  # noqa: BLE001
                     # PATCH 18 (P0) : une analyse en échec sur UN marché (donnée dégénérée, calcul impossible) annulait tout
                     # le cycle de décision : aucun achat sur aucun marché. Ce marché est refusé, motif publié ; les autres
@@ -2313,11 +2496,12 @@ class Engine:
             ent["rang"] = rang
             if cash < c["cash_eval"]:
                 # trésorerie déjà engagée par une opportunité mieux classée : montant RECALCULÉ sur ce qui reste
-                info, st_, df_, depth_, held_rets_ = c["args"]
+                info, st_, df_, depth_, held_rets_, dfs_ = c["args"]
                 committed = self._exposure(mode, px) + ex.pending_buy_quote()
                 nouv = [q for q in self.decider.evaluate_entry(
                     info, st_, df_, equity, cash, committed, held.get(mk), depth_, held_returns=held_rets_, profil=profil,
-                    filtres=filtres, seuil_t=seuil_t, dernier_achat=derniers_achats.get(mk)) if q.strategy == p.strategy]
+                    filtres=filtres, seuil_t=seuil_t, dernier_achat=derniers_achats.get(mk), df_signal=dfs_)
+                    if q.strategy == p.strategy]
                 if not nouv or nouv[0].action != "acheter":
                     motifs = (nouv[0].reasons if nouv else []) + [f"classée {rang}e : trésorerie engagée par de meilleures "
                                                               "opportunités de ce cycle"]
@@ -2326,7 +2510,7 @@ class Engine:
                     continue
                 nouv[0].details["rang_classement"] = rang
                 p = nouv[0]
-            incoherence = invariants_achat(p)
+            incoherence = invariants_achat(p) or stop_sous_le_marche(p, st.best_ask, st.last_price)
             if incoherence:
                 # PATCH 19 (P0) : garde-fou final — une proposition qui ne respecte pas les invariants de décision
                 # (espérance > 0, t ≥ seuil, perte au stop dans le budget) n'est JAMAIS soumise, quelle qu'en soit la cause
@@ -2363,7 +2547,11 @@ class Engine:
                                amount=(p.amount_quote / p.limit_price) if p.order_type == "limit" and p.limit_price else None,
                                price=p.limit_price, post_only=p.post_only, strategy=p.strategy, check=chk,
                                purpose="entree")
+            t_ordre = time.perf_counter()
             r = await ex.submit(req, cash)
+            self.lat_ordre_ms.append((time.perf_counter() - t_ordre) * 1000)   # latence d'exécution (hors réseau marché)
+            if reactif:
+                p.details["reevaluation_immediate"] = True
             self._record_decision(mode, p, r.accepted, p.reasons + r.reasons, False, r.intent_id)
             ent["accepted"], ent["reasons"] = bool(r.accepted), list(p.reasons + r.reasons)
             if r.accepted:
@@ -2373,6 +2561,13 @@ class Engine:
                 cash -= p.amount_quote
                 auth_spent += p.amount_quote
         self._kv_set(f"position_meta_{mode}", meta, mode)
+        if seulement is not None:
+            self._derniere_reevaluation = {"entrees": entrees, "scanner": scanner}
+            if any(e.get("accepted") for e in entrees):
+                self._remplis_hors_cycle = True   # protection posée et relue par la boucle principale, aussitôt
+                self.reveiller()
+            return
+        self._journal_cadence(mode, now, entrees, scanner)
         self.db.kv_set("scanner", {"ts": now, "rows": scanner}, now)
         self.erreurs_isolees["analyse"] = analyse_echec
         self.cycles_decision += 1
@@ -2380,6 +2575,226 @@ class Engine:
         self.duree_decide_ms = int((time.monotonic() - t_decide) * 1000)
         self.last_decision_ms = now
         self._publish_explanation(mode, now, scanner, entrees, equity, px)
+
+    # ------------------------------------------------------------ PATCH 23 (complément) : réactivité en temps réel
+    def _signaler(self, mk: str, ev: dict[str, Any]) -> None:
+        """Marché à réévaluer tout de suite. La première réception en attente est conservée (latence mesurée depuis
+        elle) ; le consommateur est réveillé immédiatement."""
+        if mk not in self.states:
+            return
+        old = self._file_reactive.get(mk)
+        if old is None or ev.get("priorite", 1) < old.get("priorite", 1):
+            self._file_reactive[mk] = {**ev, "_t0": (old or ev).get("_t0", ev.get("_t0"))}
+        ev_r = getattr(self, "_reveil_reactif", None)
+        if ev_r is not None:
+            ev_r.set()
+
+    def _frein_enchainement(self, mode: str, mk: str, now: int) -> str | None:
+        """Anti-enchaînement (réévaluations immédiates) : aucun nouvel achat sur un marché ayant un achat en attente
+        ou une exécution (achat OU vente) depuis moins de ANTI_ENCHAINEMENT_MS. Le cycle normal garde ses règles."""
+        r = self.db.one("SELECT COUNT(*) n FROM intents WHERE mode=? AND market=? AND side='buy' AND status IN "
+                        "('PENDING','SUBMITTING','UNKNOWN','new','partiallyFilled')", (mode, mk))
+        if r and int(r["n"]):
+            return "réévaluation immédiate : un achat est déjà en attente sur ce marché"
+        r = self.db.one("SELECT MAX(ts) t FROM fills WHERE mode=? AND market=?", (mode, mk))
+        if r and r["t"] is not None and now - int(r["t"]) < ANTI_ENCHAINEMENT_MS:
+            return (f"réévaluation immédiate : dernière exécution il y a {(now - int(r['t'])) // 1000} s "
+                    f"(< {ANTI_ENCHAINEMENT_MS // 60_000} min) : pas d'enchaînement d'ordres")
+        return None
+
+    def marquer_changements(self) -> None:
+        """Chaque seconde : positions détenues dont le prix a bougé -> réévaluées (priorité) ; autres marchés du flux
+        dont le prix a bougé -> réévalués dans la limite du budget de calcul (BUDGET_REACTIF_MS par seconde)."""
+        if self.reactivite != "evenementielle":
+            return
+        detenues = set(self.held_positions(self.exec.mode)) if self.exec is not None else set()
+        for mk, e in self.reacteur.marches.items():
+            if e.px is None or self._px_evalue.get(mk) == e.px or mk in self._file_reactive:
+                continue
+            self._signaler(mk, {"market": mk, "motif": "position détenue : prix modifié" if mk in detenues
+                                else "prix modifié", "priorite": 0 if mk in detenues else 2,
+                                "_t0": time.perf_counter(), "recu_ms": self.clock.now_ms()})
+
+    async def traiter_reactif(self, budget_ms: float = 0.0) -> int:
+        """Réévalue les marchés signalés : positions détenues d'abord, puis mouvements significatifs, puis simples
+        changements de prix (ceux-ci dans la limite de `budget_ms` de calcul, le reste attend la seconde suivante).
+        Renvoie le nombre de marchés évalués."""
+        if not self._file_reactive or self.exec is None or self.guardian.state not in (State.SIMULATION, State.REAL):
+            return 0
+        budget = budget_ms or BUDGET_REACTIF_MS
+        t_debut = time.perf_counter()
+        n = 0
+        ordre = sorted(self._file_reactive.values(), key=lambda x: (x.get("priorite", 1), x.get("_t0", 0)))
+        for ev in ordre:
+            mk = ev["market"]
+            if ev.get("priorite", 1) >= 2 and (time.perf_counter() - t_debut) * 1000 >= budget:
+                break                                       # changements simples : budget atteint, suite à la seconde
+            self._file_reactive.pop(mk, None)
+            async with self._verrou_decision:
+                t0 = time.perf_counter()
+                if ev.get("_t0"):
+                    self.lat_interne_ms.append((t0 - ev["_t0"]) * 1000)
+                try:
+                    res = await self._reevaluer(mk, ev)
+                except Exception as e:  # noqa: BLE001 — une réévaluation en échec n'arrête rien (cycle normal intact)
+                    log.warning("réévaluation immédiate en échec", extra={"data": {"market": mk, "err": type(e).__name__}})
+                    res = {"resultat": f"échec ({type(e).__name__})"}
+                duree = (time.perf_counter() - t0) * 1000
+            self.lat_evaluation_ms.append(duree)
+            self.evaluations_reactives += 1
+            st = self.reacteur.marches.get(mk)
+            if st is not None and st.px:
+                self._px_evalue[mk] = st.px
+            n += 1
+            if ev.get("sens") == "hausse" and not str(res.get("resultat", "")).startswith(("position", "vente")):
+                self.manquees.ouvrir(ev, res, self.clock.now_ms(),
+                                     round((t0 - ev["_t0"]) * 1000, 2) if ev.get("_t0") else None)
+            if ev.get("priorite", 1) < 2 or res.get("resultat") != "aucun signal":
+                self._journal_reactif.append({
+                    "ts": self.clock.now_ms(), "marche": mk, "motif": ev.get("motif"), "sens": ev.get("sens"),
+                    "variation_10s": ev.get("variation_10s"), "spread_bps": ev.get("spread_bps"),
+                    "latence_interne_ms": round((t0 - ev["_t0"]) * 1000, 2) if ev.get("_t0") else None,
+                    "duree_evaluation_ms": round(duree, 2), **res})
+        return n
+
+    async def _reevaluer(self, mk: str, ev: dict[str, Any]) -> dict[str, Any]:
+        ex = self.exec
+        assert ex is not None
+        mode = ex.mode
+        now = self.clock.now_ms()
+        st, df = self.states.get(mk), self.candles.get(mk)
+        if st is None or df is None:
+            return {"resultat": "historique horaire absent : pas de décision"}
+        self._prix_depuis_flux(mk, st)
+        self._formation = True
+        try:
+            held = self.held_positions(mode)
+            if mk in held:
+                h = held[mk]
+                dfs, serie = self._serie_decision(mk, df, now)
+                p = self.decider.evaluate_exit(st.info, st, df, h, df_signal=dfs)
+                if p.action != "vendre":
+                    return {"resultat": "position conservée", "raisons": p.reasons[-2:], "serie": serie.get("serie")}
+                led = self._ledger(mode)
+                equity = led.value_eur(self.prices_eur())
+                cash = led.s.cash.get("EUR", ZERO)
+                status, accepted, reasons = await self._protective_exit(ex, mk, st, h.strategy, "sortie", equity,
+                                                                        cash, h.stop)
+                p.details["reevaluation_immediate"] = True
+                self._record_decision(mode, p, accepted, p.reasons + reasons, False,
+                                      self._derniere_intention_sortie.pop((mode, mk), None))
+                self._remplis_hors_cycle = True    # état des protections et fiche relus par la boucle principale
+                self.reveiller()
+                return {"resultat": "vente acceptée" if accepted else "vente refusée",
+                        "raisons": (p.reasons + reasons)[-3:], "serie": serie.get("serie")}
+            await self.decide(seulement={mk}, reactif=True)
+            r = getattr(self, "_derniere_reevaluation", {}) or {}
+            ents = [e for e in r.get("entrees", []) if e.get("strategy") not in (None, "-")]
+            row: dict[str, Any] = next((x for x in r.get("scanner", []) if x["market"] == mk), {})
+            if any(e.get("accepted") for e in ents):
+                return {"resultat": "achat accepté", "serie": row.get("serie_decision"),
+                        "raisons": next(e["reasons"] for e in ents if e.get("accepted"))[-3:]}
+            if not row.get("eligible", True):
+                return {"resultat": "non éligible", "raisons": list(row.get("reasons") or [])[-2:]}
+            if ents:
+                return {"resultat": "signal refusé", "serie": row.get("serie_decision"),
+                        "raisons": list(ents[0].get("reasons") or [])[-2:]}
+            return {"resultat": "aucun signal", "serie": row.get("serie_decision")}
+        finally:
+            self._formation = False
+
+    def _prix_depuis_flux(self, mk: str, st: MarketState) -> None:
+        """Meilleurs prix du carnet WebSocket (synchronisé) pour la réévaluation immédiate ; sinon ceux du dernier
+        relevé REST (le Guardian refuse de toute façon une donnée périmée)."""
+        feed = self.ws_feed
+        if feed is None or mk not in feed.markets:
+            return
+        mf = feed.markets[mk]
+        if mf.resync_pending or not mf.last_received_ms:
+            return
+        if feed.status(mk, st.best_bid, st.best_ask, self.clock.now_ms()) in WS_BLOCKING:
+            return
+        b, a = mf.book.best_bid(), mf.book.best_ask()
+        if b and a and b < a:
+            st.best_bid, st.best_ask = b, a
+            # carnet WebSocket synchronisé : réception et horodatage de l'échange RÉELS de cette mise à jour (le contrôle
+            # de fraîcheur du Guardian s'applique tel quel)
+            st.ts_received_ms = max(st.ts_received_ms, mf.last_received_ms)
+            if mf.last_exchange_ms:
+                st.ts_market_ms = max(st.ts_market_ms, mf.last_exchange_ms)
+
+    def publier_reactivite(self) -> None:
+        from .analyse.reactif import quantile as qt
+
+        def stats(x: deque[float]) -> dict[str, Any]:
+            v = list(x)
+            med, p95, p99 = qt(v, 0.5), qt(v, 0.95), qt(v, 0.99)
+            return {"n": len(v), "mediane": round(med, 2) if med is not None else None,
+                    "p95": round(p95, 2) if p95 is not None else None,
+                    "p99": round(p99, 2) if p99 is not None else None, "max": round(max(v), 2) if v else None}
+        now = self.clock.now_ms()
+        self.manquees.mettre_a_jour({mk: e.px for mk, e in self.reacteur.marches.items() if e.px}, now)
+        self.db.kv_set("opportunites_manquees", {"ts": now, **self.manquees.resume()}, now)
+        self.db.kv_set("reactivite", {
+            "ts": self.clock.now_ms(), "mode": self.reactivite, "transactions_recues": self.reacteur.transactions,
+            "declenchements": self.reacteur.declenchements, "evaluations": self.evaluations_reactives,
+            "en_attente": len(self._file_reactive),
+            "latence_interne_ms": stats(self.lat_interne_ms), "duree_evaluation_ms": stats(self.lat_evaluation_ms),
+            "latence_reseau_ms": stats(self.lat_reseau_ms), "latence_ordre_ms": stats(self.lat_ordre_ms),
+            "objectifs": {"latence_interne_mediane_ms": 250, "latence_interne_p95_ms": 1000},
+            "journal": list(self._journal_reactif)[-50:]}, self.clock.now_ms())
+
+    async def boucle_reactive(self) -> None:  # pragma: no cover - boucle de production
+        """Consommateur : réveillé à chaque marché signalé (au plus tard chaque seconde)."""
+        self._reveil_reactif = asyncio.Event()
+        dernier_pub = 0
+        while True:
+            try:
+                await asyncio.wait_for(self._reveil_reactif.wait(), timeout=1.0)
+            except TimeoutError:
+                pass
+            self._reveil_reactif.clear()
+            try:
+                await self.traiter_reactif()
+                if self.clock.now_ms() - dernier_pub >= 5000:
+                    dernier_pub = self.clock.now_ms()
+                    self.publier_reactivite()
+            except Exception as e:  # noqa: BLE001
+                log.warning("réactivité : passage ignoré", extra={"data": {"err": type(e).__name__}})
+
+    def _journal_cadence(self, mode: str, now: int, entrees: list[dict[str, Any]], scanner: list[dict[str, Any]]) -> None:
+        """PATCH 23 (refonte) — PREUVE de la cadence : à chaque cycle, minute de la décision, série utilisée (glissante
+        ou horaire), signaux évalués, achats acceptés, avec répartition par minute de l'heure (0 à 59). Un moteur
+        synchronisé sur l'heure pleine n'aurait de signaux nouveaux et d'achats qu'à la minute 0–2 ; ici chaque minute
+        où une bougie 5 min se clôture peut porter une décision. Borné (200 dernières décisions détaillées)."""
+        cle = f"journal_cadence_{mode}"
+        j = self.db.kv_get(cle) or {}
+        j.setdefault("debut_ms", now)
+        minute = int(now // 60_000 % 60)
+        par_min = j.setdefault("cycles_par_minute", [0] * 60)
+        par_min[minute] += 1
+        signaux = [e for e in entrees if e.get("strategy") not in (None, "-")]
+        sig_min = j.setdefault("signaux_par_minute", [0] * 60)
+        sig_min[minute] += len(signaux)
+        ach_min = j.setdefault("achats_par_minute", [0] * 60)
+        achats = [e for e in entrees if e.get("accepted")]
+        ach_min[minute] += len(achats)
+        series = [r.get("serie_decision") for r in scanner if r.get("serie_decision")]
+        j["dernier_cycle"] = {"ts": now, "minute": minute, "cadence": self.cadence,
+                              "marches_series_glissantes": series.count("glissante"),
+                              "marches_series_horaires": series.count("horaire"),
+                              "signaux": len(signaux), "achats": len(achats),
+                              "requetes_5m_cumul": self.requetes_courtes, "erreurs_5m_cumul": self.erreurs_courtes}
+        det = j.setdefault("decisions", [])
+        for e in signaux:
+            sr = e.get("serie") or {}
+            det.append({"ts": now, "marche": e["market"], "strategie": e["strategy"], "action": e["action"],
+                        "acceptee": bool(e.get("accepted")), "prix_achat": e.get("prix_achat"),
+                        "serie": sr.get("serie"), "ancrage_ms": sr.get("ancrage_ms"), "repli": sr.get("repli"),
+                        "horizons": sr.get("horizons"), "age_donnees_s": e.get("age_donnees_s"),
+                        "duree_calcul_ms": sr.get("duree_calcul_ms"), "raisons": list(e.get("reasons") or [])[-3:]})
+        j["decisions"] = det[-200:]
+        self.db.kv_set(cle, j, now)
 
     # ------------------------------------------------------------ PATCH 15 : horizons intégrés (observation)
     def _obs(self) -> Any:
@@ -2489,6 +2904,20 @@ class Engine:
             log.warning("piliers indisponibles", extra={"data": {"market": mk, "err": type(e).__name__}})
             return {"disponible": False, "raison": "analyse indisponible"}
 
+    def _suivre_refus(self, now: int, entrees: list[dict[str, Any]]) -> None:
+        """PATCH 23 — suivi EXPÉRIMENTAL des signaux refusés (observation seule : aucun effet sur les décisions)."""
+        try:
+            from .analyse import refus_suivi as RS
+
+            etat = self.db.kv_get("suivi_refus_simulation", None) or RS.nouvel_etat()
+            RS.enregistrer(etat, now, entrees, float(self.fee_taker))
+            prix = {mk: float(st.best_bid) for mk, st in self.states.items() if st.best_bid}
+            RS.observer(etat, now, prix)
+            etat["resume"] = RS.resume(etat)
+            self.db.kv_set("suivi_refus_simulation", etat, now)
+        except Exception:  # noqa: BLE001 — une observation en échec n'interrompt jamais le cycle
+            log.exception("suivi des refus en échec")
+
     def _publish_explanation(self, mode: str, now: int, scanner: list[dict[str, Any]], entrees: list[dict[str, Any]],
                              equity: Decimal, px: dict[str, Decimal]) -> None:
         """Explication du cycle (backend/analyse/explication.py) + piliers détaillés, publiés pour l'API. Ne lève jamais."""
@@ -2502,8 +2931,22 @@ class Engine:
                         sorties=self._exits.get(mode, []), equity=float(equity),
                         exposition=float(self._exposure(mode, px)), n_positions=len(self.held_positions(mode)),
                         filtres=sorted(self.db.kv_get("filtres_actifs_simulation", []) or []) if mode == "simulation"
-                        else [], decision_every_ms=60_000, suspendu=self.writes_suspended)
+                        else [], decision_every_ms=60_000, suspendu=self.writes_suspended,
+                        cadence=self.cadence, pas_ms=GL.PAS_MS)
+            # PATCH 23 : seuil statistique EFFECTIF = max(k du profil, seuil corrigé des tests multiples). Le k du profil
+            # (1 en agressif) ne l'abaisse jamais : avec des centaines de marchés, c'est le seuil corrigé qui s'applique.
+            from .strategies.cycle import seuil_tests_multiples
+            n_hyp = max(1, len(self.decider.strategies) * len(self.states))
+            corrige = float(seuil_tests_multiples(n_hyp))
+            exp["seuil_statistique"] = {
+                "k_profil": float(prof.incertitude_k), "seuil_corrige": round(corrige, 3),
+                "effectif": round(max(float(prof.incertitude_k), corrige), 3), "hypotheses": n_hyp,
+                "strategies": len(self.decider.strategies), "marches_surveilles": len(self.states),
+                "note": "seuil t effectif = max(k du profil, seuil corrigé des tests multiples sur stratégies × marchés "
+                        "surveillés, α = 10 %) ; le profil règle la taille et le risque, jamais l'exigence statistique"}
             self.db.kv_set("robot_explication", exp, now)
+            if mode == "simulation":
+                self._suivre_refus(now, entrees)
             keep = {r["market"] for r in scanner}
             self.db.kv_set("piliers", {"ts": now, "marches": {m: v[1] for m, v in self._piliers_cache.items()
                                                                if m in keep}}, now)
@@ -2997,7 +3440,8 @@ class Engine:
             # PATCH 6 : un ordre limité (ou une partie) vient d'être exécuté (et relu dans le journal) entre deux cycles de décision : la
             # position est protégée (ou signalée non protégeable) IMMÉDIATEMENT, sans attendre jusqu'à 60 s
             self._remplis_hors_cycle = False
-            await self.manage_positions(self.exec)
+            async with self._verrou_decision:
+                await self.manage_positions(self.exec)
         if self.real_exec is not None and now - self.last_fee_refresh_ms > 3_600_000:
             await self.refresh_fees()
         if now - self.last_decision_ms >= 60_000 and self.writes_suspended:
@@ -3025,10 +3469,15 @@ class Engine:
                      int(self.candles[m].index[-1]) + 2 * INTERVAL_MS <= now]
             if stale:
                 await self.refresh_candles(selection_rafraichissement(stale, self._backfilled))
-            for ex in self.execs():
-                await self.manage_positions(ex)
-            self._achats_du_cycle = 0
-            await self.decide()
+            if self.cadence == "glissante":
+                # PATCH 23 (refonte) : bougies 5 min clôturées des marchés dont l'historique horaire est chargé ; la
+                # décision qui suit lit la série glissante la plus récente (plus d'attente de l'heure pleine)
+                await self.refresh_courtes([m for m in wanted if m in self.candles])
+            async with self._verrou_decision:   # PATCH 23 (complément) : jamais en même temps qu'une réévaluation
+                for ex in self.execs():
+                    await self.manage_positions(ex)
+                self._achats_du_cycle = 0
+                await self.decide()
             self.maj_surveillance()          # PATCH 14 : nouvelles cotations et annonces -> surveillance renforcée
             self.sauver_evenementiel()
             self.sauver_apprentissage()
@@ -3110,6 +3559,7 @@ async def main() -> None:  # pragma: no cover - point d'entrée de production
         eng.update_ws_markets(force=True)
         eng.ws_feed.on_trade = eng.hf_transaction  # PATCH 14 : transactions publiques -> analyse haute fréquence
         asyncio.create_task(eng.boucle_haute_frequence())  # noqa: RUF006 — analyse chaque seconde (calcul seulement)
+        asyncio.create_task(eng.boucle_reactive())  # noqa: RUF006 — PATCH 23 : réévaluation immédiate sur événement
         asyncio.create_task(eng.ws_feed.run_forever())  # noqa: RUF006
     eng.on_frozen = lambda: os._exit(70)  # Docker relance le conteneur (restart: unless-stopped)
     asyncio.create_task(eng.vigil())  # noqa: RUF006 — arrêt d'urgence SSH et battement de cœur, boucle bloquée ou non

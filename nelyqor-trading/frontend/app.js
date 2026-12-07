@@ -1,14 +1,14 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261208-23";
-import { ICON, LOGO } from "./icons.js?v=20261208-23";
-import { signCommand } from "./sig.js?v=20261208-23";
-import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261208-23";
-import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261208-23";
-import { DUREE_PERIODE, PERIODES_COURBE, courbe as courbePrix, fenetre, fusionBougies, fusionTransactions } from "./courbe.js?v=20261208-23";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios, objectifPrix } from "./position.js?v=20261208-23";
-import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261208-23";
-import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261208-23";
+import { DEMO } from "./demo.js?v=20261210-24";
+import { ICON, LOGO } from "./icons.js?v=20261210-24";
+import { signCommand } from "./sig.js?v=20261210-24";
+import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261210-24";
+import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261210-24";
+import { DUREE_PERIODE, PERIODES_COURBE, courbe as courbePrix, fenetre, fusionBougies, fusionTransactions } from "./courbe.js?v=20261210-24";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios, objectifPrix } from "./position.js?v=20261210-24";
+import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261210-24";
+import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261210-24";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -321,6 +321,29 @@ function htmlCourbe(px, d, u, petit = false) {
 }
 // Liaison : courbe + flux en direct (transactions ou bougies clôturées + dernier prix), fenêtre glissante,
 // « Dernière donnée » à la seconde. Un seul flux WebSocket par écran (partagé, fermé quand l'écran change).
+// PATCH 23 — marqueurs des exécutions réelles (achat vert, vente rouge) : chargés une fois par marché, en arrière-plan
+function marqueursDe(m) {
+  const c = (ui.marq || {})[m];
+  if (c === undefined) {
+    ui.marq = ui.marq || {}; ui.marq[m] = null;
+    api(`/api/marqueurs/${encodeURIComponent(m)}`).then((r) => {
+      ui.marq[m] = r.marqueurs || [];
+      if (ui.marq[m].length && ui.courbe && ui.courbe.cle && ui.courbe.cle.startsWith(`${m}|`)) { dernierHtml = ""; render(); }
+    }).catch(() => { ui.marq[m] = []; });
+    return [];
+  }
+  return c || [];
+}
+function marqueurProche(l, t, tol) {
+  let best = null;
+  for (const x of l || []) { const d = Math.abs(x.t - t); if (d <= tol && (!best || d < Math.abs(best.t - t))) best = x; }
+  return best;
+}
+function marqueurTexte(x) {
+  const achat = x.sens === "achat";
+  const res = x.resultat_eur !== null && x.resultat_eur !== undefined ? ` · résultat <span class="${cls(x.resultat_eur)}">${eur(x.resultat_eur)}${x.rendement !== null && x.rendement !== undefined ? ` (${spct(x.rendement)})` : ""}</span>` : "";
+  return `<span class="${achat ? "good" : "bad"}">${achat ? "▲ Achat" : "▼ Vente"}</span> ${prixFmt(x.prix)} · ${esc(dateHeure(x.t))} · ${esc(nomStrategie(x.strategie))}${res}`;
+}
 function lierCourbe(px, m, u, d, niveaux, ecran) {
   if (ui.courbe) { ui.courbe.h.detruire(); ui.courbe = null; }
   document.querySelectorAll("[data-gper]").forEach((b) => { b.onclick = () => {
@@ -336,11 +359,12 @@ function lierCourbe(px, m, u, d, niveaux, ecran) {
   const tip = $(`#${px}-tip`), duree = DUREE_PERIODE[u];
   const etat = { pts: d.points.map((p) => [Number(p[0]), Number(p[1])]), queue: d.queue, dernierTx: d.points.length ? d.points[d.points.length - 1][0] : 0, recu: d.dernier_ms || 0 };
   const debut = () => (duree ? Date.now() - duree : d.debut_ms);
-  const vue = () => ({ points: duree ? fenetre(etat.pts, debut()) : etat.pts, queue: etat.queue, debut: debut(), fin: duree ? Date.now() : Math.max(Date.now(), d.fin_ms), trace: d.trace, niveaux,
+  const vue = () => ({ points: duree ? fenetre(etat.pts, debut()) : etat.pts, queue: etat.queue, debut: debut(), fin: duree ? Date.now() : Math.max(Date.now(), d.fin_ms), trace: d.trace, niveaux, marqueurs: marqueursDe(m),
     prolonger: d.trace === "escalier" && !!(ui.flux && ui.flux.h.vivant() && ui.flux.etat !== "hors_ligne") });
   const h = courbePrix(cv, vue(), { prixFmt, heureFmt: (t) => (duree && duree <= 9e5 ? hms(t) : dateHeure(t)),
     lecture: (p) => {
-      if (p) { const v = varTexte(vue().points[0][1], p[1]); tip.innerHTML = `<b>${prixFmt(p[1])}</b> · ${esc(duree && duree <= 9e5 ? hms(p[0]) : dateHeure(p[0]))} · <span class="${v.cls}">${esc(v.txt)}</span>`; }
+      if (p) { const v = varTexte(vue().points[0][1], p[1]); const v0 = vue(), mq = marqueurProche(v0.marqueurs, p[0], (v0.fin - v0.debut) * 0.015);
+        tip.innerHTML = `<b>${prixFmt(p[1])}</b> · ${esc(duree && duree <= 9e5 ? hms(p[0]) : dateHeure(p[0]))} · <span class="${v.cls}">${esc(v.txt)}</span>${mq ? `<br>${marqueurTexte(mq)}` : ""}`; }
       else tip.textContent = "Glissez le doigt sur la courbe pour lire le prix exact et l'heure.";
     } });
   const entete = () => {
@@ -379,6 +403,89 @@ function niveauxSR() {
   if (!n || !ui.gSRon) return [];
   return [...(n.supports || []).map((x) => ({ prix: Number(x.prix), libelle: "Support", couleur: "#0ea5e9" })),
     ...(n.resistances || []).map((x) => ({ prix: Number(x.prix), libelle: "Résistance", couleur: "#f59e0b" }))];
+}
+// PATCH 23 — simulation Monte-Carlo (INFORMATIVE : jamais utilisée par le moteur), calculée à la demande
+function mcCarte(m, strat) {
+  const st = (ui.mc || {})[m];
+  const tete = `<div class="card-t">${ICON.layers}<span class="grow"><b>Simulation Monte-Carlo</b> <span class="pill sim">informative</span></span></div>`;
+  if (!st || st.etat === "attente") return `<div class="card mc" id="mc-card">${tete}
+    <p class="mute">2 000 trajectoires possibles du prix, recollées par blocs à partir des 60 derniers jours réels (bougies 15 min). Objectif et stop de la stratégie « ${esc(nomStrategie(strat))} ».</p>
+    <button type="button" class="btn ghost" id="mc-go" data-mc="${esc(m)}" data-mcs="${esc(strat)}" ${st ? "disabled" : ""}>${st ? "⏳ Calcul en cours…" : "Lancer la simulation"}</button></div>`;
+  const d = st.d;
+  if (!d || !d.disponible) return `<div class="card mc" id="mc-card">${tete}<p class="mute">Simulation indisponible : ${esc((d && d.raison) || st.erreur || "données insuffisantes")}.</p></div>`;
+  const W = 320, H = 150, tr = d.traces || [];
+  const tous = tr.flatMap((x) => x.points);
+  const lo = Math.min(d.stop_relatif, ...tous), hi = Math.max(d.objectif_relatif, ...tous), n = Math.max(1, ...tr.map((x) => x.points.length)) - 1;
+  const y = (v) => (H - 6 - ((v - lo) / ((hi - lo) || 1)) * (H - 12)).toFixed(1), x = (i) => ((i / n) * W).toFixed(1);
+  const coul = { vert: "var(--good)", rouge: "var(--bad)", bleu: "#4a8bdf" };
+  const svg = `<svg class="mc-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Échantillon de ${tr.length} trajectoires simulées sur 24 h">
+    ${tr.map((t) => `<polyline fill="none" stroke="${coul[t.issue]}" stroke-opacity=".45" stroke-width="1" points="${t.points.map((v, i) => `${x(i)},${y(v)}`).join(" ")}"/>`).join("")}
+    <line x1="0" x2="${W}" y1="${y(d.objectif_relatif)}" y2="${y(d.objectif_relatif)}" stroke="var(--good)" stroke-dasharray="4 3"/>
+    <line x1="0" x2="${W}" y1="${y(d.stop_relatif)}" y2="${y(d.stop_relatif)}" stroke="var(--bad)" stroke-dasharray="4 3"/>
+    <line x1="0" x2="${W}" y1="${y(0)}" y2="${y(0)}" stroke="currentColor" stroke-opacity=".3"/></svg>`;
+  const p = (v) => `${(v * 100).toFixed(1).replace(".", ",")} %`;
+  const lignes = Object.entries(d.horizons || {}).map(([h, v]) => `<div class="mc-row"><span>${esc(h)}</span>
+    <span class="mc-barre" aria-hidden="true"><i style="width:${(v.vert * 100).toFixed(1)}%;background:var(--good)"></i><i style="width:${(v.rouge * 100).toFixed(1)}%;background:var(--bad)"></i><i style="width:${(v.bleu * 100).toFixed(1)}%;background:#4a8bdf"></i></span>
+    <b class="good">${p(v.vert)}</b><b class="bad">${p(v.rouge)}</b><b style="color:#4a8bdf">${p(v.bleu)}</b></div>`).join("");
+  return `<div class="card mc" id="mc-card">${tete}
+    <p class="mute">${esc(d.trajectoires)} trajectoires · ${esc(d.methode)} · objectif ${p(d.objectif_relatif)} (net de frais) · stop ${p(d.stop_relatif)} · calculé ${esc(paris(Date.parse(d.calcule_a) || Date.now()))}</p>
+    ${svg}<p class="mute">Échantillon de ${tr.length} trajectoires sur 24 h : <b class="good">vert</b> = objectif atteint en premier, <b class="bad">rouge</b> = stop atteint en premier, <b style="color:#4a8bdf">bleu</b> = ni l'un ni l'autre.</p>
+    <div class="mc-row mc-tete"><span>Horizon</span><span></span><b class="good">Objectif</b><b class="bad">Stop</b><b style="color:#4a8bdf">Aucun</b></div>${lignes}
+    <details><summary>Limites du modèle (à lire)</summary><ul class="why">${(d.limites || []).map((l) => `<li>${esc(l)}</li>`).join("")}</ul></details>
+    <p class="reason">Ces pourcentages ne sont pas des probabilités démontrées et ne déclenchent aucun achat ni aucune vente.</p></div>`;
+}
+function bindMc() {
+  const b = $("#mc-go"); if (!b) return;
+  b.onclick = () => {
+    const m = b.dataset.mc, s = b.dataset.mcs;
+    ui.mc = ui.mc || {}; ui.mc[m] = { etat: "attente" }; dernierHtml = ""; render();
+    api(`/api/montecarlo/${encodeURIComponent(m)}?strategie=${encodeURIComponent(s)}`)
+      .then((d) => { ui.mc[m] = { etat: "ok", d }; }).catch((e) => { ui.mc[m] = { etat: "ok", d: null, erreur: e.message }; })
+      .finally(() => { dernierHtml = ""; render(); });
+  };
+}
+// PATCH 23 — une carte par stratégie, reconstituée du journal réel (lecture seule)
+function stratCartes(a) {
+  if (!a || !a.strategies) return `<div class="card" id="strat-activite"><p class="mute">Activité par stratégie momentanément indisponible.</p></div>`;
+  const dec = (d, lib) => d ? `<p class="raison"><b>${lib}</b> ${esc(paris(d.ts))} · ${esc(d.marche)} · ${esc(d.action)}${d.acceptee ? "" : " (refusé)"}${d.raisons && d.raisons.length ? ` — ${esc(d.raisons.slice(0, 2).join(" ; "))}` : ""}</p>` : "";
+  const carte = (s) => `<div class="card strat-c"><div class="card-t"><span class="grow"><b>${esc(s.libelle && s.libelle !== s.nom ? s.libelle : nomStrategie(s.nom))}</b></span><span class="pill ${s.etat === "active" ? "ok" : "sim"}">${esc(s.etat)}</span></div>
+    <div class="row"><span>Cryptos surveillées</span><b>${esc(s.marches_surveilles ?? "—")}</b></div>
+    <div class="row"><span>Positions ouvertes</span><b>${s.positions_ouvertes.length ? esc(s.positions_ouvertes.join(", ")) : "aucune"}</b></div>
+    <div class="row"><span>Achats / ventes</span><b>${esc(s.achats)} / ${esc(s.ventes)}</b></div>
+    <div class="row"><span>Résultat réalisé (après frais)</span><b class="${cls(s.resultat_realise_eur)}">${eur(s.resultat_realise_eur)}</b></div>
+    <div class="row"><span>Taux de réussite</span><b>${s.taux_reussite === null ? "—" : `${Math.round(s.taux_reussite * 100)} % (${esc(s.positions_cloturees)} clôturées)`}</b></div>
+    ${dec(s.dernier_signal, "Dernier signal :")}${dec(s.dernier_achat, "Dernier achat :")}${dec(s.dernier_refus, "Dernier non-achat :")}${dec(s.derniere_vente, "Dernière vente :")}
+    ${!s.dernier_signal && s.etat !== "active" ? `<p class="raison">Désactivée : évaluée au laboratoire seulement, jamais activée sans validation et autorisation.</p>` : ""}</div>`;
+  const actives = a.strategies.filter((s) => s.etat === "active"), autres = a.strategies.filter((s) => s.etat !== "active");
+  return `<div class="card" id="strat-activite"><div class="card-t">${ICON.robot}<span class="grow"><b>Activité par stratégie</b></span></div>
+    <p class="mute">${esc(a.note || "")}</p><div class="strat-grid">${actives.map(carte).join("")}</div>
+    <details><summary class="mute">Stratégies du laboratoire (${autres.length})</summary><div class="strat-grid">${autres.map(carte).join("")}</div></details></div>`;
+}
+// PATCH 23 — opportunités manquées (observation) et apprentissage par stratégie × condition de marché
+function manqueesCarte(j) {
+  const tete = `<div class="card-t">${ICON.search}<span class="grow"><b>Opportunités manquées</b> <span class="pill sim">observation</span></span></div>`;
+  if (!j || !j.disponible) return `<div class="card" id="manquees">${tete}<p class="mute">${esc((j && j.raison) || "Journal momentanément indisponible.")}</p></div>`;
+  const pc = (j.par_cause || []).map((c) => `<div class="row"><span>${esc(c.libelle)}</span><b>${esc(c.total)} · <span class="good">${esc(c.hausses_reelles)} hausses</span> · <span class="mute">${esc(c.fausses_alertes)} fausses</span></b></div>`).join("");
+  const der = (j.dernieres || []).slice(0, 12).map((e) => `<div class="row"><span>${esc(dateHeure(e.t))} · ${esc(e.marche)}</span><span>${esc(e.issue || "en suivi")}${e.controles && e.controles["60"] !== undefined ? ` (${spct(e.controles["60"])} à 1 h)` : ""} · ${esc((CAUSES_M[e.cause] || e.cause))}</span></div>`).join("");
+  return `<div class="card" id="manquees">${tete}
+    <div class="row"><span>Mouvements haussiers suivis / classés</span><b>${esc(j.en_suivi)} / ${esc(j.classees)}</b></div>
+    <div class="row"><span>Hausses réelles non achetées</span><b>${esc(j.manquees)}</b></div>
+    <div class="row"><span>dont erreurs probables (retard, données, latence)</span><b class="${j.erreurs_probables ? "bad" : ""}">${esc(j.erreurs_probables)}</b></div>
+    ${pc ? `<h3>Par cause</h3>${pc}` : ""}${der ? `<details><summary class="mute">Derniers mouvements</summary>${der}</details>` : ""}
+    <p class="reason">${esc(j.note || "")}</p></div>`;
+}
+const CAUSES_M = { capture: "acheté", tardif: "signal tardif", aucun_signal: "aucun signal", garde: "garde statistique", risque: "protection de risque",
+  capital: "capital ou minimum", donnees: "données manquantes", latence: "latence", autre_position: "position existante", non_eligible: "non éligible", autre: "autre" };
+function apprentissageCarte(a) {
+  const tete = `<div class="card-t">${ICON.robot}<span class="grow"><b>Apprentissage par condition de marché</b></span></div>`;
+  if (!a) return `<div class="card" id="apprentissage">${tete}<p class="mute">Apprentissage momentanément indisponible.</p></div>`;
+  const lig = (a.par_strategie_et_regime || []).map((x) => `<div class="row"><span>${esc(nomStrategie(x.strategie))} · ${esc(x.regime)}</span><b>${esc(x.positions)} pos. · <span class="${cls(x.resultat_eur)}">${eur(x.resultat_eur)}</span> · ${Math.round(x.taux_reussite * 100)} %${x.echantillon_suffisant ? "" : " <span class=\"mute\">(trop peu)</span>"}</b></div>`).join("");
+  const pos = (l) => l.map((x) => `<div class="row"><span>${esc(x.marche)} · ${esc(nomStrategie(x.strategie))} · ${esc(x.regime)}</span><b class="${cls(x.resultat_eur)}">${eur(x.resultat_eur)}</b></div>`).join("");
+  return `<div class="card" id="apprentissage">${tete}
+    <div class="row"><span>Positions clôturées analysées</span><b>${esc(a.positions_cloturees)}</b></div>
+    ${lig || `<p class="mute">Aucune position clôturée pour l'instant.</p>`}
+    ${(a.meilleures || []).length ? `<details><summary class="mute">Meilleures et pires positions</summary><h3>Meilleures</h3>${pos(a.meilleures)}<h3>Pires</h3>${pos(a.pires)}</details>` : ""}
+    <p class="reason">${esc(a.note || "")}</p></div>`;
 }
 function bindGraphiqueMarche() {
   if (!$("#g-page")) return;
@@ -639,6 +746,13 @@ function pnlRows(pf, p) {
     ${c.ok ? "" : `<div class="alert orange" id="${p}pnl-ecart"><div class="alert-t">Attention — écart de ${eur(c.ecart)} entre le total et réalisé + latent</div><div class="alert-x">${esc(c.raison)}</div></div>`}`;
 }
 
+// PATCH 23 : deux rendements nommés sans ambiguïté, calculés sur la même valorisation que le résultat
+function rendementRows(pf, p) {
+  return `<div class="row"><span>Rendement simple depuis le départ</span><b class="${cls(pf.rendement_simple)}" id="${p}rdt-simple">${spct(pf.rendement_simple)}</b></div>
+    <div class="row sub"><span>Rendement pondéré dans le temps ${q("twr")}</span><b class="${cls(pf.twr)}" id="${p}twr">${spct(pf.twr)}</b></div>
+    ${pf.valorisation_source ? `<p class="mute">Valorisation : ${esc(pf.valorisation_source)}. Résultat = capital actuel − capital engagé ; rendement simple = résultat ÷ capital engagé ; le rendement pondéré neutralise les apports.</p>` : ""}`;
+}
+
 function alertsCard(st, pf, inc) {
   const al = alertsFrom(st, pf);
   const day = Date.now() - 86_400_000;
@@ -818,13 +932,17 @@ const jourFr = (t) => (t ? new Date(t).toLocaleDateString("fr-FR", { timeZone: "
 // Version 2026.12 : UN SEUL portefeuille principal sur l'accueil (capital total, disponible, investi, résultats,
 // graphique de performance). Les portefeuilles expérimentaux ne sont JAMAIS additionnés : onglet IA uniquement.
 function portefeuillePrincipal(pp, pf, reel) {
-  const val = pp.valeur_eur ?? pf.equity_eur;
+  // PATCH 23 : capital, variation et résultat issus de la MÊME réponse que « Résultat total » (avant : deux requêtes
+  // évaluées à des instants différents, −29,11 € et −29,41 € affichés ensemble)
+  const val = pf.equity_eur ?? pp.valeur_eur;
+  const res = pf.pnl_trading_eur !== undefined ? pf.pnl_trading_eur : pp.resultat_eur;
+  const rdt = pf.rendement_simple !== undefined ? pf.rendement_simple : pp.rendement;
   return `<div class="card hero pf-hero ${reel ? "real" : "sim"}" id="capital-card">
     <div class="pf-tete"><span class="mute">Mon portefeuille</span><span class="pill ${reel ? "real" : "ok"}">${reel ? "RÉEL" : "Simulation"}</span></div>
     <div class="cap-label">${reel ? "Capital RÉEL total" : "Capital FICTIF total"} ${q(reel ? "mode" : "capital")}</div>
     <div class="big" id="pf-total">${eur(val)}</div>
-    <div class="pf-var ${cls(pp.resultat_eur)}" id="pf-var">${varTxt(pp.resultat_eur, pp.rendement)}</div>
-    <div class="mute">Capital initial : ${eur(pp.capital_initial_eur)}</div>
+    <div class="pf-var ${cls(res)}" id="pf-var">${varTxt(res, rdt)} <span class="mute">depuis le départ</span></div>
+    <div class="mute" id="pf-engage">${pf.capital_engage_eur !== undefined && Number(pf.apports_nets_eur) !== 0 ? `Capital engagé : ${eur(pf.capital_engage_eur)} (départ ${eur(pf.capital_initial_eur)} + apports ${eur(pf.apports_nets_eur)})` : `Capital initial : ${eur(pf.capital_engage_eur ?? pp.capital_initial_eur)}`}</div>
     ${reel ? `<p class="reason bad">Argent réel : il peut être perdu en totalité.</p>` : `<p class="reason">Ces euros n'existent pas : c'est un entraînement, aucun ordre réel n'est envoyé.</p>`}
     ${graphePf(pp.points, COULEURS_PF.total, { grand: true, cible: "principal", label: "performance du portefeuille principal" })}
     ${periodesPf()}
@@ -832,7 +950,7 @@ function portefeuillePrincipal(pp, pf, reel) {
     <div class="row"><span>Investissements en cours</span><b id="pf-investi">${eur(pp.investi_eur)}</b></div>
     ${pnlRows(pf, "")}
     <div class="row"><span>Frais cumulés ${q("frais")}</span><span id="frais">${eur(pf.frais_eur)}</span></div>
-    <div class="row"><span>Rendement ${q("twr")}</span><b class="${cls(pf.twr)}" id="twr">${pct(pf.twr)}</b></div>
+    ${rendementRows(pf, "")}
     ${pf.pnl_note ? `<p class="reason">${esc(pf.pnl_note)}${pf.valorisation_ts ? ` (valorisation : ${esc(pf.valorisation_ts)})` : ""}</p>` : ""}
     <button class="link" data-goto="capital" id="go-capital"><span>Détail financier, protections et historique</span>${ICON.chevron}</button>
   </div>`;
@@ -1200,6 +1318,7 @@ const views = {
           <li>Invalidation de la thèse : signal de sortie de la stratégie ${esc(o.strategie)} (après 3 bougies 1 h minimum).</li>
           <li>Durée maximale : ${sortie.max_bougies_1h ? `${esc(sortie.max_bougies_1h)} h` : "selon la stratégie"}.</li><li>Pas de Take Profit fixe.</li></ul></div>`
         : `<div class="card"><p class="mute">Décision d'achat non enregistrée pour cette position (ouverte avant le patch 9) : aucune explication n'est reconstituée.</p></div>`;
+      body += mcCarte(m, (o && o.strategie) || (row && row.strategie) || "defaut");
       body += `<div class="card"><h3>Changements de protection</h3>${(d.stops || []).length ? d.stops.slice().reverse().map((x) => `<div class="row"><span class="mute">${paris(x.ts)}</span><span>${esc(x.type)} ${x.declencheur ? prixFmt(x.declencheur) : ""} · ${esc(x.statut)}</span></div>`).join("") : `<p class="mute">Aucun ordre de protection enregistré${actif ? "" : " : " + esc((row && row.raison) || "")}.</p>`}</div>`;
     } else {
       body = `<div class="card"><h3>Exécutions</h3>${(d.executions || []).slice().reverse().map((x) => `<div class="row"><span>${x.side === "buy" ? "Achat" : x.nature === "vente_complete" ? "Vente complète" : x.nature === "vente_partielle" ? "Vente partielle" : "Vente"} · ${paris(x.ts)}</span><span>${esc(x.amount)} × ${prixFmt(x.price)} · frais ${eur(x.fee_eur)}</span></div>`).join("") || `<p class="mute">Aucune exécution.</p>`}</div>
@@ -1294,6 +1413,7 @@ const views = {
         ${(n.resistances || []).slice().reverse().map((x) => `<div class="drow"><span class="pill inc">Résistance</span><span>${esc(x.touches)} contacts</span><b>${prixFmt(x.prix)}</b></div>`).join("")}
         ${(n.supports || []).map((x) => `<div class="drow"><span class="pill ok">Support</span><span>${esc(x.touches)} contacts</span><b>${prixFmt(x.prix)}</b></div>`).join("")}
         <p class="mute">${esc(n.methode || "")}${ui.gSR.rsi !== null && ui.gSR.rsi !== undefined ? ` · RSI 14 (bougies 4 h) : ${ui.gSR.rsi.toFixed(0)}` : ""}</p></div>` : ""}
+      ${mcCarte(m, "defaut")}
       <div class="card"><p class="mute">Source : ${esc((d && d.source) || "Bitvavo")}. Courbe verte si le prix est au-dessus de son niveau au début de la période (ligne pointillée), rouge en dessous. Aucun point inventé : un trou dans les données reste un trou.</p></div></div>`;
   },
   async actus() {
@@ -1308,9 +1428,11 @@ const views = {
     ${n.regles && Object.keys(n.regles).length ? `<button class="btn ghost" id="btn-news-rules">${ICON.info} Comment l'impact et l'importance sont-ils établis ?</button>` : ""}`;
   },
   async strategies() {
-    const [r, l, pf, mk] = await Promise.all([api("/api/robot"), api("/api/laboratoire").catch(() => ({})), api("/api/portfolio").catch(() => ({})),
-      api("/api/markets").catch(() => ({ rows: [] })), noms()]);
+    const [r, l, pf, mk, sr] = await Promise.all([api("/api/robot"), api("/api/laboratoire").catch(() => ({})), api("/api/portfolio").catch(() => ({})),
+      api("/api/markets").catch(() => ({ rows: [] })), api("/api/robot/refus").catch(() => ({})), noms()]);
     ui.robot = r; ui.mData = mk;
+    const [activiteStrat, appr, manq] = await Promise.all([api("/api/strategies/activite").catch(() => null),
+      api("/api/strategies/apprentissage").catch(() => null), api("/api/opportunites_manquees").catch(() => null)]);
     const e = r.explication || null;
     const prof = r.profil || { actif: "equilibre", catalogue: [] };
     const lvl = { prudent: 1, equilibre: 2, dynamique: 3, agressif: 4 };
@@ -1337,24 +1459,32 @@ const views = {
     <div class="card hero" id="profil-card"><div class="card-t">${ICON.sliders}<span class="grow">Profil de stratégie</span>${q("profil")}</div>
       <div class="profils" role="radiogroup" aria-label="Profil de stratégie">${(prof.catalogue || []).map(card).join("")}</div>
       ${actif ? `<p class="reason">${esc(actif.resume)}</p><div class="row"><span>Profil actif</span><b id="profil-actif">${esc(actif.libelle)}</b></div>
-      <div class="row sub"><span>Exigence statistique (k)</span><span>${esc(actif.incertitude_k)}</span></div>
+      <div class="row sub"><span>Exigence statistique du profil (k)</span><span>${esc(actif.incertitude_k)}</span></div>
+      ${e && e.seuil_statistique ? `<div class="row sub" id="seuil-effectif"><span>Seuil t réellement appliqué</span><b>${esc(e.seuil_statistique.effectif)}</b></div>
+      <p class="mute">Le seuil appliqué est le plus élevé entre le k du profil (${esc(e.seuil_statistique.k_profil)}) et le seuil corrigé des tests multiples (${esc(e.seuil_statistique.seuil_corrige)} pour ${esc(e.seuil_statistique.strategies)} stratégies × ${esc(e.seuil_statistique.marches_surveilles)} marchés). Le profil règle la taille et le risque, jamais l'exigence statistique.</p>` : ""}
       <div class="row sub"><span>Réserve d'euros minimale</span><span>${pct(Math.max(0.1, Number(actif.reserve)))}</span></div>
       <div class="row sub"><span>Exposition totale maximale</span><span>${pct(Math.min(0.9, Number(actif.exposition_max)))}</span></div>` : ""}
       ${prof.depuis_ms ? `<p class="reason">Choisi ${esc(relTime(prof.depuis_ms))}. Effet immédiat sur les nouvelles décisions de la simulation.</p>` : `<p class="reason">Profil par défaut : réglages d'origine du robot.</p>`}
       <details><summary class="mute">Ce qui ne change jamais</summary><ul class="why">${(prof.limites || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ul></details></div>
+    ${stratCartes(activiteStrat)}
+    ${manqueesCarte(manq)}
+    ${apprentissageCarte(appr)}
 
     <div class="card" id="raisonnement"><div class="card-t">${ICON.robot}<span class="grow">Ce que fait le robot</span>${q("raisonnement")}</div>
       ${e ? `<div class="row"><span>État</span>${statePill(e.etat)}</div>
       <div class="row"><span>Dernière analyse</span><span>${esc(relTime(h.derniere_analyse_ms))}</span></div>
       <div class="row"><span>Prochaine analyse</span><span>${h.prochaine_analyse_ms ? `vers ${new Date(h.prochaine_analyse_ms).toLocaleTimeString("fr-FR", { timeZone: "Europe/Paris", hour: "2-digit", minute: "2-digit" })}` : "non déterminable"}</span></div>
-      <div class="row"><span>Prochaine bougie horaire</span><span>${h.prochaine_bougie_ms ? new Date(h.prochaine_bougie_ms).toLocaleTimeString("fr-FR", { timeZone: "Europe/Paris", hour: "2-digit", minute: "2-digit" }) : "—"}</span></div>
+      <div class="row"><span>${esc(h.prochaine_bougie_libelle || "Prochaine bougie horaire")}</span><span>${h.prochaine_bougie_ms ? new Date(h.prochaine_bougie_ms).toLocaleTimeString("fr-FR", { timeZone: "Europe/Paris", hour: "2-digit", minute: "2-digit" }) : "—"}</span></div>
       <p class="reason">${esc(h.prochaine_analyse_note || "")} ; ${esc(h.prochaine_bougie_note || "")}.</p>
       <h3>Pourquoi</h3><ul class="why" id="pourquoi">${(e.pourquoi || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : `<p class="mute">Aucun cycle publié pour l'instant : le moteur n'a pas encore analysé les marchés.</p>`}</div>
 
     <div class="card" id="analysees"><div class="card-t">${ICON.search}<span class="grow">Cryptomonnaies analysées</span>${q("piliers")}</div>
       ${e ? `<p class="mute">${e.analyses.length} analysée(s) sur ${e.eligibles} éligible(s) et ${e.surveilles} surveillée(s). Touchez une crypto pour ses trois piliers.</p>
       <div class="coins-row">${coins || `<span class="mute">Aucune.</span>`}</div>
-      ${(e.non_eligibles || []).length ? `<p class="reason">Non éligibles : ${e.non_eligibles.map((x) => `${esc(x.raison)} (${x.n})`).join(" · ")}</p>` : ""}` : `<p class="mute">—</p>`}</div>
+      ${(e.non_eligibles_par_cause || []).length ? `<details id="non-eligibles"><summary>Pourquoi ${esc(e.n_non_eligibles ?? (e.surveilles - e.eligibles))} crypto(s) sur ${esc(e.surveilles)} ne sont pas éligibles</summary>
+        ${e.non_eligibles_par_cause.map((x) => `<div class="row"><span>${esc(x.libelle)}</span><b>${esc(x.n)}</b></div>`).join("")}
+        <p class="mute">Cause principale de chaque crypto (une crypto peut en cumuler plusieurs). Les éligibles sans signal d'achat d'une stratégie ne sont pas « analysées » en détail.</p></details>`
+        : (e.non_eligibles || []).length ? `<p class="reason">Non éligibles : ${e.non_eligibles.map((x) => `${esc(x.raison)} (${x.n})`).join(" · ")}</p>` : ""}` : `<p class="mute">—</p>`}</div>
 
     <div class="card" id="opportunites"><div class="card-t">${ICON.target}<span class="grow">Opportunités détectées</span><span class="pill neutral">${opps.length}</span></div>
       ${opps.length ? opps.slice(0, 12).map((o) => `<div class="opp">${coin(o.marche, true)}<div class="grow"><div class="row" style="padding:0"><b>${esc(baseOf(o.marche))} · ${esc(o.strategie)}</b><span class="pill ${o.statut === "achetée" ? "ok" : "pause"}">${esc(o.statut)}</span></div>
@@ -1363,6 +1493,19 @@ const views = {
     <div class="card" id="refus"><div class="card-t">${ICON.shield}<span class="grow">Signaux refusés et motifs</span><span class="pill neutral">${e ? e.n_refuses : 0}</span></div>
       ${motifs.length ? motifs.map((m) => `<div class="row" style="border:0;padding-bottom:0"><span>${esc(m.libelle)}</span><b>${m.n}</b></div><div class="bar"><i style="width:${(100 * m.n / maxM).toFixed(0)}%"></i></div>`).join("") : `<p class="mute">Aucun signal refusé au dernier cycle.</p>`}
       ${opps.filter((o) => o.statut !== "achetée").slice(0, 3).map((o) => `<p class="reason"><b>${esc(baseOf(o.marche))}</b> : ${esc((o.raisons || []).slice(-1)[0] || "")}</p>`).join("")}</div>
+
+    <div class="card" id="suivi-refus"><div class="card-t">${ICON.info}<span class="grow">Suivi expérimental des refus</span><span class="pill neutral">observation</span></div>
+      ${sr && sr.disponible ? (() => {
+        const rs = sr.resume || {};
+        const hz = rs.horizons_min || [5, 15, 30, 60, 240];
+        const pm = rs.par_motif || [];
+        return `<p class="reason">${esc(rs.n_termines_cumul || 0)} signaux refusés jugés à 240 min, ${esc(rs.n_en_cours || 0)} en cours de suivi.</p>
+        ${pm.length ? pm.map((m) => `<div class="row" style="border:0;padding-bottom:0"><span>${esc(m.libelle)}</span><b>${m.n}</b></div>
+          <div class="row sub"><span>Bons refus / opportunités potentiellement manquées</span><span>${m.bons_refus} / ${m.manquees}${m.part_manquees !== null && m.part_manquees !== undefined ? ` (${pct(m.part_manquees)})` : ""}</span></div>
+          <div class="row sub"><span>Résultat hypothétique moyen après frais</span><span>${hz.map((h) => `${h} min ${spct((m.net_moyen_par_horizon || {})[String(h)])}`).join(" · ")}</span></div>`).join("") : `<p class="mute">Aucun signal refusé n'a encore atteint 240 minutes de suivi.</p>`}
+        <details><summary class="mute">Derniers signaux refusés suivis</summary>${(sr.signaux || []).slice(0, 15).map((x) => `<p class="reason"><b>${esc(baseOf(x.marche))} · ${esc(x.strategie)}</b> ${esc(new Date(x.ts).toLocaleString("fr-FR"))} à ${esc(x.prix_achat)} € — ${esc(x.raison)}<br>${hz.map((h) => { const v = (x.horizons || {})[String(h)]; return `${h} min ${v ? spct(v.net) : "…"}`; }).join(" · ")} — <i>${esc(x.statut)}</i></p>`).join("")}</details>
+        <p class="mute">${esc(rs.methode || "")}. ${esc(rs.avertissement || "")}</p>`;
+      })() : `<p class="mute">${esc((sr && sr.raison) || "Suivi en attente du prochain cycle.")}</p>`}</div>
 
     <div class="card" id="risque-estime"><div class="card-t">${ICON.alert}<span class="grow">Niveau de risque estimé</span></div>
       <div class="row"><span>Exposition du portefeuille</span><b>${pct(rk.exposition_part)} · ${esc(rk.exposition_niveau || "—")}</b></div>
@@ -1373,7 +1516,15 @@ const views = {
     <div class="card" id="apprentissage"><div class="card-t">${ICON.flask}<span class="grow">Apprentissage : réussites, aléas, erreurs</span>${q("retour")}</div>
       ${ret && ret.n ? `<div class="row"><span>Transactions analysées</span><b>${ret.n}</b></div>
         ${Object.entries(ret.par_categorie || {}).filter(([, n]) => n).map(([k, n]) => `<div class="row sub"><span>${esc((ret.libelles || {})[k] || k)}</span><b>${n}</b></div>`).join("")}
-        <ul class="why">${(ret.lecons || []).slice(0, 6).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : `<p class="mute">${esc(((ret && ret.lecons) || ["Aucune transaction terminée : rien à analyser pour l'instant."])[0])}</p>`}
+        <ul class="why">${(ret.lecons || []).slice(0, 6).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+        ${ret.reevaluation && (ret.reevaluation.par_strategie || []).length ? `<details id="reevaluation"><summary class="mute">Réévaluation statistique par stratégie</summary>
+          ${ret.reevaluation.par_strategie.map((x) => `<div class="row" style="border:0;padding-bottom:0"><span><b>${esc(nomStrategie(x.strategie))}</b> · ${x.n} transactions</span><span class="pill ${x.reevaluation_recommandee ? "pause" : "neutral"}">${esc(x.statut)}</span></div>
+            <div class="row sub"><span>Gains / pertes</span><span>${pct(x.frequence_gains)} de gains · gain moyen ${spct(x.gain_moyen)} · perte moyenne ${spct(x.perte_moyenne)}</span></div>
+            <div class="row sub"><span>Espérance nette réalisée</span><span>${spct(x.esperance_realisee)}${x.t !== null && x.t !== undefined ? ` (t = ${esc(x.t)})` : ""} · annoncée ${spct(x.esperance_annoncee_moyenne)}</span></div>
+            <div class="row sub"><span>Résultat net · frais moyens</span><span>${eur(x.resultat_net_eur)} · ${pct(x.frais_part_moyenne)} par transaction</span></div>
+            <div class="row sub"><span>Plus longue série de pertes</span><span>${esc(x.plus_longue_serie_pertes)}${x.proba_serie_si_independantes !== null && x.proba_serie_si_independantes !== undefined ? ` (probabilité ${pct(x.proba_serie_si_independantes)})` : ""}</span></div>
+            ${(x.motifs || []).map((m) => `<p class="reason warn">${esc(m)}</p>`).join("")}`).join("")}
+          <p class="mute">${esc(ret.reevaluation.note || "")}</p></details>` : ""}` : `<p class="mute">${esc(((ret && ret.lecons) || ["Aucune transaction terminée : rien à analyser pour l'instant."])[0])}</p>`}
       <p class="reason">Aucune stratégie active n'est modifiée automatiquement.</p></div>
 
     <div class="card" id="laboratoire"><div class="card-t">${ICON.cube}<span class="grow">Laboratoire isolé</span>${q("labo2")}</div>
@@ -1432,7 +1583,13 @@ const views = {
       <div class="row"><span>Valeur</span><b>${eur(pf.equity_eur)}</b></div>
       ${pnlRows(pf, "cap-")}
       <div class="row"><span>Frais cumulés ${q("frais")}</span><span>${eur(pf.frais_eur)}</span></div>
-      <div class="row"><span>Rendement ${q("twr")}</span><b class="${cls(pf.twr)}">${pct(pf.twr)}</b></div></div>
+      ${rendementRows(pf, "cap-")}</div>
+    ${pf.performances_avant_depart ? (() => { const a = pf.performances_avant_depart; const p0 = a.periode || {}; return `<div class="card" id="anciennes-performances"><div class="card-t">${ICON.info}<span class="grow">Période précédente (avant le nouveau départ)</span></div>
+      <p class="reason">Du ${esc(jourFr(p0.debut_ms))} au ${esc(jourFr(p0.fin_ms))}. Ces résultats sont archivés à part : ils ne sont jamais additionnés à la période actuelle.</p>
+      <div class="row"><span>Capital engagé</span><span>${eur(a.capital_engage_eur)}</span></div>
+      <div class="row"><span>Capital final</span><span>${eur(a.capital_final_eur)}</span></div>
+      <div class="row"><span>Résultat</span><b class="${cls(a.resultat_eur)}">${varTxt(a.resultat_eur, a.rendement_simple)}</b></div>
+      <div class="row sub"><span>Frais · exécutions</span><span>${eur(a.frais_eur)} · ${esc(a.executions)} (${esc(a.achats)} achats, ${esc(a.ventes)} ventes)</span></div></div>`; })() : ""}
     <div class="card" id="rubrique-financiere"><div class="card-t">${ICON.server}<span class="grow">Rubrique financière secondaire</span></div>
       <div class="row"><span>Hébergement estimé ${q("hebergement")}</span><span>${eur(pf.cout_hebergement_estime_eur)}</span></div>
       <div class="row"><span>Résultat économique (après hébergement)</span><b class="${cls(pf.resultat_economique_eur)}">${eur(pf.resultat_economique_eur)}</b></div>
@@ -1847,6 +2004,7 @@ function bind() {
   bindCourbe();
   bindPosition();
   bindGraphiqueMarche();
+  bindMc();
   if (!$("#g-chart") && !$("#pos-chart") && !$("#p-chart")) { arreterFlux(); if (ui.courbe) { ui.courbe.h.detruire(); ui.courbe = null; } }   // plus aucun graphique affiché : flux fermé
   document.querySelectorAll("[data-radar-mode]").forEach((b) => { b.onclick = () => run(() => cmd("/api/control/radar_mode", { mode: b.dataset.radarMode })); });
   document.querySelectorAll("[data-baleines-mode]").forEach((b) => { b.onclick = () => run(() => cmd("/api/control/baleines_mode", { mode: b.dataset.baleinesMode })); });

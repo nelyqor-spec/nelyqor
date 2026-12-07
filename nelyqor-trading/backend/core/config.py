@@ -125,6 +125,14 @@ class Settings:
     monthly_hosting_eur: Decimal = field(default_factory=lambda: D(os.environ.get("NELYQOR_HOSTING_EUR", "7.19")))
     telegram_enabled: bool = field(default_factory=lambda: bool(os.environ.get("TELEGRAM_CHAT_ID")))
     cookie_secure: bool = field(default_factory=lambda: os.environ.get("NELYQOR_COOKIE_SECURE", "true") == "true")
+    # PATCH 23 (refonte) — cadence de décision : « glissante » = décision à chaque bougie 5 min clôturée sur une série
+    # horaire glissante (backend/market_data/glissantes.py) ; « horaire » = ancien comportement (bougies 1 h clôturées
+    # seulement). La garde statistique, les protections et le trading réel (désactivé) ne dépendent pas de ce réglage.
+    cadence_decision: str = field(default_factory=lambda: os.environ.get("NELYQOR_CADENCE_DECISION", "glissante"))
+    # PATCH 23 (complément) — réactivité : « evenementielle » = réévaluation immédiate des marchés sur mouvement
+    # significatif reçu du WebSocket (et des positions détenues à chaque seconde où leur prix bouge) ; « arret » = cycle
+    # de décision seul. Mêmes stratégies, même garde, mêmes protections ; trading réel toujours désactivé.
+    reactivite: str = field(default_factory=lambda: os.environ.get("NELYQOR_REACTIVITE", "evenementielle"))
     # Phase 6 (D8) — rétention de engine.db, en jours (purge quotidienne bornée, docs/DEPLOIEMENT.md § 11)
     retention_days: dict[str, int] = field(default_factory=lambda: {
         k: int(os.environ.get(f"NELYQOR_RETENTION_{k.upper()}_DAYS", v))

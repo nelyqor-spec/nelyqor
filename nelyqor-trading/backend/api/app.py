@@ -380,7 +380,6 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         net = sum((D(f["value_eur"]) * (1 if f["kind"] == "deposit" else -1) for f in flows), D(0))
         initial = capital_initial(database, s.initial_capital_eur) if mode == "simulation" else D(0)
         last = D(snaps[-1]["equity_eur"]) if snaps else initial
-        series = _twr_series(snaps, flows)
         fees = database.one("SELECT COALESCE(SUM(CAST(fee_eur AS REAL)),0) f FROM fills WHERE mode=?", (mode,))
         months = _months_since(int(snaps[0]["ts"])) if snaps else 0
         hosting = s.monthly_hosting_eur * D(str(round(months, 3)))
@@ -390,6 +389,21 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
             last = D(split["valorisation_recalculee"]["equity_eur"])
         pnl = last - initial - net  # les apports (capital fictif ajouté) ne sont JAMAIS comptés comme un bénéfice
         perimee = bool(split.get("valorisation_perimee"))
+        # PATCH 23 : rendement pondéré dans le temps sur TOUT l'historique (avant : 2000 derniers instantanés, environ
+        # 33 h, affichés comme « Rendement » : +2,17 % alors que le résultat depuis le départ était de −29 €), terminé par
+        # la MÊME valorisation que le capital et le résultat affichés
+        series = _twr_series(_instantanes_twr(database, mode, flows), flows)
+        if series and not perimee:
+            ts_f, _v, f_f = series[-1]
+            # apport plus récent que le dernier instantané : il est déjà dans `last` (valorisation recalculée) -> nouvelle
+            # sous-période, valeur AVANT ce flux = last − flux (jamais compté comme un gain)
+            recent = sum((D(f["value_eur"]) * (1 if f["kind"] == "deposit" else -1) for f in flows
+                          if int(f["ts"]) > ts_f), D(0))
+            if recent != 0:
+                series.append((int(time.time() * 1000), last - recent, recent))
+            else:
+                series[-1] = (ts_f, last - f_f, f_f)
+        engage = initial + net
         # positions publiées = positions RÉELLEMENT détenues (journal), protégées, ou avec un achat encore en attente
         actifs = {r["market"] for r in database.q("SELECT DISTINCT market FROM intents WHERE mode=? AND side='buy' AND "
                                                   "status IN ('PENDING','SUBMITTING','UNKNOWN','new','partiallyFilled')",
@@ -399,7 +413,17 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         meta = {k: v for k, v in (database.kv_get(f"position_meta_{mode}", {}) or {}).items() if k in garder}
         return {**split, "mode": mode, "equity_eur": None if perimee else str(last), "capital_initial_eur": str(initial),
                 "apports_nets_eur": str(net), "nouveau_depart": _depart_public(database) if mode == "simulation" else None,
+                # PATCH 23 : performance de la période AVANT le nouveau départ, séparée (jamais additionnée)
+                "performances_avant_depart": database.kv_get("performances_avant_depart") if mode == "simulation"
+                else None,
                 "pnl_trading_eur": None if perimee else str(pnl), "twr": str(twr(series)) if len(series) > 1 else "0",
+                "twr_depuis_ms": series[0][0] if series else None,
+                "capital_engage_eur": str(engage),
+                "rendement_simple": None if perimee or engage <= 0 else str((pnl / engage).quantize(D("0.000001"))),
+                "valorisation_source": None if perimee else ("recalculée (journal + derniers cours)"
+                                                             if split.get("valorisation_recalculee")
+                                                             else "dernier instantané du moteur"),
+                "definitions": DEFINITIONS_FINANCIERES,
                 "frais_eur": f"{fees['f'] if fees else 0:.4f}", "cout_hebergement_estime_eur": str(hosting.quantize(D('0.01'))),
                 "resultat_economique_eur": None if perimee else str((pnl - hosting).quantize(D("0.01"))),
                 "historique": [{"t": r["ts"], "v": r["equity_eur"]} for r in snaps[:: max(1, len(snaps) // 300)]],
@@ -467,6 +491,40 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
             raise HTTPException(400, "paramètre invalide")
         return servir(Magasin(os.environ.get("NELYQOR_GRAPHIQUES_DIR", "/graphiques")),
                       Path(os.environ.get("NELYQOR_GRAPHIQUES_DEMANDES", "/graphiques_demandes")), market, unite, fin, n)
+
+    mc_cache: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
+    mc_verrou = asyncio.Semaphore(1)
+
+    @app.get("/api/montecarlo/{market}")
+    async def montecarlo_marche(market: str, strategie: str = "defaut", methode: str = "blocs",
+                                _: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 23 — simulation Monte-Carlo INFORMATIVE de l'onglet Analyse (2 000 trajectoires, 60 jours de bougies
+        15 min réelles clôturées, blocs stationnaires). Jamais lue par le moteur ; calculée hors de la boucle de
+        l'API (fil séparé, un calcul à la fois), mémorisée 5 min par marché."""
+        from ..analyse import montecarlo as MC
+        from ..graphiques.magasin import Magasin
+
+        if (not re.fullmatch(r"[A-Z0-9]{1,15}-EUR", market) or not re.fullmatch(r"[a-z_+]{1,60}", strategie)
+                or methode not in ("blocs", "regime", "iid")):
+            raise HTTPException(400, "paramètre invalide")
+        if strategie not in MC.PROFILS:            # stratégie sans profil propre (ex. combinée) : profil par défaut
+            strategie = "defaut"
+        cle = (market, strategie, methode)
+        mono = time.monotonic()
+        c = mc_cache.get(cle)
+        if c and c[0] > mono:
+            return c[1]
+        async with mc_verrou:
+            mag = Magasin(os.environ.get("NELYQOR_GRAPHIQUES_DIR", "/graphiques"))
+            bougies = await asyncio.to_thread(mag.lire, market, "15m", None, MC.JOURS * 96)
+            r = await asyncio.to_thread(MC.simuler, bougies, strategie, MC.TRAJECTOIRES, methode)
+        r["market"] = market
+        r["calcule_a"] = utc_iso(int(time.time() * 1000))
+        if len(mc_cache) > 256:
+            mc_cache.clear()
+        if r.get("disponible"):                    # un résultat indisponible n'est pas mémorisé (nouvel essai possible)
+            mc_cache[cle] = (mono + 300.0, r)
+        return r
 
     courbes_cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
     demandes_faites: dict[str, float] = {}
@@ -625,6 +683,55 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                 suivi = None
         return {"registre": reg, "experiences": exps, "rapport_lab": report, "suivi_prospectif": suivi}
 
+    @app.get("/api/strategies/activite")
+    def strategies_activite(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 23 — une carte par stratégie (active ou de laboratoire) : marchés surveillés, positions ouvertes,
+        achats, ventes, résultat réalisé net de frais, taux de réussite, dernier signal et raisons. Lecture seule."""
+        from ..core.config import load_strategy_params
+        from ..strategies.base import build_strategies
+        from ..strategies.opportunites import DESCRIPTIONS
+        from ..strategies.pro import STRATEGIES_PRO
+        from .activite import activite
+
+        hb = database.kv_get("engine_heartbeat") or {}
+        mode = hb.get("mode", "simulation")
+        try:
+            actives = [s.name for s in build_strategies(load_strategy_params())]
+        except Exception:  # noqa: BLE001 — configuration illisible : la carte le dit, rien n'est inventé
+            actives = []
+        cat = [{"nom": n, "libelle": n, "etat": "active"} for n in actives]
+        cat += [{"nom": n, "libelle": d["libelle"], "etat": "laboratoire (désactivée)"} for n, d in DESCRIPTIONS.items()]
+        cat += [{"nom": n, "libelle": n, "etat": "laboratoire (désactivée)"} for n in STRATEGIES_PRO]
+        return {**activite(database, mode, cat, hb.get("n_markets")),
+                "regles": DESCRIPTIONS, "source": "journal réel du moteur (lecture seule)"}
+
+    @app.get("/api/strategies/apprentissage")
+    def strategies_apprentissage(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 23 — apprentissage à partir des positions clôturées : stratégie × condition de marché, après frais."""
+        from .activite import apprentissage
+
+        mode = (database.kv_get("engine_heartbeat") or {}).get("mode", "simulation")
+        return apprentissage(database, mode, database.kv_get("positions_ouvertures", []) or [])
+
+    @app.get("/api/opportunites_manquees")
+    def opportunites_manquees(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 23 — journal des opportunités manquées (observation seule), publié par le moteur."""
+        j = database.kv_get("opportunites_manquees")
+        if not isinstance(j, dict):
+            return {"disponible": False, "raison": "aucun mouvement significatif suivi pour l'instant"}
+        return {"disponible": True, **j, "source": "copie d'affichage publiée par le moteur (lecture seule)"}
+
+    @app.get("/api/marqueurs/{market}")
+    def marqueurs_marche(market: str, _: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 23 — exécutions réelles du portefeuille sur ce marché (prix et heure exacts, stratégie, résultat)."""
+        from .activite import cycles
+
+        if not re.fullmatch(r"[A-Z0-9]{1,15}-EUR", market):
+            raise HTTPException(400, "marché invalide")
+        mode = (database.kv_get("engine_heartbeat") or {}).get("mode", "simulation")
+        _, marq = cycles(database, mode, market)
+        return {"marche": market, "mode": mode, "marqueurs": marq[-300:]}
+
     # ---------------------------------------------------------------- stratégies (mise à jour « Stratégies »)
     def labo() -> dict[str, Any] | None:
         return read_lab(Path(os.environ.get("NELYQOR_LABO_FILE", "/laboratoire/laboratoire.json")))
@@ -643,6 +750,17 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                 "filtres_actifs": database.kv_get("filtres_actifs_simulation", []) or [],
                 "explication": database.kv_get("robot_explication"),
                 "source": "copie d'affichage publiée par le moteur (lecture seule)"}
+
+    @app.get("/api/robot/refus")
+    def refus_suivi(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 23 — suivi EXPÉRIMENTAL des signaux refusés (observation seule) : synthèse par motif et 60 derniers
+        signaux, avec le prix à 5, 15, 30, 60 et 240 min et le résultat hypothétique après frais."""
+        etat = database.kv_get("suivi_refus_simulation") or {}
+        if not isinstance(etat, dict) or not etat.get("signaux") and not etat.get("cumul"):
+            return {"disponible": False, "raison": "aucun signal refusé suivi pour l'instant (publication à chaque cycle)"}
+        derniers = list(etat.get("signaux") or [])[-60:][::-1]
+        return {"disponible": True, "resume": etat.get("resume") or {}, "signaux": derniers,
+                "source": "copie d'affichage publiée par le moteur (lecture seule, observation)"}
 
     @app.get("/api/robot/piliers/{market}")
     def piliers(market: str, _: Any = Depends(require_session)) -> dict[str, Any]:
@@ -811,7 +929,7 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         principal = {
             "cle": "principal", "nom": "Principal", "sous_titre": "Stratégie actuelle", "capital_initial_eur": str(cap0),
             "valeur_eur": pf["equity_eur"], "resultat_eur": pf["pnl_trading_eur"],
-            "rendement": str((D(pf["pnl_trading_eur"]) / cap0).quantize(D("0.000001"))) if pf["pnl_trading_eur"] is not None and cap0 > 0 else None,
+            "rendement": pf["rendement_simple"],   # PATCH 23 : même calcul et même valorisation que /api/portfolio
             "disponible_eur": dern["cash_eur"] if dern else None, "investi_eur": dern["positions_eur"] if dern else None,
             "debut_ms": int(debut["t"]) if debut and debut["t"] else None, "debut_note": "premier instantané enregistré",
             "strategie": f"Stratégie actuelle du moteur (profil : {prof.get('profil') if isinstance(prof, dict) and prof.get('profil') else 'par défaut'})",
@@ -1420,7 +1538,7 @@ def _natures(database: Any) -> dict[str, str]:
     ouverture, renfort, vente partielle ou vente complète (clôture de la position)."""
     out: dict[str, str] = {}
     qte: dict[tuple[str, str], Decimal] = {}
-    for f in database.q("SELECT id, mode, market, side, amount FROM fills ORDER BY ts, id"):
+    for f in database.q("SELECT id, mode, market, side, amount FROM fills ORDER BY ts, rowid"):
         k = (f["mode"], f["market"])
         avant = qte.get(k, D(0))
         apres = avant + D(f["amount"]) if f["side"] == "buy" else avant - D(f["amount"])
@@ -1486,6 +1604,36 @@ def lire_etat_maj(path: Path) -> dict[str, Any]:
                 "(docs/MISE_A_JOUR_IPHONE.md, installation initiale)"}
     except Exception as e:  # noqa: BLE001
         return {"service_installe": True, "erreur": f"état illisible ({type(e).__name__})"}
+
+
+DEFINITIONS_FINANCIERES = {
+    "capital_engage": "capital initial du départ + apports fictifs − retraits",
+    "capital_actuel": "valorisation courante : euros disponibles + positions aux derniers cours (même valeur partout)",
+    "resultat": "capital actuel − capital engagé (les apports ne sont jamais comptés comme un gain)",
+    "rendement_simple": "résultat ÷ capital engagé",
+    "rendement_pondere": ("rendement pondéré dans le temps depuis le départ : neutralise la date et le montant des "
+                          "apports ; il peut différer du rendement simple quand du capital a été ajouté en cours de route"),
+}
+
+
+def _instantanes_twr(database: Any, mode: str, flows: list[Any]) -> list[dict[str, Any]]:
+    """PATCH 23 — instantanés pour le rendement pondéré sur TOUT l'historique, à coût borné : le dernier de chaque heure,
+    le tout premier, et ceux qui encadrent chaque apport ou retrait (la sous-période se termine juste avant le flux)."""
+    h = 3_600_000
+    rows = {int(r["ts"]): dict(r) for r in database.q(
+        "SELECT ts, equity_eur FROM equity_snapshots WHERE mode=? AND ts IN (SELECT MAX(ts) FROM equity_snapshots "
+        "WHERE mode=? GROUP BY ts / ?)", (mode, mode, h))}
+    extra = [database.one("SELECT ts, equity_eur FROM equity_snapshots WHERE mode=? ORDER BY ts LIMIT 1", (mode,))]
+    for f in flows:
+        t = int(f["ts"])
+        extra.append(database.one("SELECT ts, equity_eur FROM equity_snapshots WHERE mode=? AND ts<? ORDER BY ts DESC "
+                                  "LIMIT 1", (mode, t)))
+        extra.append(database.one("SELECT ts, equity_eur FROM equity_snapshots WHERE mode=? AND ts>=? ORDER BY ts "
+                                  "LIMIT 1", (mode, t)))
+    for r in extra:
+        if r is not None:
+            rows[int(r["ts"])] = dict(r)
+    return [rows[t] for t in sorted(rows)]
 
 
 def _twr_series(snaps: list[dict[str, Any]], flows: list[Any]) -> list[tuple[int, Decimal, Decimal]]:

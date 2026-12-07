@@ -39,6 +39,19 @@ class FakePublic:
 
     async def candles(self, market: str, interval: str, limit: int = 500, **k: Any) -> list[list[Any]]:
         self._maybe_fail()
+        if interval == "5m":
+            # PATCH 23 (refonte) : bougies 5 min déduites des bougies horaires (chemin linéaire ouverture -> clôture,
+            # plus haut et plus bas atteints dans l'heure), uniquement pour les tests
+            out: list[list[Any]] = []
+            for ts, r in self.df.tail(limit // 12 + 2).iterrows():
+                o, c = float(r.open), float(r.close)
+                for i in range(12):
+                    a, b = o + (c - o) * i / 12, o + (c - o) * (i + 1) / 12
+                    hi = float(r.high) if i == 5 else max(a, b)
+                    lo = float(r.low) if i == 6 else min(a, b)
+                    out.append([int(ts) + i * 300_000, f"{a:.6f}", f"{hi:.6f}", f"{lo:.6f}", f"{b:.6f}",
+                                f"{float(r.volume) / 12:.6f}"])
+            return out[-limit:]
         d = self.df.tail(limit)
         return [[int(ts), str(r.open), str(r.high), str(r.low), str(r.close), str(r.volume)] for ts, r in d.iterrows()]
 

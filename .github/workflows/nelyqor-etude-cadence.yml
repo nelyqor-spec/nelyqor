@@ -1,0 +1,51 @@
+# Nelyqor Trading — PATCH 23 (refonte) : étude de LABORATOIRE de la FRÉQUENCE DE DÉCISION (heure pleine, 15, 5, 1 min,
+# multi-horizons) sur bougies 1 min RÉELLES publiques de Bitvavo. Aucune clé, aucun ordre, aucune activation.
+name: nelyqor-etude-cadence
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - "nelyqor-trading/scripts/etude_cadence.py"
+      - ".github/workflows/nelyqor-etude-cadence.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nelyqor-etude-cadence-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: nelyqor-trading
+
+env:
+  NELYQOR_REAL_TRADING_ALLOWED: "false"
+  NELYQOR_ROLE: lab
+  TZ: UTC
+  MARCHES: BTC-EUR,ETH-EUR,SOL-EUR,XRP-EUR,ADA-EUR,DOGE-EUR,LINK-EUR,AVAX-EUR
+
+jobs:
+  etude:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13", cache: pip, cache-dependency-path: nelyqor-trading/requirements.lock}
+      - run: pip install -r requirements.lock
+      - name: Bougies 1 min publiques (90 jours)
+        run: python scripts/download_candles.py --interval 1m --days 90 --pause 0.05 --time-budget 3600 --markets "$MARCHES"
+      - name: Étude des cadences (choix puis jugement chronologiques)
+        run: python scripts/etude_cadence.py --markets "$MARCHES" --out ../etude_cadence.json | tee ../etude_cadence.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nelyqor-etude-cadence
+          path: |
+            etude_cadence.json
+            etude_cadence.txt
+          retention-days: 90

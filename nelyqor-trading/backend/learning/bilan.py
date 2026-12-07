@@ -56,7 +56,7 @@ class Trade:
 
 def round_trips(db: Database, mode: str = "simulation") -> list[Trade]:
     rows = db.q("SELECT f.ts, f.market, f.side, f.amount, f.price, f.fee_eur, i.strategy FROM fills f "
-                "LEFT JOIN intents i ON i.id = f.intent_id WHERE f.mode=? ORDER BY f.ts, f.id", (mode,))
+                "LEFT JOIN intents i ON i.id = f.intent_id WHERE f.mode=? ORDER BY f.ts, f.rowid", (mode,))
     lots: dict[str, deque[list[Any]]] = defaultdict(deque)  # market -> [qty restante, prix, frais/unité, ts, stratégie]
     out: list[Trade] = []
     for r in rows:

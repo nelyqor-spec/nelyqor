@@ -1,0 +1,53 @@
+# Nelyqor Trading — PATCH 23 (complément) : étude de LABORATOIRE de la RÉACTIVITÉ (événementiel, 1 s, 5 s, 15 s, 60 s)
+# sur TRANSACTIONS PUBLIQUES RÉELLES de Bitvavo. Aucune clé, aucun ordre, aucune activation.
+name: nelyqor-etude-reactivite
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - "nelyqor-trading/scripts/etude_reactivite.py"
+      - "nelyqor-trading/backend/analyse/reactif.py"
+      - ".github/workflows/nelyqor-etude-reactivite.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nelyqor-etude-reactivite-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+    working-directory: nelyqor-trading
+
+env:
+  NELYQOR_REAL_TRADING_ALLOWED: "false"
+  NELYQOR_ROLE: lab
+  TZ: UTC
+  MARCHES: BTC-EUR,ETH-EUR,SOL-EUR,XRP-EUR,ADA-EUR,DOGE-EUR,LINK-EUR,AVAX-EUR
+
+jobs:
+  etude:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13", cache: pip, cache-dependency-path: nelyqor-trading/requirements.lock}
+      - run: pip install -r requirements.lock
+      - name: Protocole (données synthétiques, aucune conclusion)
+        run: python scripts/etude_reactivite.py --synthetique --jours 0.5
+      - name: Transactions publiques réelles (7 jours) puis étude
+        run: python scripts/etude_reactivite.py --telecharger --jours 7 --markets "$MARCHES" --out ../etude_reactivite.json | tee ../etude_reactivite.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nelyqor-etude-reactivite
+          path: |
+            etude_reactivite.json
+            etude_reactivite.txt
+          retention-days: 90

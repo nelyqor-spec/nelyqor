@@ -48,7 +48,7 @@ class Regles:
     # PATCH 15 (contre-expertise) : méthode de REVENTE. « standard » = règle actuelle du moteur. Les autres sont des
     # variantes de RECHERCHE (laboratoire) : elles ne sont appliquées par le moteur qu'après validation et autorisation.
     sortie: str = "standard"        # standard | suiveur | partiel | sans_invalidation | suiveur_active | securise
-    #                                 | securise_suiveur
+    #                                 | securise_suiveur | suiveur_volatilite | essoufflement | essoufflement_suiveur
     suiveur_atr: float = 3.0        # stop suiveur : plus haute clôture depuis l'entrée − k × ATR (relevé à la clôture)
     objectif_r: float = 2.0         # partiel : moitié vendue à entrée + 2 R, stop du reste remonté au prix d'entrée
     rejeter_stop_franchi: bool = False  # variante labo : pas d'achat à une ouverture déjà sous son stop
@@ -61,6 +61,13 @@ class Regles:
     #  - « securise_suiveur » : les deux.
     activation_atr: float = 1.5
     securisation_atr: float = 1.5
+    # PATCH 23 (détection active) — variantes de RECHERCHE supplémentaires (laboratoire uniquement) :
+    #  - « suiveur_volatilite » : après un gain latent ≥ activation_atr × ATR d'entrée, stop = plus haute clôture −
+    #    suiveur_atr × ATR COURANT (s'élargit quand le marché s'agite, se resserre quand il se calme ; jamais baissé) ;
+    #  - « essoufflement » : après ce même gain, vente à l'ouverture suivante dès que la clôture passe sous sa moyenne
+    #    exponentielle courte (essoufflement_ema) ET que cette moyenne ne monte plus (élan perdu) ;
+    #  - « essoufflement_suiveur » : les deux.
+    essoufflement_ema: int = 9
     # PATCH 19 — stop INITIAL (recherche) : « atr » = clôture du signal − stop_atr × ATR (règle du moteur) ; « structure »
     # = plus bas des `structure_n` dernières bougies − 0,5 ATR, borné entre 1 et 4 ATR sous la clôture du signal
     stop_mode: str = "atr"           # | "structure" | "signal" (PATCH 20 : niveau fourni par la stratégie)
@@ -102,6 +109,8 @@ def simuler(df: pd.DataFrame, sig: Signals, r: Regles, debut: int = 0, fin: int 
     a = atr(h, lo, c) if atr_v is None else atr_v
     out: list[dict[str, Any]] = []
     cout_ordre = r.demi_ecart + r.glissement
+    e_court = (pd.Series(c).ewm(span=r.essoufflement_ema, adjust=False).mean().to_numpy()
+               if r.sortie.startswith("essoufflement") else None)
     arme, i = True, max(0, debut)
     while i < n:
         if not sig.entry[i]:
@@ -221,6 +230,20 @@ def simuler(df: pd.DataFrame, sig: Signals, r: Regles, debut: int = 0, fin: int 
                 sortie = o[j] * (1 - cout_ordre)
                 sortie_ouverture = True
                 break
+            if (e_court is not None and j + 1 < len(c) and j > e and c[j] == c[j] and tenue >= r.min_hold
+                    and max(plus_haut, c[j]) - px_e >= r.activation_atr * a[i]
+                    and c[j] < e_court[j] and e_court[j] <= e_court[j - 1]):
+                raison = "essoufflement"
+                j += 1
+                sortie = o[j] * (1 - cout_ordre)
+                sortie_ouverture = True
+                break
+            if r.sortie in ("suiveur_volatilite", "essoufflement_suiveur") and c[j] == c[j] and a[j] == a[j]:
+                plus_haut = max(plus_haut, c[j])
+                if plus_haut - px_e >= r.activation_atr * a[i]:
+                    stop = max(stop, plus_haut - r.suiveur_atr * float(a[j]))
+            elif r.sortie == "essoufflement" and c[j] == c[j]:
+                plus_haut = max(plus_haut, c[j])
             if r.sortie == "suiveur" and c[j] == c[j]:
                 plus_haut = max(plus_haut, c[j])
                 stop = max(stop, plus_haut - r.suiveur_atr * a[i])

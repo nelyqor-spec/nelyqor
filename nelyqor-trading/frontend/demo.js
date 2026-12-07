@@ -48,14 +48,14 @@ data["/api/robot"] = { filtres_actifs: [], profil: { actif: "equilibre", depuis_
     analyses: ["BTC-EUR", "ETH-EUR", "SOL-EUR", "XRP-EUR", "HYPE-EUR", "ADA-EUR", "DOGE-EUR", "LINK-EUR", "DOT-EUR", "AVAX-EUR"], non_eligibles: [{ raison: "liquidité insuffisante", n: 1 }],
     n_signaux: 3, n_achats: 0, n_refuses: 3,
     opportunites: [
-      { marche: "SOL-EUR", strategie: "breakout", statut: "refusée", motif: "risque_trop_eleve", motif_libelle: "Le risque l'emporte sur le gain attendu", raisons: ["l'objectif log-croissance/CVaR préfère rester en euros (J(f) <= 0)"], risque: 41, avantage_prudent: 0.0012 },
-      { marche: "BTC-EUR", strategie: "momentum", statut: "refusée", motif: "avantage_insuffisant", motif_libelle: "Gain attendu insuffisant après frais, écart de prix et incertitude", raisons: ["espérance nette prudente -0.0021 <= 0 après frais, spread et incertitude"], risque: 38, avantage_prudent: -0.0021 },
+      { marche: "SOL-EUR", strategie: "breakout", statut: "refusée", motif: "risque", motif_libelle: "Risque trop élevé : perte au stop au-delà du budget, ou rester en euros est préférable", raisons: ["l'objectif log-croissance/CVaR préfère rester en euros (J(f) <= 0)"], risque: 41, avantage_prudent: 0.0012 },
+      { marche: "BTC-EUR", strategie: "momentum", statut: "refusée", motif: "seuil_statistique", motif_libelle: "Seuil statistique non atteint : avantage net non démontré (t sous le seuil corrigé)", raisons: ["avantage net non démontré : t = 1.84 < seuil 3.95 (corrigé des tests multiples)"], risque: 38, avantage_prudent: -0.0021 },
       { marche: "DOGE-EUR", strategie: "rebound", statut: "refusée", motif: "historique_insuffisant", motif_libelle: "Pas assez de signaux passés pour une estimation fiable", raisons: ["seulement 9 signaux passés indépendants (< 20) : pas d'estimation fiable"], risque: 55, avantage_prudent: 0 }],
-    refus_par_motif: [{ motif: "avantage_insuffisant", libelle: "Gain attendu insuffisant après frais, écart de prix et incertitude", n: 1 }, { motif: "risque_trop_eleve", libelle: "Le risque l'emporte sur le gain attendu", n: 1 }, { motif: "historique_insuffisant", libelle: "Pas assez de signaux passés pour une estimation fiable", n: 1 }],
+    refus_par_motif: [{ motif: "seuil_statistique", libelle: "Seuil statistique non atteint : avantage net non démontré (t sous le seuil corrigé)", n: 1 }, { motif: "risque", libelle: "Risque trop élevé : perte au stop au-delà du budget, ou rester en euros est préférable", n: 1 }, { motif: "historique_insuffisant", libelle: "Historique insuffisant pour une estimation fiable (moins de 20 cycles)", n: 1 }],
     ventes: [], conservees: [{ market: "BTC-EUR", action: "conserver", reasons: ["thèse intacte"] }],
     pourquoi: ["DÉMO : 3 signaux détectés, tous refusés — motif principal : gain attendu insuffisant après frais. Attendre est l'option par défaut tant que le gain net n'est pas démontré.", "1 position conservée : thèse intacte, stop chez l'échange maintenu."],
     risque: { exposition_part: 0.21, exposition_niveau: "faible", positions: 1, risque_signaux_moyen: 44.7, risque_signaux_niveau: "modéré", note: "score de risque expérimental (0-100), non calibré : ce n'est pas une probabilité de perte" },
-    horaires: { derniere_analyse_ms: now - 40e3, prochaine_analyse_ms: now + 20e3, prochaine_analyse_note: "cycle de décision toutes les 60 s environ, tant que le moteur tourne", prochaine_bougie_ms: (Math.floor(now / 3600e3) + 1) * 3600e3, prochaine_bougie_note: "les signaux des stratégies changent surtout à la clôture de chaque bougie horaire" } } };
+    horaires: { derniere_analyse_ms: now - 40e3, prochaine_analyse_ms: now + 20e3, prochaine_analyse_note: "cycle de décision toutes les 60 s environ, tant que le moteur tourne", prochaine_bougie_ms: (Math.floor(now / 300e3) + 1) * 300e3, prochaine_bougie_libelle: "Prochaine bougie 5 min", prochaine_bougie_note: "décision continue : à chaque bougie 5 min clôturée, chaque marché est réévalué sur une bougie d'une heure glissante qui se termine à cette minute (plus d'attente de l'heure pleine)", cadence: "glissante" } } };
 data["/api/laboratoire"] = { filtres_actifs: [], filtres: [{ nom: "technique", libelle: "Pilier technique (pas d'achat en tendance baissière alignée)" }, { nom: "statistique", libelle: "Pilier statistique (pas d'achat en volatilité extrême)" }, { nom: "historique", libelle: "Pilier historique (stratégie gagnante par le passé sur cette crypto)" }, { nom: "trois_piliers", libelle: "Trois piliers réunis" }, { nom: "actualites", libelle: "Actualités négatives (aucun achat dans les 24 h)" }],
   laboratoire: { disponible: true, version: "démo", genere_ms: now - 5 * 3600e3, source: "DÉMO : données fictives", marches: ["BTC-EUR", "ETH-EUR", "SOL-EUR"], periode: { jours: 210 },
     verdicts_filtres: [{ filtre: "technique", valide: false, raison: "validé pour 1 stratégie(s) sur 6 : non activable globalement" }, { filtre: "statistique", valide: false, raison: "validé pour 0 stratégie(s) sur 6 : non activable globalement" }, { filtre: "historique", valide: false, raison: "validé pour 0 stratégie(s) sur 6 : non activable globalement" }, { filtre: "trois_piliers", valide: false, raison: "validé pour 0 stratégie(s) sur 6 : non activable globalement" }],
@@ -155,6 +155,39 @@ export function DEMO(path) {
       resolution: "1m", resolution_libelle: "démonstration", trace: "ligne", unite_direct: "1m", pas_ms: 6e4, duree_ms: duree, debut_ms: debut, fin_ms: fin,
       couverture_complete: true, debut_donnees_ms: debut, base, dernier: der, dernier_ms: fin, variation_eur: der - base, variation_pct: (der / base - 1) * 100,
       source: "DÉMONSTRATION — données fictives, aucune valeur de marché" });
+  }
+  if (path.startsWith("/api/strategies/apprentissage")) return Promise.resolve({ mode: "simulation", positions_cloturees: 2, meilleures: [], pires: [],
+    par_strategie_et_regime: [{ strategie: "momentum", regime: "haussier", positions: 2, resultat_eur: 4.1, rendement_moyen: 0.01, taux_reussite: 0.5, echantillon_suffisant: false }],
+    note: "DÉMONSTRATION — chiffres fictifs." });
+  if (path.startsWith("/api/opportunites_manquees")) return Promise.resolve({ disponible: true, en_suivi: 1, classees: 3, manquees: 1, erreurs_probables: 0,
+    par_cause: [{ cause: "garde", libelle: "seuil statistique non atteint (garde du moteur)", total: 2, hausses_reelles: 1, fausses_alertes: 1 },
+      { cause: "aucun_signal", libelle: "aucune stratégie n'a signalé (règles d'entrée non remplies)", total: 1, hausses_reelles: 0, fausses_alertes: 1 }],
+    dernieres: [], note: "DÉMONSTRATION — aucune donnée réelle." });
+  if (path.startsWith("/api/strategies/activite")) { // PATCH 23 : activité DÉMO explicitement étiquetée
+    const c = (nom, libelle, etat, o = {}) => ({ nom, libelle, etat, marches_surveilles: etat === "active" ? 171 : 0, positions_ouvertes: [], achats: 0, ventes: 0,
+      positions_cloturees: 0, resultat_realise_eur: "0.00", taux_reussite: null, dernier_signal: null, dernier_achat: null, dernier_refus: null, derniere_vente: null, ...o });
+    const t = Date.now();
+    return Promise.resolve({ mode: "simulation", note: "DÉMONSTRATION — chiffres fictifs, aucune transaction réelle.", strategies: [
+      c("momentum", "momentum", "active", { positions_ouvertes: ["BTC-EUR"], achats: 3, ventes: 2, positions_cloturees: 2, resultat_realise_eur: "4.10", taux_reussite: 0.5,
+        dernier_signal: { ts: t - 6e5, marche: "BTC-EUR", action: "acheter", acceptee: true, raisons: ["signal confirmé (démo)"] } }),
+      c("breakout", "breakout", "active", { dernier_refus: { ts: t - 9e5, marche: "ETH-EUR", action: "acheter", acceptee: false, raisons: ["garde statistique non passée (démo)"] } }),
+      c("retournement", "Retournement de tendance", "laboratoire (désactivée)"), c("creux_reprise", "Achat du creux après reprise confirmée", "laboratoire (désactivée)")] });
+  }
+  if (path.startsWith("/api/marqueurs/")) { // PATCH 23 : marqueurs DÉMO (aucune exécution réelle)
+    const mk = decodeURIComponent(path.split("/")[3].split("?")[0]), ref = mk === "BTC-EUR" ? 85400 : mk === "ETH-EUR" ? 3214.8 : 100, t = Date.now();
+    return Promise.resolve({ marche: mk, mode: "simulation", marqueurs: [
+      { t: t - 18 * 36e5, prix: ref * 0.986, sens: "achat", strategie: "momentum", nature: "ouverture", resultat_eur: null, rendement: null },
+      { t: t - 7 * 36e5, prix: ref * 0.999, sens: "vente", strategie: "momentum", nature: "vente_complete", resultat_eur: "1.05", rendement: 0.0082 }] });
+  }
+  if (path.startsWith("/api/montecarlo/")) { // PATCH 23 : simulation DÉMO explicitement étiquetée (aucune donnée de marché)
+    const tr = []; let g = 7;
+    const rnd = () => { g = (g * 16807) % 2147483647; return g / 2147483647 - 0.5; };
+    for (let k = 0; k < 40; k++) { let v = 0; const pts = []; for (let i = 0; i < 48; i++) { v += rnd() * 0.008; pts.push(+v.toFixed(5)); }
+      tr.push({ issue: v > 0.03 ? "vert" : v < -0.02 ? "rouge" : "bleu", points: pts }); }
+    const hz = (a, b) => ({ vert: a, rouge: b, bleu: +(1 - a - b).toFixed(3), barres: 1, ambigus: 0, variation_quantiles: {} });
+    return Promise.resolve({ disponible: true, methode: "DÉMONSTRATION — données fictives", trajectoires: 2000, objectif_relatif: 0.056, stop_relatif: -0.024,
+      horizons: { "15 min": hz(0, 0), "1 h": hz(0.001, 0.004), "4 h": hz(0.01, 0.05), "24 h": hz(0.08, 0.41), "7 j": hz(0.24, 0.74) }, traces: tr,
+      limites: ["Mode démonstration : aucune donnée de marché."], informatif: true, calcule_a: new Date().toISOString() });
   }
   if (path.startsWith("/api/robot/piliers/")) return Promise.resolve(structuredClone(PIL));
   if (path.startsWith("/api/control/")) return Promise.resolve({ ok: false, reasons: ["mode démo : aucune commande n'est envoyée"] });

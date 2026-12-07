@@ -181,7 +181,7 @@ def want_exit(eng: Engine, on: bool = True) -> None:
     if not on:
         eng.decider.evaluate_exit = lambda *a, **k: None  # type: ignore[method-assign]
         return
-    eng.decider.evaluate_exit = lambda m, s, df, h: Proposal(  # type: ignore[method-assign]
+    eng.decider.evaluate_exit = lambda m, s, df, h, **k: Proposal(  # type: ignore[method-assign]
         m.market, "vendre", "t", amount_base=h.qty, reasons=["sortie (test)"])
 
 

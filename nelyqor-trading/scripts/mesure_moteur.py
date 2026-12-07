@@ -46,6 +46,8 @@ class PubLent(Pub):
     def __init__(self, clock: FakeClock, n: int, latence_s: float) -> None:
         super().__init__(clock, n)
         self.latence_s = latence_s
+        self.requetes: dict[str, int] = {}
+        self.octets: dict[str, int] = {}
 
     async def ticker_book(self):  # noqa: ANN201
         await asyncio.sleep(self.latence_s)
@@ -54,7 +56,20 @@ class PubLent(Pub):
 
     async def candles(self, market, interval, limit=500, **k):  # noqa: ANN001,ANN201
         await asyncio.sleep(self.latence_s)
-        return await super().candles(market, interval, limit=limit, **k)
+        if interval == "5m":
+            # PATCH 23 (refonte) : bougies 5 min synthétiques, découpées dans les bougies horaires (12 par heure)
+            rows = []
+            for ts, r in self.df[market].tail(limit // 12 + 2).iterrows():
+                o, c = float(r.open), float(r.close)
+                for i in range(12):
+                    a_, b_ = o + (c - o) * i / 12, o + (c - o) * (i + 1) / 12
+                    rows.append([int(ts) + i * 300_000, a_, max(a_, b_), min(a_, b_), b_, float(r.volume) / 12])
+            rows = [x for x in rows if x[0] <= self.clock.now_ms()][-limit:]
+        else:
+            rows = await super().candles(market, interval, limit=limit, **k)
+        self.requetes[interval] = self.requetes.get(interval, 0) + 1
+        self.octets[interval] = self.octets.get(interval, 0) + len(json.dumps(rows, default=str))
+        return rows
 
 
 class Horloge(FakeClock):
@@ -68,11 +83,17 @@ class Horloge(FakeClock):
         return super().now_ms() + int((time.monotonic() - self._t0) * 1000)
 
 
+def _cpu(ru: resource.struct_rusage) -> float:
+    return ru.ru_utime + ru.ru_stime
+
+
 async def run(a: argparse.Namespace) -> dict:
     tmp = Path(tempfile.mkdtemp())
     clock = Horloge(int(time.time() * 1000) // 3_600_000 * 3_600_000)
-    s = Settings(db_path=tmp / "b.db", role="engine", secrets_dir=tmp)
-    eng = Engine(s, Database(s.db_path), PubLent(clock, a.marches, a.latence_ms / 1000), clock)
+    s = Settings(db_path=tmp / "b.db", role="engine", secrets_dir=tmp, cadence_decision=a.cadence)
+    pub = PubLent(clock, a.marches, a.latence_ms / 1000)
+    eng = Engine(s, Database(s.db_path), pub, clock)
+    ru0 = resource.getrusage(resource.RUSAGE_SELF)
     eng.start()
     stop, retards, perimes = asyncio.Event(), [], []
     mon = asyncio.create_task(surveiller_boucle(stop, retards))
@@ -108,7 +129,12 @@ async def run(a: argparse.Namespace) -> dict:
            "blocage_boucle_p99_s": round(r[int(len(r) * 0.99)], 3),
            "latence_reseau_ms": a.latence_ms,
            "vigie_donnees_perimees": f"{sum(perimes)}/{len(perimes)}",
-           "rss_mo": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)}
+           "rss_mo": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1),
+           # PATCH 23 (refonte) : cadence, temps CPU consommé, requêtes de bougies et volume JSON reçu, par intervalle
+           "cadence": a.cadence, "cpu_s": round(_cpu(resource.getrusage(resource.RUSAGE_SELF)) - _cpu(ru0), 1),
+           "requetes_bougies": dict(pub.requetes), "octets_bougies": dict(pub.octets),
+           "marches_series_glissantes": sum(1 for r in (eng.db.kv_get("scanner") or {}).get("rows", [])
+                                            if r.get("serie_decision") == "glissante")}
     if prof:
         b = io.StringIO()
         pstats.Stats(prof, stream=b).sort_stats("cumulative").print_stats(35)
@@ -122,6 +148,7 @@ def main() -> None:
     ap.add_argument("--cycles", type=int, default=3)
     ap.add_argument("--profil", action="store_true")
     ap.add_argument("--latence-ms", type=float, default=0.0, help="latence simulée de chaque requête REST")
+    ap.add_argument("--cadence", choices=["glissante", "horaire"], default="glissante")
     r = asyncio.run(run(ap.parse_args()))
     p = r.pop("profil", None)
     print(json.dumps(r, ensure_ascii=False))

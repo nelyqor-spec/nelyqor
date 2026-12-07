@@ -318,7 +318,7 @@ class Bras:
     # ------------------------------------------------------------ état relu de la base du bras
     def _registre(self) -> Ledger:
         led = Ledger(self.capital)
-        for f in self.db.q("SELECT * FROM fills WHERE mode='simulation' ORDER BY ts, id"):
+        for f in self.db.q("SELECT * FROM fills WHERE mode='simulation' ORDER BY ts, rowid"):
             led.apply_fill(Fill(f["ts"], f["market"], f["side"], D(f["amount"]), D(f["price"]), D(f["fee"]),
                                 f["fee_currency"], D(f["fee_eur"]) if f["fee_eur"] else None, f["id"]))
         return led
