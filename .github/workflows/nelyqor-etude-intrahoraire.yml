@@ -1,0 +1,57 @@
+# Nelyqor Trading — PATCH 23 : étude de LABORATOIRE de la détection intrahoraire (bougies 1, 5, 10, 15, 30 min) avec
+# contexte 1 h / 4 h / 24 h, sur données RÉELLES publiques de Bitvavo. Aucune clé, aucun ordre, aucune activation :
+# le moteur continue de décider sur bougies 1 h.
+name: nelyqor-etude-intrahoraire
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - "nelyqor-trading/scripts/etude_intrahoraire.py"
+      - ".github/workflows/nelyqor-etude-intrahoraire.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nelyqor-etude-intrahoraire-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: nelyqor-trading
+
+env:
+  NELYQOR_REAL_TRADING_ALLOWED: "false"
+  NELYQOR_ROLE: lab
+  TZ: UTC
+  MARCHES: BTC-EUR,ETH-EUR,SOL-EUR,XRP-EUR,ADA-EUR,DOGE-EUR,LINK-EUR,AVAX-EUR
+
+jobs:
+  etude:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13", cache: pip, cache-dependency-path: nelyqor-trading/requirements.lock}
+      - run: pip install -r requirements.lock
+      - name: Bougies publiques (1 h 400 j ; 30 et 15 min 120 j ; 5 min 60 j ; 1 min 21 j)
+        run: |
+          python scripts/download_candles.py --interval 1h --days 400 --pause 0.05 --time-budget 900 --markets "$MARCHES"
+          python scripts/download_candles.py --interval 30m --days 120 --pause 0.05 --time-budget 900 --markets "$MARCHES"
+          python scripts/download_candles.py --interval 15m --days 120 --pause 0.05 --time-budget 900 --markets "$MARCHES"
+          python scripts/download_candles.py --interval 5m --days 60 --pause 0.05 --time-budget 1200 --markets "$MARCHES"
+          python scripts/download_candles.py --interval 1m --days 21 --pause 0.05 --time-budget 1800 --markets "$MARCHES"
+      - name: Étude intrahoraire (choix puis jugement chronologiques)
+        run: python scripts/etude_intrahoraire.py --markets "$MARCHES" --out ../etude_intrahoraire.json | tee ../etude_intrahoraire.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nelyqor-etude-intrahoraire
+          path: |
+            etude_intrahoraire.json
+            etude_intrahoraire.txt
+          retention-days: 90
