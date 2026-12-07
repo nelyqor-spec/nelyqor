@@ -291,13 +291,15 @@ async def test_mode_experimental_desactive_par_defaut_et_commande_signee(tmp_pat
     assert not json.loads(db.one("SELECT result FROM control_commands WHERE id='e2'")["result"])["ok"]
 
 
-def test_api_mode_experimental(tmp_path):
+def test_api_mode_experimental(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
 
     from backend.api.app import create_app
     from backend.api.auth import AuthManager, hash_password
     from backend.core.config import Settings
     from backend.storage.channels import open_command_writer
+    lab = tmp_path / "labo.json"
+    monkeypatch.setenv("NELYQOR_LABO_FILE", str(lab))
     s = Settings(db_path=tmp_path / "e.db", role="api", secrets_dir=tmp_path, cookie_secure=True)
     open_command_writer(s.commands_file).close()
     c = TestClient(create_app(s, AuthManager(hash_password("un-mot-de-passe-solide-42"))), base_url="https://t")
@@ -307,7 +309,12 @@ def test_api_mode_experimental(tmp_path):
     assert r["actif"] is False and r["bilan"]["positions"] == 0 and r["regles"]["positions_max"] == 3
     assert c.post("/api/control/experimental", json={"actif": True}).status_code == 403            # CSRF requis
     assert c.post("/api/control/experimental", json={"actif": True}, headers=h).status_code == 422  # confirmation
-    assert c.post("/api/control/experimental", json={"actif": True, "confirmation": True}, headers=h).status_code == 200
+    ok = {"actif": True, "confirmation": True}
+    assert c.post("/api/control/experimental", json=ok, headers=h).status_code == 409   # non validé au laboratoire
+    lab.write_text(json.dumps({"version": "laboratoire-1", "experimental_valide": False}))
+    assert c.post("/api/control/experimental", json=ok, headers=h).status_code == 409
+    lab.write_text(json.dumps({"version": "laboratoire-1", "experimental_valide": True}))
+    assert c.post("/api/control/experimental", json=ok, headers=h).status_code == 200
     assert c.post("/api/control/experimental", json={"actif": False}, headers=h).status_code == 200  # arrêt libre
     cmds = [r["command"] for r in open_command_writer(s.commands_file).q("SELECT command FROM control_commands")]
     assert cmds == ["set_experimental", "set_experimental"]

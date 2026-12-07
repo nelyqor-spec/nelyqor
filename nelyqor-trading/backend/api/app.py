@@ -1388,8 +1388,13 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
 
     @app.post("/api/control/experimental")
     def set_experimental(body: ExperimentalBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 25 : activation seulement si le laboratoire a VALIDÉ la règle expérimentale sur données inédites
+        (`experimental_valide` dans la publication du laboratoire) — mesuré sur Bitvavo réel, la règle pré-enregistrée
+        perd après frais : elle reste au laboratoire. L'arrêt est toujours possible."""
         if body.actif and not body.confirmation:
             raise HTTPException(422, "confirmation requise")
+        if body.actif and not (labo() or {}).get("experimental_valide"):
+            raise HTTPException(409, "mode expérimental non validé par le laboratoire sur données inédites")
         return command("set_experimental", {"actif": body.actif}, request)
 
     @app.post("/api/control/filtres")
