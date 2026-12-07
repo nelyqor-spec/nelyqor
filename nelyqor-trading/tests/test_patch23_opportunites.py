@@ -303,3 +303,25 @@ def test_apprentissage_par_strategie_et_regime(tmp_path):
     t = a["par_strategie_et_regime"][0]
     assert (t["strategie"], t["regime"], t["positions"], t["taux_reussite"]) == ("momentum", "haussier", 1, 1.0)
     assert t["echantillon_suffisant"] is False and a["meilleures"][0]["raisons_achat"] == ["signal confirmé"]
+
+
+def test_journal_manquees_conserve_apres_redemarrage() -> None:
+    """Le journal (entrées suivies, classées, compteurs) survit à un redémarrage : rien de ce qui a été appris n'est
+    perdu lors d'une mise à jour ; un état illisible est ignoré sans bloquer le démarrage."""
+    import json
+
+    from backend.analyse.manquees import JournalManquees
+    j = JournalManquees()
+    t0 = 1_770_000_000_000
+    j.ouvrir({"market": "BTC-EUR", "sens": "hausse", "prix": 100.0}, {"resultat": "aucun signal"}, t0)
+    j.ouvrir({"market": "ETH-EUR", "sens": "hausse", "prix": 10.0}, {"resultat": "aucun signal"}, t0 + 50 * 60_000)
+    j.mettre_a_jour({"BTC-EUR": 103.0, "ETH-EUR": 10.0}, t0 + 61 * 60_000)        # BTC classé, ETH encore suivi
+    etat = json.loads(json.dumps(j.etat()))                                      # aller-retour par la base (JSON)
+    k = JournalManquees()
+    assert k.restaurer(etat)
+    assert k.resume()["classees"] == 1 and k.resume()["en_suivi"] == 1 and k.resume()["manquees"] == 1
+    k.mettre_a_jour({"ETH-EUR": 10.0}, t0 + 111 * 60_000)                         # le suivi continue après reprise
+    assert k.resume()["classees"] == 2
+    vide = JournalManquees()
+    assert not vide.restaurer({"version": 1, "closes": 5}) and not vide.restaurer("x") and not vide.restaurer(None)
+    assert vide.resume()["classees"] == 0

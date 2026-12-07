@@ -45,6 +45,10 @@ services:
       NELYQOR_NTFY_DETAILS: ${NELYQOR_NTFY_DETAILS:-false}
       # notifications d'achat / vente EXÉCUTÉS : details (défaut) | sans_montants | off
       NELYQOR_NTFY_TRANSACTIONS: ${NELYQOR_NTFY_TRANSACTIONS:-details}
+      # PATCH 23 : décision sur séries glissantes + réévaluation événementielle (défaut). Retour à l'ancien
+      # comportement sans changer de version : NELYQOR_CADENCE_DECISION=horaire et NELYQOR_REACTIVITE=arret dans .env
+      NELYQOR_CADENCE_DECISION: ${NELYQOR_CADENCE_DECISION:-glissante}
+      NELYQOR_REACTIVITE: ${NELYQOR_REACTIVITE:-evenementielle}
     volumes:
       - engine_data:/engine      # base du moteur : jamais montée ailleurs (phase 5)
       - commands:/commands:ro    # commandes déposées par l'API : lues, jamais écrites par le moteur

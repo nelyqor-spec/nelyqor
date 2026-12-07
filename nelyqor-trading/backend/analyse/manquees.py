@@ -114,6 +114,28 @@ class JournalManquees:
             n += 1
         return n
 
+    def etat(self) -> dict[str, Any]:
+        """État COMPLET (entrées suivies, entrées classées, compteurs) : enregistré à chaque publication et relu au
+        démarrage, pour qu'un redémarrage ou une mise à jour ne perde jamais ce qui a été appris."""
+        return {"version": 1, "ouvertes": dict(self.ouvertes), "closes": list(self.closes),
+                "compteurs": {k: dict(v) for k, v in self.compteurs.items()}}
+
+    def restaurer(self, etat: Any) -> bool:
+        """Recharge un état enregistré par `etat()`. Une donnée illisible est ignorée (journal vide), jamais fatale."""
+        if not isinstance(etat, dict) or etat.get("version") != 1:
+            return False
+        try:
+            ouvertes = {str(k): dict(v) for k, v in (etat.get("ouvertes") or {}).items()}
+            closes = [dict(e) for e in (etat.get("closes") or [])]
+            compteurs = {str(k): {str(i): int(n) for i, n in dict(v).items()}
+                         for k, v in (etat.get("compteurs") or {}).items()}
+        except (TypeError, ValueError):
+            return False
+        self.ouvertes = ouvertes
+        self.closes = deque(closes, maxlen=self.closes.maxlen)
+        self.compteurs = compteurs
+        return True
+
     def resume(self) -> dict[str, Any]:
         par_cause = []
         for k, c in sorted(self.compteurs.items(), key=lambda kv: -sum(kv[1].values())):
