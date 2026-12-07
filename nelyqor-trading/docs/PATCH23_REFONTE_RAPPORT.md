@@ -109,7 +109,30 @@ d'entrée pré-enregistrée (cassure du plus haut de 24 bougies + 0,2 %, ou rebo
 stop 3 %). La sonde remplace la garde statistique, qui ne passerait jamais sur des données synthétiques : **seule la
 mécanique est mesurée.** Reproductible : `TZ=UTC NELYQOR_ROLE=lab python scripts/scenarios_patch23.py`.
 
-TABLEAU_SCENARIOS
+| Scénario | Moteur | Achats | Ventes | Doublons | Renforts | Opport. manquées | Délai détection (s) | Net (€) | Perte max (€) | Faux signaux | Ventes prématurées | Latence p50/p95/p99 (ms) | CPU (s) | RSS (Mo) | Erreurs |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| chute_puis_rebond | ancien | 1 | 0 | 0 | 0 | 1/1 | — | -0.023 | 0.028 | 0 | 0 | — / — / — | 2.5 | 197.3 | 0 |
+| chute_puis_rebond | nouveau | 3 | 0 | 0 | 2 | 0/1 | 560 | +0.814 | 0.011 | 0 | 0 | 1.08 / 4.13 / 5.30 | 40.62 | 197.4 | 0 |
+| fausse_reprise_puis_chute | ancien | 0 | 0 | 0 | 0 | 0/0 | — | +0.000 | 0.000 | 0 | 0 | — / — / — | 2.06 | 197.5 | 0 |
+| fausse_reprise_puis_chute | nouveau | 1 | 1 | 0 | 0 | 0/0 | — | -0.347 | 0.347 | 1 | 0 | 2.03 / 4.85 / 5.63 | 44.6 | 197.7 | 0 |
+| hausse_rapide_quelques_secondes | ancien | 1 | 0 | 0 | 0 | 1/1 | — | -0.023 | 0.028 | 0 | 0 | — / — / — | 2.65 | 197.5 | 0 |
+| hausse_rapide_quelques_secondes | nouveau | 3 | 0 | 0 | 2 | 0/1 | 3 | +0.133 | 0.064 | 0 | 0 | 1.17 / 4.58 / 5.86 | 42.94 | 197.6 | 0 |
+| cassure_de_resistance | ancien | 1 | 0 | 0 | 0 | 1/1 | — | -0.068 | 0.094 | 0 | 0 | — / — / — | 2.43 | 197.4 | 0 |
+| cassure_de_resistance | nouveau | 3 | 0 | 0 | 2 | 0/1 | 100 | +0.261 | 0.248 | 0 | 0 | 1.18 / 5.16 / 7.07 | 41.24 | 197.6 | 0 |
+| longue_tendance_haussiere | ancien | 3 | 0 | 0 | 2 | 1/1 | — | +0.703 | 0.026 | 0 | 0 | — / — / — | 2.63 | 197.4 | 0 |
+| longue_tendance_haussiere | nouveau | 3 | 0 | 0 | 2 | 0/1 | 571 | +2.221 | 0.021 | 0 | 0 | 1.15 / 4.67 / 5.77 | 37.8 | 197.5 | 0 |
+| retournement_baissier_brutal | ancien | 0 | 0 | 0 | 0 | 1/1 | — | +0.000 | 0.000 | 0 | 0 | — / — / — | 1.9 | 197.6 | 0 |
+| retournement_baissier_brutal | nouveau | 3 | 1 | 0 | 2 | 0/1 | 139 | -1.341 | 1.920 | 1 | 0 | 2.25 / 5.80 / 7.06 | 39.92 | 197.6 | 0 |
+| opportunites_a_des_heures_differentes | ancien | 3 | 0 | 0 | 0 | 2/3 | 480 | -0.070 | 0.083 | 0 | 0 | — / — / — | 3.49 | 218.6 | 0 |
+| opportunites_a_des_heures_differentes | nouveau | 8 | 0 | 0 | 5 | 0/3 | 42, 11, 12 | +0.864 | 0.065 | 0 | 0 | 1.35 / 3.47 / 4.41 | 36.6 | 218.8 | 0 |
+| interruption_websocket | ancien | 1 | 0 | 0 | 0 | 1/1 | — | -0.023 | 0.028 | 0 | 0 | — / — / — | 2.2 | 197.6 | 0 |
+| interruption_websocket | nouveau | 1 | 0 | 0 | 0 | 0/1 | 180 | -0.022 | 0.029 | 0 | 0 | 1.22 / 5.38 / 6.54 | 36.86 | 197.5 | 0 |
+| volatilite_extreme | ancien | 18 | 10 | 0 | 17 | 0/0 | — | -5.110 | 5.414 | 10 | 10 | — / — / — | 2.47 | 197.2 | 0 |
+| volatilite_extreme | nouveau | 36 | 21 | 0 | 35 | 0/0 | — | -11.178 | 13.817 | 21 | 21 | 1.07 / 4.02 / 5.22 | 40.37 | 197.4 | 0 |
+| marche_sans_opportunite | ancien | 0 | 0 | 0 | 0 | 0/0 | — | +0.000 | 0.000 | 0 | 0 | — / — / — | 2.28 | 197.4 | 0 |
+| marche_sans_opportunite | nouveau | 0 | 0 | 0 | 0 | 0/0 | — | +0.000 | 0.000 | 0 | 0 | 2.02 / 5.78 / 7.63 | 41.51 | 197.5 | 0 |
+
+(Net et perte max en euros pour des achats de 10 € ; « faux signaux » = positions clôturées en perte.)
 
 Lecture :
 - **Opportunités** : le nouveau moteur capte les 8 mouvements définis (délai 3 s à 9,5 min) ; l'ancien n'en capte
@@ -121,13 +144,13 @@ Lecture :
 - **Doublons** (deux achats du même marché à moins de 60 s) : **0 partout**. Les « renforts » sont des achats
   ultérieurs d'une position ouverte, décidés par le cycle normal selon ses règles existantes (inchangées).
 - **Ce qui est moins bon** : en **volatilité extrême** et dans la **fausse reprise**, le nouveau moteur réagit davantage
-  et perd davantage avec cette sonde naïve (plus de transactions, plus de ventes « prématurées » au sens « le prix est
+  et perd davantage avec cette sonde naïve (volatilité extrême : 36 achats contre 18, −11,18 € contre −5,11 € ; plus de transactions, plus de ventes « prématurées » au sens « le prix est
   remonté de 2 % dans les 30 min »). La réactivité amplifie la qualité — bonne ou mauvaise — du signal d'entrée ;
   c'est pourquoi aucune règle d'entrée n'est assouplie et la garde statistique reste obligatoire.
 - **Latence interne** (événement → début de réévaluation) : p50 ≈ 1–2 ms, p95 ≈ 3–7 ms, p99 ≈ 4–10 ms, très en dessous
   des objectifs (médiane < 250 ms, p95 < 1 s). Durée d'une réévaluation p95 ≈ 3 ms.
 - **CPU / RAM** : ≈ 40 s de CPU pour 90 min simulées à 3 marchés (≈ 0,7 % d'un cœur), contre ≈ 2,5 s pour l'ancien ;
-  RSS ≈ 196 Mo, **sans croissance** pendant le scénario.
+  RSS ≈ 197 Mo (un processus par exécution), **sans croissance** pendant le scénario.
 
 ## 8. Nouvelles stratégies et sorties — données réelles (20 marchés, 1 100 jours, bougies 1 h)
 
@@ -214,10 +237,10 @@ ni par l'exécution (testé) et ne bloque rien.
 
 | Contrôle | Résultat |
 |---|---|
-| Suite Python complète (`pytest tests/`) | RESULTAT_SUITE |
+| Suite Python complète (`pytest tests/`) | **1 632 réussis**, 1 ignoré, 1 échec attendu (xfail), 0 échec |
 | `test_patch23_cadence.py` | 14 réussis |
 | `test_patch23_opportunites.py` | 19 réussis |
-| `test_patch23_scenarios.py` (sous-ensemble rapide + garde-fou stop) | 2 réussis |
+| `test_patch23_scenarios.py` (sous-ensemble rapide, garde-fou stop, ordre des exécutions) | 3 réussis |
 | ruff (`backend`, `tests`) | aucun défaut |
 | mypy (156 fichiers) | aucun défaut |
 | Banc complet des 10 scénarios × 2 moteurs | 20 exécutions, 0 erreur de boucle, 0 doublon |
