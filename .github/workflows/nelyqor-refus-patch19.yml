@@ -1,0 +1,80 @@
+# Nelyqor Trading — PATCH 21 : les garde-fous du Patch 19 bloquent-ils systématiquement des achats cohérents ?
+# Rejeu du VRAI moteur de décision de `main` (avant correction) et de la branche (après correction) sur les MÊMES bougies
+# réelles publiques de Bitvavo, aux mêmes heures ; comptage des refus par étape et appariement proposition par proposition.
+# Laboratoire uniquement : aucune clé, aucun ordre, aucune base de production.
+name: nelyqor-refus-patch19
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - "nelyqor-trading/scripts/refus_patch19.py"
+      - "nelyqor-trading/backend/portfolio/**"
+      - ".github/workflows/nelyqor-refus-patch19.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nelyqor-refus-patch19-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: nelyqor-trading
+
+env:
+  NELYQOR_REAL_TRADING_ALLOWED: "false"
+  NELYQOR_ROLE: lab
+  TZ: UTC
+  MARCHES: BTC-EUR,ETH-EUR,SOL-EUR,XRP-EUR,ADA-EUR,DOGE-EUR,LTC-EUR,DOT-EUR,LINK-EUR,AVAX-EUR,NEAR-EUR,BCH-EUR,TRX-EUR,XLM-EUR,ATOM-EUR,UNI-EUR,AAVE-EUR,SHIB-EUR,ETC-EUR,HBAR-EUR,ALGO-EUR,FIL-EUR,INJ-EUR,TAO-EUR
+
+jobs:
+  refus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - name: Version d'avant correction (main)
+        uses: actions/checkout@v4
+        with: {ref: main, path: main_wt, persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13", cache: pip, cache-dependency-path: nelyqor-trading/requirements.lock}
+      - run: pip install -r requirements.lock
+      - name: Bougies 1 h publiques (240 jours) et caractéristiques des marchés
+        run: |
+          python scripts/download_candles.py --interval 1h --days 240 --pause 0.05 --time-budget 1500 --root ../donnees --markets "$MARCHES"
+          python - <<'EOF'
+          import asyncio, json, sys
+          sys.path.insert(0, ".")
+          from backend.market_data.bitvavo_rest import BitvavoREST
+          async def go():
+              r = BitvavoREST()
+              try:
+                  json.dump(await r.markets(), open("../marches.json", "w"))
+              finally:
+                  await r.client.aclose()
+          asyncio.run(go())
+          EOF
+      - name: Rejeu avant (main) et après (branche), mêmes données, en parallèle
+        run: |
+          COMMUN="--data-root ../donnees --markets-json ../marches.json --markets $MARCHES --jours 90"
+          python scripts/refus_patch19.py rejouer --racine ../main_wt/nelyqor-trading --etiquette "avant (main $(git -C ../main_wt rev-parse --short HEAD))" $COMMUN --out ../avant.json > ../avant.log 2>&1 &
+          PA=$!
+          python scripts/refus_patch19.py rejouer --racine . --etiquette "apres (branche $(git rev-parse --short HEAD))" $COMMUN --out ../apres.json > ../apres.log 2>&1 &
+          PB=$!
+          A=0; B=0; wait $PA || A=$?; wait $PB || B=$?
+          tail -30 ../avant.log; tail -30 ../apres.log
+          test $A -eq 0 && test $B -eq 0
+      - name: Comparaison appariée
+        run: python scripts/refus_patch19.py comparer ../avant.json ../apres.json --out ../refus_patch19.json | tee ../refus_patch19.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nelyqor-refus-patch19
+          path: |
+            refus_patch19.json
+            refus_patch19.txt
+          retention-days: 90
