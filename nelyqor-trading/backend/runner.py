@@ -79,6 +79,11 @@ def invariants_achat(p: Any) -> str | None:
     """PATCH 19 (P0) — invariants d'une proposition d'achat du moteur principal, revérifiés juste avant la soumission.
     Renvoie le motif de l'incohérence, ou None."""
     d = p.details or {}
+    if d.get("methode") == "stratégie expérimentale (PATCH 27)":
+        # PATCH 27 : stratégies expérimentales autorisées par le propriétaire (simulation, budget borné)
+        from .portfolio import strategies_experimentales as SE
+
+        return SE.invariants(d)
     if d.get("experimental") is not None or d.get("methode") == "mode expérimental (PATCH 25)":
         # PATCH 25 : invariants propres aux positions expérimentales
         from .portfolio import experimental as EX
@@ -293,6 +298,8 @@ class Engine:
         self.manquees = JournalManquees()          # PATCH 23 : opportunités manquées (observation seule)
         from .portfolio.experimental import Mutualisation
         self.mutualisation = Mutualisation()       # PATCH 25 : mode expérimental (calculée seulement s'il est actif)
+        from .portfolio.strategies_experimentales import Flux15m
+        self.flux_exp = Flux15m()                  # PATCH 27 : bougies 15 min des stratégies expérimentales
         try:                                       # repris après un redémarrage ou une mise à jour (rien n'est perdu)
             self.manquees.restaurer(self.db.kv_get("opportunites_manquees_etat"))
         except Exception:  # noqa: BLE001 — un journal illisible n'empêche jamais le démarrage
@@ -1118,7 +1125,7 @@ class Engine:
                 elif c == "set_baleines_mode":
                     res = self.set_baleines_mode(payload.get("mode"), actor)
                 elif c == "set_experimental":
-                    res = self.set_experimental(payload.get("actif"), actor)
+                    res = self.set_experimental(payload.get("actif"), actor, payload.get("autorisation"))
                 else:
                     res = {"ok": False, "reasons": ["commande inconnue"]}
             except Exception as e:  # noqa: BLE001
@@ -1871,19 +1878,32 @@ class Engine:
 
         return bool((self.db.kv_get(EX.CLE_REGLAGE) or {}).get("actif"))
 
-    def set_experimental(self, actif: Any, actor: str = "owner") -> dict[str, Any]:
+    def autorisation_experimentale(self) -> str | None:
+        """PATCH 27 : « proprietaire » si le propriétaire a autorisé les stratégies expérimentales (simulation)."""
+        from .portfolio import experimental as EX
+
+        r = self.db.kv_get(EX.CLE_REGLAGE) or {}
+        return r.get("autorisation") if r.get("actif") else None
+
+    def set_experimental(self, actif: Any, actor: str = "owner", autorisation: Any = None) -> dict[str, Any]:
         """Active ou désactive le mode expérimental (SIMULATION seulement ; commande signée du propriétaire). Ne touche ni
         au mode réel, ni aux positions ouvertes, ni aux protections ; désactivé, plus aucune position expérimentale."""
         from .portfolio import experimental as EX
 
         if not isinstance(actif, bool):
             return {"ok": False, "reasons": ["valeur invalide (vrai ou faux attendu)"]}
+        if autorisation not in (None, "laboratoire", "proprietaire"):
+            return {"ok": False, "reasons": ["autorisation invalide"]}
         now = self.clock.now_ms()
         old = self.experimental_actif()
-        self.db.kv_set(EX.CLE_REGLAGE, {"actif": actif, "depuis_ms": now, "par": actor}, now)
+        reglage = {"actif": actif, "depuis_ms": now, "par": actor,
+                   "autorisation": (autorisation or "laboratoire") if actif else None,
+                   "portee": "simulation uniquement ; exposition expérimentale ≤ 10 % ; trading réel inchangé (désactivé)"}
+        self.db.kv_set(EX.CLE_REGLAGE, reglage, now)
         self.db.exec("INSERT INTO audit(ts,actor,action,ip,ok,details) VALUES(?,?,?,?,?,?)",
                      (now, actor, "mode expérimental", "moteur", 1,
-                      json.dumps({"de": old, "vers": actif, "portee": "simulation, nouvelles entrées"}, ensure_ascii=False)))
+                      json.dumps({"de": old, "vers": actif, "autorisation": reglage["autorisation"],
+                                  "portee": "simulation, nouvelles entrées"}, ensure_ascii=False)))
         self.last_decision_ms = 0
         return {"ok": True, "actif": actif}
 
@@ -1908,6 +1928,16 @@ class Engine:
         from .portfolio import experimental as EX
 
         e = p.details.get("experimental") or {}
+        if p.details.get("methode") == "stratégie expérimentale (PATCH 27)":
+            from .portfolio import strategies_experimentales as SE
+
+            j = list(self.db.kv_get(SE.CLE_JOURNAL, []) or [])
+            j.append({"ts": now, "marche": mk, "strategie": p.strategy, "montant_eur": str(p.amount_quote),
+                      "intent_id": intent_id, "stop": p.details.get("stop"), "signal": e.get("signal"),
+                      "budget_risque": e.get("budget_risque"), "perte_au_stop_eur": p.details.get("perte_estimee_au_stop_eur"),
+                      "structure": e.get("structure")})
+            self.db.kv_set(SE.CLE_JOURNAL, j[-2000:], now)
+            return
         j = list(self.db.kv_get(EX.CLE_JOURNAL, []) or [])
         j.append({"ts": now, "marche": mk, "strategie": p.strategy, "montant_eur": str(p.amount_quote),
                   "intent_id": intent_id, "stop": p.details.get("stop"),
@@ -1915,6 +1945,130 @@ class Engine:
                   "n_cycles_marche": e.get("n_cycles_marche"),
                   "refus_moteur_principal": (e.get("refus_moteur_principal") or [])[:3]})
         self.db.kv_set(EX.CLE_JOURNAL, j[-2000:], now)
+
+    async def _suivre_sorties_exp(self, now: int, held: dict[str, Any], meta: dict[str, Any]) -> dict[str, str]:
+        """PATCH 27 : positions des stratégies expérimentales ouvertes ; une position disparue (stop, sortie, vente)
+        date la dernière sortie de sa stratégie (carence du laboratoire). Les bougies 15 min restent relues tant
+        qu'une position est ouverte, même si le mode est désactivé ensuite (règle de sortie toujours appliquée)."""
+        from .portfolio import strategies_experimentales as SE
+
+        ouvertes = {mk: str((meta.get(mk) or {}).get("strategy")) for mk in held
+                    if (meta.get(mk) or {}).get("strategy") in SE.PRIORITAIRES}
+        etat = dict(self.db.kv_get(SE.CLE_SORTIES, {}) or {})
+        avant = dict(etat.get("ouvertes") or {})
+        sorties = dict(etat.get("sorties") or {})
+        for mk, nom in avant.items():
+            if mk not in ouvertes:
+                sorties[nom] = now
+        if ouvertes != avant or sorties != etat.get("sorties"):
+            self.db.kv_set(SE.CLE_SORTIES, {"ouvertes": ouvertes, "sorties": sorties}, now)
+        if ouvertes:
+            try:
+                await self.flux_exp.maj(self.rest, now)
+            except Exception:  # noqa: BLE001 — sans données, aucune sortie de stratégie : le stop natif reste posé
+                log.warning("bougies 15 min expérimentales non relues")
+        flux = self.flux_exp
+        self.decider.sortie_experimentale = (
+            lambda m, pos: SE.sortie(flux, self.clock.now_ms(), pos.strategy, m, int(pos.entry_ts)))
+        return ouvertes
+
+    async def _candidats_strategies_exp(self, mode: str, now: int, held: dict[str, Any], meta: dict[str, Any],
+                                        equity: Decimal, cash: Decimal, exp_ctx: Any, candidats: list[dict[str, Any]],
+                                        entrees: list[dict[str, Any]]) -> None:
+        """PATCH 27 — propositions d'achat EXPÉRIMENTALES (autorisation du propriétaire, simulation). Elles suivent
+        ensuite le chemin ordinaire : classement après les opportunités validées, invariants, Guardian, stop natif."""
+        from .portfolio import strategies_experimentales as SE
+        from .portfolio.decision import Proposal, perte_au_stop
+        from .portfolio.sizing import min_achat_protegeable
+
+        ouvertes = await self._suivre_sorties_exp(now, held, meta)
+        if mode != "simulation" or self.autorisation_experimentale() != "proprietaire":
+            return
+        try:
+            await self.flux_exp.maj(self.rest, now)
+            sorties = dict((self.db.kv_get(SE.CLE_SORTIES, {}) or {}).get("sorties") or {})
+            sigs = SE.signaux(self.flux_exp, now, sorties, ouvertes)
+        except Exception:  # noqa: BLE001 — en cas d'échec : aucun achat expérimental (jamais l'inverse)
+            log.exception("stratégies expérimentales indisponibles ce cycle")
+            return
+        for g in sigs:
+            if "refus" in g:
+                entrees.append({"market": "-", "strategy": "expérimental", "action": "attendre", "accepted": False,
+                                "reasons": [g["refus"]]})
+                continue
+            mk, nom = g["marche"], g["strategie"]
+            st = self.states.get(mk)
+            p = Proposal(mk, "attendre", nom, reasons=[f"{nom} (EXPÉRIMENTAL, non validé) : S = {g['S']:.2f}, "
+                                                      f"accord {g['A']} horizons"])
+            ent = {"market": mk, "strategy": nom, "action": "attendre", "accepted": False, "reasons": p.reasons,
+                   "experimental": True, "decision_ms": now, "bougie_ms": g["barre_ms"],
+                   "prix_achat": float(st.best_ask or 0) or None if st else None,
+                   "prix_vente": float(st.best_bid or 0) or None if st else None}
+            entrees.append(ent)
+            if st is None or st.info is None:
+                p.reasons.append("marché non suivi par le moteur : aucun achat")
+                continue
+            el = check_eligibility(st, self.limits, now, self.s.quote_currency, self.clock_skew_ms)
+            if not el.eligible:
+                p.reasons.append("marché non éligible : " + "; ".join(el.reasons)[:200])
+                continue
+            if mk in held:
+                p.reasons.append("position déjà ouverte sur ce marché (aucun renforcement)")
+                continue
+            bid, ask = st.best_bid, st.best_ask
+            if not bid or not ask or bid <= 0:
+                p.reasons.append("carnet indisponible : aucun achat")
+                continue
+            ecart = float((ask - bid) / ask)
+            if ecart > SE.REGLES.ecart_max:
+                p.reasons.append(f"écart achat/vente {ecart:.2%} > {SE.REGLES.ecart_max:.2%}")
+                continue
+            stop = D(str(float(bid) * (1 - g["stop_frac"])))
+            g_cout = ecart / 2 + 0.001
+            perte = perte_au_stop(float(ask), float(stop), g_cout, float(self.fee_taker))
+            min_prot = min_achat_protegeable(st.info, ask, stop, glissement=D(str(ecart)) + D("0.005"))
+            if min_prot is None:
+                p.reasons.append("position minimale impossible à protéger par un stop")
+                continue
+            minimum = max(st.info.min_order_quote * (1 + self.fee_taker), min_prot)
+            exp_mk = [x for x in held if (meta.get(x) or {}).get("experimental")]
+            correle = SE.correlation_max(self.flux_exp, mk, exp_mk) > SE.REGLES.correlation_max
+            montant, motif, risque = SE.montant(equity, exp_ctx.engage, exp_ctx.positions, perte, minimum,
+                                                st.quote_volume_24h, correle)
+            if motif:
+                p.reasons.append(motif)
+                continue
+            if montant > cash:
+                p.reasons.append("trésorerie fictive insuffisante")
+                continue
+            structure = None
+            try:
+                from .analyse.structure import reconnaitre
+                if mk in self.candles:
+                    structure = reconnaitre(self.candles[mk])
+            except Exception:  # noqa: BLE001 — information seulement
+                structure = None
+            p.action, p.amount_quote, p.order_type = "acheter", montant, "market"
+            p.reasons.append(f"achat EXPÉRIMENTAL autorisé par le propriétaire : {montant:.2f} € (risque "
+                             f"{risque:.2%} du capital au stop{', réduit : position corrélée ouverte' if correle else ''})")
+            p.details.update({
+                "methode": SE.METHODE, "stop": float(stop), "prix_reference_achat": float(ask),
+                "minimum_protegeable": float(min_prot), "perte_estimee_au_stop": round(perte, 6),
+                "perte_estimee_au_stop_eur": round(float(montant) * perte, 4),
+                "budget_perte_eur": round(float(equity) * SE.REGLES.risque_max, 4),
+                "experimental": {"autorisation": "proprietaire", "strategie": nom, "signal": g,
+                                 "budget_risque": risque, "correle": correle, "structure": structure,
+                                 "reference_laboratoire_eur": SE.REFERENCES_LABO.get(nom),
+                                 "statut": "EXPÉRIMENTAL : déficitaire au laboratoire, non validé"},
+                "these": {"marche": mk, "strategie": nom, "horizon": f"≤ {g['detention_max_h']:.0f} h",
+                          "invalidation_prix": float(stop),
+                          "conditions_sortie": [f"stop de protection −3·σ·√16 ({g['stop_frac']:.2%})",
+                                                "potentiel épuisé (S < 0 ou accord < 2)",
+                                                f"durée maximale {g['detention_max_h']:.0f} h"],
+                          "statut": "EXPÉRIMENTAL : rentabilité non démontrée (laboratoire déficitaire)"}})
+            ent.update(action="acheter", reasons=list(p.reasons))
+            candidats.append({"market": mk, "st": st, "p": p, "ent": ent, "cash_eval": cash,
+                              "args": (st.info, st, self.candles.get(mk), ZERO, {}, None)})
 
     def set_filters(self, names: Any, actor: str = "owner") -> dict[str, Any]:
         """Active (ou retire) des filtres des piliers pour les NOUVELLES entrées de la simulation. L'API ne transmet que
@@ -2450,6 +2604,9 @@ class Engine:
         risque_auto = mode == "simulation"
         filtres = set(self.db.kv_get("filtres_actifs_simulation", []) or []) if mode == "simulation" else None
         exp_ctx = self._contexte_experimental(mode, held, meta, now, reactif)   # PATCH 25 (None par défaut)
+        # PATCH 27 : l'autorisation du PROPRIÉTAIRE ouvre seulement les stratégies expérimentales MS_moyen et MS_pre ;
+        # la règle de mutualisation du PATCH 25 (déficitaire au laboratoire) reste soumise à la validation du laboratoire
+        exp_p25 = None if self.autorisation_experimentale() == "proprietaire" else exp_ctx
         scanner = []
         entrees: list[dict[str, Any]] = []
         rt_cost = float(2 * self.fee_taker)
@@ -2508,7 +2665,7 @@ class Engine:
                                                         held_returns=held_rets, profil=profil, filtres=filtres,
                                                         seuil_t=seuil_t, dernier_achat=derniers_achats.get(mk),
                                                         df_signal=dfs, risque_auto=risque_auto,
-                                                        experimental=exp_ctx)
+                                                        experimental=exp_p25)
                     serie["duree_calcul_ms"] = round((time.perf_counter() - t_mk) * 1000, 2)
                     if reactif:
                         self._etapes["signal_et_decision"] = round((time.perf_counter() - t_sig) * 1000, 3)
@@ -2561,6 +2718,11 @@ class Engine:
                     candidats = [c for c in candidats if c["market"] != mk]
                     entrees = [x for x in entrees if x["market"] != mk]
             scanner.append(row)
+        if seulement is None and exp_ctx is not None:
+            # PATCH 27 : stratégies expérimentales autorisées par le propriétaire (MS_moyen, MS_pre), simulation
+            await self._candidats_strategies_exp(mode, now, held, meta, equity, cash, exp_ctx, candidats, entrees)
+        elif seulement is None and mode == "simulation":
+            await self._suivre_sorties_exp(now, held, meta)
         # ---- PATCH 16 (P0) : classement de TOUTES les opportunités avant d'engager le capital
         # Une seule entrée par marché et par cycle : la meilleure proposition du marché. Clé de classement : borne basse
         # prudente de l'espérance nette du cycle complet (frais, écart, glissement déduits), puis statistique t.
@@ -2594,7 +2756,7 @@ class Engine:
                 nouv = [q for q in self.decider.evaluate_entry(
                     info, st_, df_, equity, cash, committed, held.get(mk), depth_, held_returns=held_rets_, profil=profil,
                     filtres=filtres, seuil_t=seuil_t, dernier_achat=derniers_achats.get(mk), df_signal=dfs_,
-                    risque_auto=risque_auto, experimental=exp_ctx)
+                    risque_auto=risque_auto, experimental=exp_p25)
                     if q.strategy == p.strategy]
                 if not nouv or nouv[0].action != "acheter":
                     motifs = (nouv[0].reasons if nouv else []) + [f"classée {rang}e : trésorerie engagée par de meilleures "
@@ -3030,7 +3192,7 @@ class Engine:
         try:
             from .analyse import refus_suivi as RS
 
-            etat = self.db.kv_get("suivi_refus_simulation", None) or RS.nouvel_etat()
+            etat = RS.migrer(self.db.kv_get("suivi_refus_simulation", None) or RS.nouvel_etat())
             RS.enregistrer(etat, now, entrees, float(self.fee_taker))
             prix = {mk: float(st.best_bid) for mk, st in self.states.items() if st.best_bid}
             RS.observer(etat, now, prix)
@@ -3388,6 +3550,13 @@ class Engine:
             self._trades_by_market = by_m
             self._piliers_cache.clear()  # l'historique propre de chaque crypto inclut ces transactions
             self.db.kv_set("retour_experience", {"genere_ms": now, **retour_experience(self.db, trades)}, now)
+            try:  # PATCH 27 : analyse d'apprentissage des positions clôturées (observation)
+                from .analyse.apprentissage_trades import analyser as apprentissage_trades
+
+                self.db.kv_set("apprentissage_transactions",
+                               {"genere_ms": now, **apprentissage_trades(trades, self.candles)}, now)
+            except Exception:  # noqa: BLE001 — information seulement
+                log.exception("analyse d'apprentissage des transactions impossible")
             stored = self.db.kv_get("apprentissage_propositions", [])
             policies, judged = A.cycle(trades, stored, Registry(self.db, self.clock.now_ms, role="lab"),
                                        float(self.capital_initial()), now)

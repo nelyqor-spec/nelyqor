@@ -1,0 +1,1054 @@
+{
+ "pre_enregistrement": "PATCH 27 — étude de LABORATOIRE (aucun effet sur le moteur) sur bougies 1 h RÉELLES Bitvavo.\n\nPré-enregistré avant toute exécution (rien n'est ajusté après lecture des résultats) :\n1. Indicateurs testés SÉPARÉMENT comme déclencheurs d'achat (règles classiques, paramètres standards, aucun réglage) :\n   RSI 14 repassant au-dessus de 30 ; MACD (12, 26, 9) histogramme repassant positif ; MFI 14 repassant au-dessus de\n   20 ; OBV repassant au-dessus de sa moyenne 20 avec clôture au-dessus de l'EMA 20 ; stochastique 14/3 %K croisant %D\n   sous 20 ; Bollinger 20/2 clôture repassant au-dessus de la bande basse. Chacun BRUT et ALIGNÉ sur la tendance\n   supérieure (EMA 200 h montante sur 24 h et clôture au-dessus : ≈ EMA 50 en 4 h).\n2. Sorties comparées sur les mêmes entrées (tous les indicateurs alignés, mis en commun) : stop 2 / 2,5 / 3 ATR, stop\n   suiveur activé, sécurisation au prix de revient frais compris, essoufflement, sortie Heikin Ashi (SIGNAL calculé sur\n   les bougies Heikin Ashi, EXÉCUTION au prix réel de l'ouverture suivante), invalidation de tendance (clôture sous\n   l'EMA 50). Aucun stop n'est jamais abaissé (moteur de simulation commun `strategies.cycle.simuler`).\n3. Budgets de risque 0,25 / 0,5 / 0,75 / 1 % par position sur un portefeuille fictif de 500 €, exposition totale\n   plafonnée à 10 % (règle du mode expérimental), minimum d'ordre Bitvavo 5 € frais compris, sans levier.\nCoûts : frais preneur 0,25 % par ordre, demi-écart estimé (Abdi-Ranaldo), glissement 10 points de base, latence d'une\nbougie. Périodes : DEV (données récentes), TEST_A (2020–2024, mêmes marchés, jamais utilisées pour choisir), TEST_B\n(50 autres marchés). Critère de succès pré-enregistré : moyenne nette > 0 avec t (erreurs regroupées par jour) > 2 sur\nTEST_A ET TEST_B, après correction pour le nombre de configurations essayées (Bonferroni). Sinon : aucun avantage\ndémontré, rien n'est proposé au moteur.\n",
+ "t_requis_bonferroni": 3.02,
+ "n_configurations": 20,
+ "jeux": {
+  "DEV": {
+   "indicateurs": {
+    "RSI": {
+     "n": 5721,
+     "net_moyen": -0.00991,
+     "t": -4.26,
+     "gagnantes": 0.314,
+     "net_median": -0.02659
+    },
+    "RSI|aligné": {
+     "n": 229,
+     "net_moyen": -0.01221,
+     "t": -2.38,
+     "gagnantes": 0.279,
+     "net_median": -0.0246
+    },
+    "MACD": {
+     "n": 12381,
+     "net_moyen": -0.01012,
+     "t": -7.01,
+     "gagnantes": 0.28,
+     "net_median": -0.02588
+    },
+    "MACD|aligné": {
+     "n": 3923,
+     "net_moyen": -0.01052,
+     "t": -5.51,
+     "gagnantes": 0.258,
+     "net_median": -0.02673
+    },
+    "MFI": {
+     "n": 7589,
+     "net_moyen": -0.01028,
+     "t": -6.83,
+     "gagnantes": 0.289,
+     "net_median": -0.0261
+    },
+    "MFI|aligné": {
+     "n": 1591,
+     "net_moyen": -0.01183,
+     "t": -4.97,
+     "gagnantes": 0.255,
+     "net_median": -0.02748
+    },
+    "OBV": {
+     "n": 8470,
+     "net_moyen": -0.01016,
+     "t": -7.22,
+     "gagnantes": 0.268,
+     "net_median": -0.02613
+    },
+    "OBV|aligné": {
+     "n": 3338,
+     "net_moyen": -0.01127,
+     "t": -6.38,
+     "gagnantes": 0.245,
+     "net_median": -0.02712
+    },
+    "STOCH": {
+     "n": 9473,
+     "net_moyen": -0.01054,
+     "t": -7.03,
+     "gagnantes": 0.287,
+     "net_median": -0.02662
+    },
+    "STOCH|aligné": {
+     "n": 2121,
+     "net_moyen": -0.01208,
+     "t": -5.23,
+     "gagnantes": 0.263,
+     "net_median": -0.02755
+    },
+    "BOLLINGER": {
+     "n": 7043,
+     "net_moyen": -0.00924,
+     "t": -5.31,
+     "gagnantes": 0.263,
+     "net_median": -0.02583
+    },
+    "BOLLINGER|aligné": {
+     "n": 3061,
+     "net_moyen": -0.00877,
+     "t": -3.92,
+     "gagnantes": 0.258,
+     "net_median": -0.02718
+    }
+   },
+   "sorties": {
+    "stop_2atr": {
+     "n": 5910,
+     "net_moyen": -0.01022,
+     "t": -6.96,
+     "gagnantes": 0.226,
+     "net_median": -0.02462
+    },
+    "stop_2.5atr (actuel)": {
+     "n": 5310,
+     "net_moyen": -0.01092,
+     "t": -6.59,
+     "gagnantes": 0.257,
+     "net_median": -0.02715
+    },
+    "stop_3atr": {
+     "n": 4884,
+     "net_moyen": -0.01124,
+     "t": -6.13,
+     "gagnantes": 0.283,
+     "net_median": -0.02848
+    },
+    "suiveur_active": {
+     "n": 6465,
+     "net_moyen": -0.0101,
+     "t": -7.7,
+     "gagnantes": 0.272,
+     "net_median": -0.02036
+    },
+    "securise_frais": {
+     "n": 6921,
+     "net_moyen": -0.00982,
+     "t": -8.35,
+     "gagnantes": 0.19,
+     "net_median": -0.01012
+    },
+    "essoufflement": {
+     "n": 7565,
+     "net_moyen": -0.01002,
+     "t": -9.49,
+     "gagnantes": 0.336,
+     "net_median": -0.01557
+    },
+    "heikin_ashi": {
+     "n": 12709,
+     "net_moyen": -0.00902,
+     "t": -16.96,
+     "gagnantes": 0.203,
+     "net_median": -0.01084
+    },
+    "invalidation_tendance": {
+     "n": 9688,
+     "net_moyen": -0.00921,
+     "t": -10.81,
+     "gagnantes": 0.162,
+     "net_median": -0.01369
+    }
+   },
+   "budgets": [
+    {
+     "risque": 0.0025,
+     "positions": 900,
+     "refusees_minimum_ou_plafond": 4410,
+     "final_eur": 329.86,
+     "resultat_eur": -170.14,
+     "perte_max": -0.3468
+    },
+    {
+     "risque": 0.005,
+     "positions": 582,
+     "refusees_minimum_ou_plafond": 4728,
+     "final_eur": 317.88,
+     "resultat_eur": -182.12,
+     "perte_max": -0.3807
+    },
+    {
+     "risque": 0.0075,
+     "positions": 471,
+     "refusees_minimum_ou_plafond": 4839,
+     "final_eur": 313.49,
+     "resultat_eur": -186.51,
+     "perte_max": -0.3915
+    },
+    {
+     "risque": 0.01,
+     "positions": 469,
+     "refusees_minimum_ou_plafond": 4841,
+     "final_eur": 315.53,
+     "resultat_eur": -184.47,
+     "perte_max": -0.3898
+    }
+   ],
+   "marches": 30
+  },
+  "TEST_A": {
+   "indicateurs": {
+    "RSI": {
+     "n": 8010,
+     "net_moyen": -0.0103,
+     "t": -5.41,
+     "gagnantes": 0.321,
+     "net_median": -0.02701
+    },
+    "RSI|aligné": {
+     "n": 461,
+     "net_moyen": -0.0084,
+     "t": -1.99,
+     "gagnantes": 0.334,
+     "net_median": -0.02381
+    },
+    "MACD": {
+     "n": 18853,
+     "net_moyen": -0.00679,
+     "t": -5.98,
+     "gagnantes": 0.317,
+     "net_median": -0.02497
+    },
+    "MACD|aligné": {
+     "n": 7917,
+     "net_moyen": -0.0061,
+     "t": -4.26,
+     "gagnantes": 0.302,
+     "net_median": -0.02691
+    },
+    "MFI": {
+     "n": 10262,
+     "net_moyen": -0.00822,
+     "t": -6.54,
+     "gagnantes": 0.314,
+     "net_median": -0.02515
+    },
+    "MFI|aligné": {
+     "n": 2709,
+     "net_moyen": -0.00785,
+     "t": -4.77,
+     "gagnantes": 0.301,
+     "net_median": -0.02625
+    },
+    "OBV": {
+     "n": 13229,
+     "net_moyen": -0.007,
+     "t": -6.45,
+     "gagnantes": 0.307,
+     "net_median": -0.02515
+    },
+    "OBV|aligné": {
+     "n": 6637,
+     "net_moyen": -0.00602,
+     "t": -4.36,
+     "gagnantes": 0.308,
+     "net_median": -0.02713
+    },
+    "STOCH": {
+     "n": 12209,
+     "net_moyen": -0.00789,
+     "t": -6.42,
+     "gagnantes": 0.31,
+     "net_median": -0.02551
+    },
+    "STOCH|aligné": {
+     "n": 3365,
+     "net_moyen": -0.00565,
+     "t": -3.48,
+     "gagnantes": 0.322,
+     "net_median": -0.02462
+    },
+    "BOLLINGER": {
+     "n": 11838,
+     "net_moyen": -0.00742,
+     "t": -6.08,
+     "gagnantes": 0.29,
+     "net_median": -0.02566
+    },
+    "BOLLINGER|aligné": {
+     "n": 6312,
+     "net_moyen": -0.00591,
+     "t": -4.16,
+     "gagnantes": 0.293,
+     "net_median": -0.02744
+    }
+   },
+   "sorties": {
+    "stop_2atr": {
+     "n": 11452,
+     "net_moyen": -0.00699,
+     "t": -6.6,
+     "gagnantes": 0.262,
+     "net_median": -0.02553
+    },
+    "stop_2.5atr (actuel)": {
+     "n": 10275,
+     "net_moyen": -0.00647,
+     "t": -5.42,
+     "gagnantes": 0.306,
+     "net_median": -0.02641
+    },
+    "stop_3atr": {
+     "n": 9544,
+     "net_moyen": -0.00643,
+     "t": -4.94,
+     "gagnantes": 0.335,
+     "net_median": -0.02633
+    },
+    "suiveur_active": {
+     "n": 12249,
+     "net_moyen": -0.00824,
+     "t": -8.97,
+     "gagnantes": 0.305,
+     "net_median": -0.02022
+    },
+    "securise_frais": {
+     "n": 13013,
+     "net_moyen": -0.0079,
+     "t": -9.12,
+     "gagnantes": 0.2,
+     "net_median": -0.00325
+    },
+    "essoufflement": {
+     "n": 14447,
+     "net_moyen": -0.00847,
+     "t": -11.3,
+     "gagnantes": 0.376,
+     "net_median": -0.01395
+    },
+    "heikin_ashi": {
+     "n": 25733,
+     "net_moyen": -0.00891,
+     "t": -24.48,
+     "gagnantes": 0.226,
+     "net_median": -0.0111
+    },
+    "invalidation_tendance": {
+     "n": 18514,
+     "net_moyen": -0.00793,
+     "t": -12.63,
+     "gagnantes": 0.182,
+     "net_median": -0.01432
+    }
+   },
+   "budgets": [
+    {
+     "risque": 0.0025,
+     "positions": 2276,
+     "refusees_minimum_ou_plafond": 7999,
+     "final_eur": 285.56,
+     "resultat_eur": -214.44,
+     "perte_max": -0.4886
+    },
+    {
+     "risque": 0.005,
+     "positions": 1486,
+     "refusees_minimum_ou_plafond": 8789,
+     "final_eur": 279.16,
+     "resultat_eur": -220.84,
+     "perte_max": -0.514
+    },
+    {
+     "risque": 0.0075,
+     "positions": 1163,
+     "refusees_minimum_ou_plafond": 9112,
+     "final_eur": 268.8,
+     "resultat_eur": -231.2,
+     "perte_max": -0.5446
+    },
+    {
+     "risque": 0.01,
+     "positions": 1081,
+     "refusees_minimum_ou_plafond": 9194,
+     "final_eur": 258.9,
+     "resultat_eur": -241.1,
+     "perte_max": -0.5629
+    }
+   ],
+   "marches": 30
+  },
+  "TEST_B": {
+   "indicateurs": {
+    "RSI": {
+     "n": 9428,
+     "net_moyen": -0.00927,
+     "t": -4.9,
+     "gagnantes": 0.303,
+     "net_median": -0.03267
+    },
+    "RSI|aligné": {
+     "n": 349,
+     "net_moyen": -0.00556,
+     "t": -0.67,
+     "gagnantes": 0.272,
+     "net_median": -0.03615
+    },
+    "MACD": {
+     "n": 22416,
+     "net_moyen": -0.0099,
+     "t": -8.84,
+     "gagnantes": 0.282,
+     "net_median": -0.03191
+    },
+    "MACD|aligné": {
+     "n": 7586,
+     "net_moyen": -0.00829,
+     "t": -5.59,
+     "gagnantes": 0.277,
+     "net_median": -0.03297
+    },
+    "MFI": {
+     "n": 14051,
+     "net_moyen": -0.01061,
+     "t": -8.56,
+     "gagnantes": 0.282,
+     "net_median": -0.03223
+    },
+    "MFI|aligné": {
+     "n": 3219,
+     "net_moyen": -0.00938,
+     "t": -4.23,
+     "gagnantes": 0.277,
+     "net_median": -0.03321
+    },
+    "OBV": {
+     "n": 14615,
+     "net_moyen": -0.00939,
+     "t": -7.72,
+     "gagnantes": 0.269,
+     "net_median": -0.03223
+    },
+    "OBV|aligné": {
+     "n": 6070,
+     "net_moyen": -0.00749,
+     "t": -4.8,
+     "gagnantes": 0.287,
+     "net_median": -0.03294
+    },
+    "STOCH": {
+     "n": 18110,
+     "net_moyen": -0.01105,
+     "t": -9.15,
+     "gagnantes": 0.287,
+     "net_median": -0.03246
+    },
+    "STOCH|aligné": {
+     "n": 4189,
+     "net_moyen": -0.01016,
+     "t": -5.07,
+     "gagnantes": 0.306,
+     "net_median": -0.03268
+    },
+    "BOLLINGER": {
+     "n": 13449,
+     "net_moyen": -0.01018,
+     "t": -7.55,
+     "gagnantes": 0.255,
+     "net_median": -0.03253
+    },
+    "BOLLINGER|aligné": {
+     "n": 5975,
+     "net_moyen": -0.00758,
+     "t": -4.16,
+     "gagnantes": 0.265,
+     "net_median": -0.03392
+    }
+   },
+   "sorties": {
+    "stop_2atr": {
+     "n": 11296,
+     "net_moyen": -0.00892,
+     "t": -7.08,
+     "gagnantes": 0.246,
+     "net_median": -0.03106
+    },
+    "stop_2.5atr (actuel)": {
+     "n": 10080,
+     "net_moyen": -0.00849,
+     "t": -5.95,
+     "gagnantes": 0.286,
+     "net_median": -0.03295
+    },
+    "stop_3atr": {
+     "n": 9297,
+     "net_moyen": -0.00874,
+     "t": -5.6,
+     "gagnantes": 0.314,
+     "net_median": -0.03395
+    },
+    "suiveur_active": {
+     "n": 12662,
+     "net_moyen": -0.00974,
+     "t": -9.32,
+     "gagnantes": 0.303,
+     "net_median": -0.02439
+    },
+    "securise_frais": {
+     "n": 13024,
+     "net_moyen": -0.00943,
+     "t": -9.27,
+     "gagnantes": 0.191,
+     "net_median": -0.00567
+    },
+    "essoufflement": {
+     "n": 14696,
+     "net_moyen": -0.0106,
+     "t": -12.5,
+     "gagnantes": 0.377,
+     "net_median": -0.01758
+    },
+    "heikin_ashi": {
+     "n": 25157,
+     "net_moyen": -0.01036,
+     "t": -25.8,
+     "gagnantes": 0.245,
+     "net_median": -0.01344
+    },
+    "invalidation_tendance": {
+     "n": 19220,
+     "net_moyen": -0.00957,
+     "t": -14.1,
+     "gagnantes": 0.192,
+     "net_median": -0.01725
+    }
+   },
+   "budgets": [
+    {
+     "risque": 0.0025,
+     "positions": 2823,
+     "refusees_minimum_ou_plafond": 7257,
+     "final_eur": 198.47,
+     "resultat_eur": -301.53,
+     "perte_max": -0.6176
+    },
+    {
+     "risque": 0.005,
+     "positions": 2112,
+     "refusees_minimum_ou_plafond": 7968,
+     "final_eur": 192.65,
+     "resultat_eur": -307.35,
+     "perte_max": -0.6679
+    },
+    {
+     "risque": 0.0075,
+     "positions": 1670,
+     "refusees_minimum_ou_plafond": 8410,
+     "final_eur": 192.93,
+     "resultat_eur": -307.07,
+     "perte_max": -0.6789
+    },
+    {
+     "risque": 0.01,
+     "positions": 1465,
+     "refusees_minimum_ou_plafond": 8615,
+     "final_eur": 176.8,
+     "resultat_eur": -323.2,
+     "perte_max": -0.715
+    }
+   ],
+   "marches": 50
+  }
+ },
+ "verdicts": [
+  {
+   "configuration": "RSI",
+   "avantage_demontre": false,
+   "DEV": {
+    "n": 5721,
+    "net_moyen": -0.00991,
+    "t": -4.26,
+    "gagnantes": 0.314,
+    "net_median": -0.02659
+   },
+   "TEST_A": {
+    "n": 8010,
+    "net_moyen": -0.0103,
+    "t": -5.41,
+    "gagnantes": 0.321,
+    "net_median": -0.02701
+   },
+   "TEST_B": {
+    "n": 9428,
+    "net_moyen": -0.00927,
+    "t": -4.9,
+    "gagnantes": 0.303,
+    "net_median": -0.03267
+   }
+  },
+  {
+   "configuration": "RSI|aligné",
+   "avantage_demontre": false,
+   "DEV": {
+    "n": 229,
+    "net_moyen": -0.01221,
+    "t": -2.38,
+    "gagnantes": 0.279,
+    "net_median": -0.0246
+   },
+   "TEST_A": {
+    "n": 461,
+    "net_moyen": -0.0084,
+    "t": -1.99,
+    "gagnantes": 0.334,
+    "net_median": -0.02381
+   },
+   "TEST_B": {
+    "n": 349,
+    "net_moyen": -0.00556,
+    "t": -0.67,
+    "gagnantes": 0.272,
+    "net_median": -0.03615
+   }
+  },
+  {
+   "configuration": "MACD",
+   "avantage_demontre": false,
+   "DEV": {
+    "n": 12381,
+    "net_moyen": -0.01012,
+    "t": -7.01,
+    "gagnantes": 0.28,
+    "net_median": -0.02588
+   },
+   "TEST_A": {
+    "n": 18853,
+    "net_moyen": -0.00679,
+    "t": -5.98,
+    "gagnantes": 0.317,
+    "net_median": -0.02497
+   },
+   "TEST_B": {
+    "n": 22416,
+    "net_moyen": -0.0099,
+    "t": -8.84,
+    "gagnantes": 0.282,
+    "net_median": -0.03191
+   }
+  },
+  {
+   "configuration": "MACD|aligné",
+   "avantage_demontre": false,
+   "DEV": {
+    "n": 3923,
+    "net_moyen": -0.01052,
+    "t": -5.51,
+    "gagnantes": 0.258,
+    "net_median": -0.02673
+   },
+   "TEST_A": {
+    "n": 7917,
+    "net_moyen": -0.0061,
+    "t": -4.26,
+    "gagnantes": 0.302,
+    "net_median": -0.02691
+   },
+   "TEST_B": {
+    "n": 7586,
+    "net_moyen": -0.00829,
+    "t": -5.59,
+    "gagnantes": 0.277,
+    "net_median": -0.03297
+   }
+  },
+  {
+   "configuration": "MFI",
+   "avantage_demontre": false,
+   "DEV": {
+    "n": 7589,
+    "net_moyen": -0.01028,
+    "t": -6.83,
+    "gagnantes": 0.289,
+    "net_median": -0.0261
+   },
+   "TEST_A": {
+    "n": 10262,
+    "net_moyen": -0.00822,
+    "t": -6.54,
+    "gagnantes": 0.314,
+    "net_median": -0.02515
+   },
+   "TEST_B": {
+    "n": 14051,
+    "net_moyen": -0.01061,
+    "t": -8.56,
+    "gagnantes": 0.282,
+    "net_median": -0.03223
+   }
+  },
+  {
+   "configuration": "MFI|aligné",
+   "avantage_demontre": false,
+   "DEV": {
+    "n": 1591,
+    "net_moyen": -0.01183,
+    "t": -4.97,
+    "gagnantes": 0.255,
+    "net_median": -0.02748
+   },
+   "TEST_A": {
+    "n": 2709,
+    "net_moyen": -0.00785,
+    "t": -4.77,
+    "gagnantes": 0.301,
+    "net_median": -0.02625
+   },
+   "TEST_B": {
+    "n": 3219,
+    "net_moyen": -0.00938,
+    "t": -4.23,
+    "gagnantes": 0.277,
+    "net_median": -0.03321
+   }
+  },
+  {
+   "configuration": "OBV",
+   "avantage_demontre": false,
+   "DEV": {
+    "n": 8470,
+    "net_moyen": -0.01016,
+    "t": -7.22,
+    "gagnantes": 0.268,
+    "net_median": -0.02613
+   },
+   "TEST_A": {
+    "n": 13229,
+    "net_moyen": -0.007,
+    "t": -6.45,
+    "gagnantes": 0.307,
+    "net_median": -0.02515
+   },
+   "TEST_B": {
+    "n": 14615,
+    "net_moyen": -0.00939,
+    "t": -7.72,
+    "gagnantes": 0.269,
+    "net_median": -0.03223
+   }
+  },
+  {
+   "configuration": "OBV|aligné",
+   "avantage_demontre": false,
+   "DEV": {
+    "n": 3338,
+    "net_moyen": -0.01127,
+    "t": -6.38,
+    "gagnantes": 0.245,
+    "net_median": -0.02712
+   },
+   "TEST_A": {
+    "n": 6637,
+    "net_moyen": -0.00602,
+    "t": -4.36,
+    "gagnantes": 0.308,
+    "net_median": -0.02713
+   },
+   "TEST_B": {
+    "n": 6070,
+    "net_moyen": -0.00749,
+    "t": -4.8,
+    "gagnantes": 0.287,
+    "net_median": -0.03294
+   }
+  },
+  {
+   "configuration": "STOCH",
+   "avantage_demontre": false,
+   "DEV": {
+    "n": 9473,
+    "net_moyen": -0.01054,
+    "t": -7.03,
+    "gagnantes": 0.287,
+    "net_median": -0.02662
+   },
+   "TEST_A": {
+    "n": 12209,
+    "net_moyen": -0.00789,
+    "t": -6.42,
+    "gagnantes": 0.31,
+    "net_median": -0.02551
+   },
+   "TEST_B": {
+    "n": 18110,
+    "net_moyen": -0.01105,
+    "t": -9.15,
+    "gagnantes": 0.287,
+    "net_median": -0.03246
+   }
+  },
+  {
+   "configuration": "STOCH|aligné",
+   "avantage_demontre": false,
+   "DEV": {
+    "n": 2121,
+    "net_moyen": -0.01208,
+    "t": -5.23,
+    "gagnantes": 0.263,
+    "net_median": -0.02755
+   },
+   "TEST_A": {
+    "n": 3365,
+    "net_moyen": -0.00565,
+    "t": -3.48,
+    "gagnantes": 0.322,
+    "net_median": -0.02462
+   },
+   "TEST_B": {
+    "n": 4189,
+    "net_moyen": -0.01016,
+    "t": -5.07,
+    "gagnantes": 0.306,
+    "net_median": -0.03268
+   }
+  },
+  {
+   "configuration": "BOLLINGER",
+   "avantage_demontre": false,
+   "DEV": {
+    "n": 7043,
+    "net_moyen": -0.00924,
+    "t": -5.31,
+    "gagnantes": 0.263,
+    "net_median": -0.02583
+   },
+   "TEST_A": {
+    "n": 11838,
+    "net_moyen": -0.00742,
+    "t": -6.08,
+    "gagnantes": 0.29,
+    "net_median": -0.02566
+   },
+   "TEST_B": {
+    "n": 13449,
+    "net_moyen": -0.01018,
+    "t": -7.55,
+    "gagnantes": 0.255,
+    "net_median": -0.03253
+   }
+  },
+  {
+   "configuration": "BOLLINGER|aligné",
+   "avantage_demontre": false,
+   "DEV": {
+    "n": 3061,
+    "net_moyen": -0.00877,
+    "t": -3.92,
+    "gagnantes": 0.258,
+    "net_median": -0.02718
+   },
+   "TEST_A": {
+    "n": 6312,
+    "net_moyen": -0.00591,
+    "t": -4.16,
+    "gagnantes": 0.293,
+    "net_median": -0.02744
+   },
+   "TEST_B": {
+    "n": 5975,
+    "net_moyen": -0.00758,
+    "t": -4.16,
+    "gagnantes": 0.265,
+    "net_median": -0.03392
+   }
+  },
+  {
+   "configuration": "sortie:stop_2atr",
+   "avantage_demontre": false,
+   "DEV": {
+    "n": 5910,
+    "net_moyen": -0.01022,
+    "t": -6.96,
+    "gagnantes": 0.226,
+    "net_median": -0.02462
+   },
+   "TEST_A": {
+    "n": 11452,
+    "net_moyen": -0.00699,
+    "t": -6.6,
+    "gagnantes": 0.262,
+    "net_median": -0.02553
+   },
+   "TEST_B": {
+    "n": 11296,
+    "net_moyen": -0.00892,
+    "t": -7.08,
+    "gagnantes": 0.246,
+    "net_median": -0.03106
+   }
+  },
+  {
+   "configuration": "sortie:stop_2.5atr (actuel)",
+   "avantage_demontre": false,
+   "DEV": {
+    "n": 5310,
+    "net_moyen": -0.01092,
+    "t": -6.59,
+    "gagnantes": 0.257,
+    "net_median": -0.02715
+   },
+   "TEST_A": {
+    "n": 10275,
+    "net_moyen": -0.00647,
+    "t": -5.42,
+    "gagnantes": 0.306,
+    "net_median": -0.02641
+   },
+   "TEST_B": {
+    "n": 10080,
+    "net_moyen": -0.00849,
+    "t": -5.95,
+    "gagnantes": 0.286,
+    "net_median": -0.03295
+   }
+  },
+  {
+   "configuration": "sortie:stop_3atr",
+   "avantage_demontre": false,
+   "DEV": {
+    "n": 4884,
+    "net_moyen": -0.01124,
+    "t": -6.13,
+    "gagnantes": 0.283,
+    "net_median": -0.02848
+   },
+   "TEST_A": {
+    "n": 9544,
+    "net_moyen": -0.00643,
+    "t": -4.94,
+    "gagnantes": 0.335,
+    "net_median": -0.02633
+   },
+   "TEST_B": {
+    "n": 9297,
+    "net_moyen": -0.00874,
+    "t": -5.6,
+    "gagnantes": 0.314,
+    "net_median": -0.03395
+   }
+  },
+  {
+   "configuration": "sortie:suiveur_active",
+   "avantage_demontre": false,
+   "DEV": {
+    "n": 6465,
+    "net_moyen": -0.0101,
+    "t": -7.7,
+    "gagnantes": 0.272,
+    "net_median": -0.02036
+   },
+   "TEST_A": {
+    "n": 12249,
+    "net_moyen": -0.00824,
+    "t": -8.97,
+    "gagnantes": 0.305,
+    "net_median": -0.02022
+   },
+   "TEST_B": {
+    "n": 12662,
+    "net_moyen": -0.00974,
+    "t": -9.32,
+    "gagnantes": 0.303,
+    "net_median": -0.02439
+   }
+  },
+  {
+   "configuration": "sortie:securise_frais",
+   "avantage_demontre": false,
+   "DEV": {
+    "n": 6921,
+    "net_moyen": -0.00982,
+    "t": -8.35,
+    "gagnantes": 0.19,
+    "net_median": -0.01012
+   },
+   "TEST_A": {
+    "n": 13013,
+    "net_moyen": -0.0079,
+    "t": -9.12,
+    "gagnantes": 0.2,
+    "net_median": -0.00325
+   },
+   "TEST_B": {
+    "n": 13024,
+    "net_moyen": -0.00943,
+    "t": -9.27,
+    "gagnantes": 0.191,
+    "net_median": -0.00567
+   }
+  },
+  {
+   "configuration": "sortie:essoufflement",
+   "avantage_demontre": false,
+   "DEV": {
+    "n": 7565,
+    "net_moyen": -0.01002,
+    "t": -9.49,
+    "gagnantes": 0.336,
+    "net_median": -0.01557
+   },
+   "TEST_A": {
+    "n": 14447,
+    "net_moyen": -0.00847,
+    "t": -11.3,
+    "gagnantes": 0.376,
+    "net_median": -0.01395
+   },
+   "TEST_B": {
+    "n": 14696,
+    "net_moyen": -0.0106,
+    "t": -12.5,
+    "gagnantes": 0.377,
+    "net_median": -0.01758
+   }
+  },
+  {
+   "configuration": "sortie:heikin_ashi",
+   "avantage_demontre": false,
+   "DEV": {
+    "n": 12709,
+    "net_moyen": -0.00902,
+    "t": -16.96,
+    "gagnantes": 0.203,
+    "net_median": -0.01084
+   },
+   "TEST_A": {
+    "n": 25733,
+    "net_moyen": -0.00891,
+    "t": -24.48,
+    "gagnantes": 0.226,
+    "net_median": -0.0111
+   },
+   "TEST_B": {
+    "n": 25157,
+    "net_moyen": -0.01036,
+    "t": -25.8,
+    "gagnantes": 0.245,
+    "net_median": -0.01344
+   }
+  },
+  {
+   "configuration": "sortie:invalidation_tendance",
+   "avantage_demontre": false,
+   "DEV": {
+    "n": 9688,
+    "net_moyen": -0.00921,
+    "t": -10.81,
+    "gagnantes": 0.162,
+    "net_median": -0.01369
+   },
+   "TEST_A": {
+    "n": 18514,
+    "net_moyen": -0.00793,
+    "t": -12.63,
+    "gagnantes": 0.182,
+    "net_median": -0.01432
+   },
+   "TEST_B": {
+    "n": 19220,
+    "net_moyen": -0.00957,
+    "t": -14.1,
+    "gagnantes": 0.192,
+    "net_median": -0.01725
+   }
+  }
+ ],
+ "conclusion": "aucune configuration ne présente d'avantage démontré après frais : rien n'est proposé au moteur",
+ "duree_s": 21
+}

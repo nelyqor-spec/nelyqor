@@ -16,6 +16,20 @@ Garanties :
   trop tard (moteur arrêté) reste « non observé » au lieu d'utiliser un autre prix ;
 - un même signal (marché, stratégie, bougie) n'est compté qu'une fois, même s'il est réévalué chaque minute ;
 - stockage borné : les signaux terminés alimentent un cumul par motif, puis les plus anciens sont retirés.
+
+PATCH 27 — correction d'un défaut de comparaison (constaté le 2026-12-07) : la version 1 jugeait chaque signal à
+« l'horizon le plus long OBSERVÉ » — 240 min pour l'un, 5 min pour un autre si l'horizon long n'avait pas été relevé
+(moteur arrêté, prix absent). Les décomptes « manquées / bons refus » mélangeaient donc des horizons différents.
+Désormais (version 2) :
+- tout signal est jugé à UN horizon identique fixé à l'avance (HORIZON_JUGEMENT_MIN = 240 min) ;
+- trois classes : « bon refus » (net ≤ 0 après frais à 240 min), « mauvais refus » (net > 0), « non évaluable »
+  (prix exécutable absent ou relevé hors délai à 240 min) — un horizon plus court ne remplace JAMAIS l'horizon de
+  jugement ;
+- les cumuls par motif, par raison exacte et par stratégie ne comptent que des jugements à cet horizon ;
+- les cumuls de la version 1 sont ARCHIVÉS à part (``cumul_v1_horizons_mixtes``), marqués non fiables, et ne servent
+  à rien ; les signaux encore conservés sont rejugés avec la règle de la version 2 ;
+- un nouveau signal sur le même marché et la même stratégie (autre bougie) est suivi pour lui-même et relié au
+  précédent (« nouvelle occurrence », par exemple après une reconsolidation) : il n'hérite d'aucun jugement.
 """
 from __future__ import annotations
 
@@ -25,8 +39,11 @@ from .explication import INFORMATIF, _main_motif
 
 MIN_MS = 60_000
 HORIZONS_MIN = (5, 15, 30, 60, 240)
+HORIZON_JUGEMENT_MIN = 240          # PATCH 27 : horizon UNIQUE de jugement, fixé à l'avance
 GLISSEMENT = 0.001
 MAX_SIGNAUX = 600
+VERSION = 2
+BON, MAUVAIS, NON_EVALUABLE = "bon refus", "mauvais refus", "non évaluable"
 
 
 def _tolerance_ms(h_min: int) -> int:
@@ -39,7 +56,25 @@ INDICATEURS = ("t_statistique", "seuil_t", "esperance_nette", "ecart_type", "n_s
 
 
 def nouvel_etat() -> dict[str, Any]:
-    return {"version": 1, "signaux": [], "cumul": {}, "debut_ms": None}
+    return {"version": VERSION, "signaux": [], "cumul": {}, "cumul_raisons": {}, "cumul_strategies": {},
+            "debut_ms": None}
+
+
+def migrer(etat: dict[str, Any]) -> dict[str, Any]:
+    """Version 1 -> 2 : cumuls archivés (horizons mixtes, non fiables), signaux conservés rejugés à 240 min."""
+    if int(etat.get("version") or 1) >= VERSION:
+        return etat
+    etat["cumul_v1_horizons_mixtes"] = {"cumul": etat.get("cumul") or {}, "fiable": False,
+                                        "note": "jugements à des horizons différents (défaut corrigé au PATCH 27) : "
+                                                "archivés pour mémoire, jamais utilisés"}
+    etat["cumul"], etat["cumul_raisons"], etat["cumul_strategies"] = {}, {}, {}
+    for s in etat.get("signaux") or []:
+        if s.get("statut") != "en cours":
+            s["statut_v1"] = s.get("statut")
+            s["statut"] = _classer(s)
+            _cumuler(etat, s)
+    etat["version"] = VERSION
+    return etat
 
 
 def net_hypothetique(achat: float, vente: float, frais: float, glissement: float = GLISSEMENT) -> float:
@@ -66,6 +101,8 @@ def enregistrer(etat: dict[str, Any], now_ms: int, entrees: list[dict[str, Any]]
         cle = f"{e['market']}|{e['strategy']}|{e.get('bougie_ms')}"
         if cle in vus:
             continue
+        prec = next((x for x in reversed(etat["signaux"]) if x["marche"] == e["market"]
+                     and x["strategie"] == e["strategy"]), None)
         reasons = [str(x) for x in (e.get("reasons") or [])]
         code, lib = _main_motif(reasons)
         ind = {k: e["indicateurs"][k] for k in INDICATEURS if k in (e.get("indicateurs") or {})}
@@ -76,20 +113,23 @@ def enregistrer(etat: dict[str, Any], now_ms: int, entrees: list[dict[str, Any]]
             "cle": cle, "marche": e["market"], "strategie": e["strategy"], "ts": now_ms,
             "bougie_ms": e.get("bougie_ms"), "prix_achat": float(ask), "prix_vente_initial": float(bid) if bid else None,
             "frais": float(frais), "motif": code, "motif_libelle": lib, "raison": _raison_exacte(reasons)[:240],
-            "indicateurs": ind, "horizons": {}, "statut": "en cours"})
+            "indicateurs": ind, "horizons": {}, "statut": "en cours",
+            "occurrence_precedente": ({"ts": prec["ts"], "prix_achat": prec["prix_achat"],
+                                       "ecart_prix": round(float(ask) / prec["prix_achat"] - 1, 6)}
+                                      if prec is not None else None)})
         vus.add(cle)
         n += 1
     return n
 
 
 def _classer(s: dict[str, Any]) -> str:
-    """Jugement à l'horizon le plus long OBSERVÉ (240 min de préférence) : net > 0 après coûts = opportunité
-    potentiellement manquée ; sinon bon refus. Un seul signal ne prouve rien : voir le cumul par motif."""
-    for h in reversed(HORIZONS_MIN):
-        v = s["horizons"].get(str(h))
-        if v and v.get("net") is not None:
-            return "opportunité potentiellement manquée" if v["net"] > 0 else "bon refus"
-    return "non observé"
+    """Jugement à l'horizon UNIQUE de 240 min (jamais un horizon plus court) : net > 0 après frais et prix
+    exécutables = mauvais refus ; net ≤ 0 = bon refus ; horizon non relevé = non évaluable. Un seul signal ne prouve
+    rien : voir les cumuls."""
+    v = s["horizons"].get(str(HORIZON_JUGEMENT_MIN))
+    if not v or v.get("net") is None:
+        return NON_EVALUABLE
+    return MAUVAIS if v["net"] > 0 else BON
 
 
 def observer(etat: dict[str, Any], now_ms: int, prix_vente: dict[str, float]) -> int:
@@ -122,16 +162,26 @@ def observer(etat: dict[str, Any], now_ms: int, prix_vente: dict[str, float]) ->
 
 
 def _cumuler(etat: dict[str, Any], s: dict[str, Any]) -> None:
-    c = etat["cumul"].setdefault(s["motif"], {"libelle": s["motif_libelle"], "n": 0, "manquees": 0, "bons_refus": 0,
-                                              "non_observes": 0, "somme_net": {}, "n_net": {}})
-    c["n"] += 1
-    c["manquees"] += s["statut"] == "opportunité potentiellement manquée"
-    c["bons_refus"] += s["statut"] == "bon refus"
-    c["non_observes"] += s["statut"] == "non observé"
-    for h, v in s["horizons"].items():
-        if v.get("net") is not None:
-            c["somme_net"][h] = c["somme_net"].get(h, 0.0) + v["net"]
-            c["n_net"][h] = c["n_net"].get(h, 0) + 1
+    """Cumuls par motif, par raison exacte et par stratégie : seuls des jugements au MÊME horizon y entrent ; le
+    résultat moyen par horizon est publié séparément pour chaque horizon (jamais mélangé)."""
+    for cle_cumul, cle, lib in (("cumul", s["motif"], s["motif_libelle"]),
+                                ("cumul_raisons", s.get("raison") or "aucune raison publiée", s.get("raison") or ""),
+                                ("cumul_strategies", s["strategie"], s["strategie"])):
+        table = etat.setdefault(cle_cumul, {})
+        if cle_cumul == "cumul_raisons" and cle not in table and len(table) >= 200:
+            cle, lib = "autres raisons", "autres raisons (au-delà de 200 raisons distinctes)"
+        c = table.setdefault(cle, {"libelle": lib[:240], "n": 0, "mauvais_refus": 0, "bons_refus": 0,
+                                   "non_evaluables": 0, "somme_net": {}, "n_net": {}})
+        c["n"] += 1
+        c["mauvais_refus"] += s["statut"] == MAUVAIS
+        c["bons_refus"] += s["statut"] == BON
+        c["non_evaluables"] += s["statut"] == NON_EVALUABLE
+        if s["statut"] == NON_EVALUABLE:
+            continue          # un signal non évaluable à 240 min n'alimente aucune moyenne
+        for h, v in s["horizons"].items():
+            if v.get("net") is not None:
+                c["somme_net"][h] = c["somme_net"].get(h, 0.0) + v["net"]
+                c["n_net"][h] = c["n_net"].get(h, 0) + 1
 
 
 def _borner(etat: dict[str, Any]) -> None:
@@ -147,24 +197,37 @@ def _borner(etat: dict[str, Any]) -> None:
     etat["signaux"] = [s for i, s in enumerate(sig) if i not in retirer]
 
 
-def resume(etat: dict[str, Any]) -> dict[str, Any]:
-    """Synthèse publiée : par motif, part des opportunités potentiellement manquées et résultat moyen par horizon."""
-    par_motif = []
-    for code, c in sorted(etat["cumul"].items(), key=lambda kv: -kv[1]["n"]):
+def _synthese(table: dict[str, Any], limite: int = 50) -> list[dict[str, Any]]:
+    out = []
+    for code, c in sorted(table.items(), key=lambda kv: -kv[1]["n"])[:limite]:
         moy = {h: round(c["somme_net"][h] / c["n_net"][h], 6) for h in c["somme_net"] if c["n_net"].get(h)}
-        juges = c["manquees"] + c["bons_refus"]
-        par_motif.append({"motif": code, "libelle": c["libelle"], "n": c["n"], "manquees": c["manquees"],
-                          "bons_refus": c["bons_refus"], "non_observes": c["non_observes"],
-                          "part_manquees": round(c["manquees"] / juges, 4) if juges else None,
-                          "net_moyen_par_horizon": moy})
+        juges = c["mauvais_refus"] + c["bons_refus"]
+        out.append({"cle": code, "libelle": c["libelle"], "n": c["n"], "mauvais_refus": c["mauvais_refus"],
+                    "bons_refus": c["bons_refus"], "non_evaluables": c["non_evaluables"],
+                    "part_mauvais_refus": round(c["mauvais_refus"] / juges, 4) if juges else None,
+                    "conclusion_possible": juges >= 30,
+                    "net_moyen_par_horizon": moy})
+    return out
+
+
+def resume(etat: dict[str, Any]) -> dict[str, Any]:
+    """Synthèse publiée : par motif, par raison exacte et par stratégie, jugements à 240 min seulement."""
     sig = etat["signaux"]
-    return {"debut_ms": etat.get("debut_ms"), "n_suivis": len(sig),
+    return {"version": VERSION, "debut_ms": etat.get("debut_ms"), "n_suivis": len(sig),
             "n_en_cours": sum(s["statut"] == "en cours" for s in sig),
-            "n_termines_cumul": sum(c["n"] for c in etat["cumul"].values()), "par_motif": par_motif,
-            "horizons_min": list(HORIZONS_MIN),
+            "n_termines_cumul": sum(c["n"] for c in etat["cumul"].values()),
+            "horizon_jugement_min": HORIZON_JUGEMENT_MIN, "horizons_min": list(HORIZONS_MIN),
+            "par_motif": [{**x, "motif": x["cle"]} for x in _synthese(etat["cumul"])],
+            "par_raison": _synthese(etat.get("cumul_raisons") or {}, 30),
+            "par_strategie": _synthese(etat.get("cumul_strategies") or {}),
+            "nouvelles_occurrences": sum(1 for s in sig if s.get("occurrence_precedente")),
+            "archive_v1": ("cumuls de la version 1 archivés (horizons mixtes, non fiables, inutilisés)"
+                           if etat.get("cumul_v1_horizons_mixtes") else None),
             "methode": ("achat hypothétique à la meilleure offre de vente au moment du refus, vente à la meilleure offre "
                         "d'achat à l'horizon ; frais preneur à l'achat et à la vente, glissement 0,10 % par ordre ; "
+                        f"JUGEMENT à {HORIZON_JUGEMENT_MIN} min pour tous les signaux (horizon fixé à l'avance) ; "
                         "sortie à horizon fixe, sans stop : ce n'est pas le résultat qu'aurait eu la stratégie"),
             "avertissement": ("Observation seulement : aucune stratégie, aucun seuil ni aucune protection n'est modifié "
-                              "à partir de ce suivi. Une « opportunité potentiellement manquée » isolée ne prouve rien ; "
-                              "seul un cumul suffisant par motif est interprétable.")}
+                              "à partir de ce suivi. Un « mauvais refus » isolé ne prouve rien ; un cumul n'est "
+                              "interprétable qu'à partir de 30 signaux jugés."),
+            "apprentissage": "aucun entraînement automatique : seules les synthèses de la version 2 sont publiées"}

@@ -95,6 +95,8 @@ class BaleinesModeBody(BaseModel):
 class ExperimentalBody(BaseModel):
     actif: bool
     confirmation: bool = False
+    # PATCH 27 : autorisation explicite du propriétaire (simulation seulement, stratégies MS_moyen et MS_pre)
+    autorisation_proprietaire: bool = False
 
 
 class MajBody(ReauthBody, SignedFields):
@@ -1383,8 +1385,22 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                            "positions_max": r.positions_max, "multiple_max_du_minimum": r.multiple_max,
                            "perte_max_fraction": str(r.perte_max_fraction)},
                 "bilan": EX.bilan(journal, cyc),
+                "strategies_patch27": _strategies_p27(cyc),
                 "note": "Simulation seulement. Positions marquées « expérimental », soumises au Guardian comme tout achat. "
                         "Aucun résultat n'est extrapolé."}
+
+    def _strategies_p27(cyc: list[dict[str, Any]]) -> dict[str, Any]:
+        from ..portfolio import experimental as EXP
+        from ..portfolio import strategies_experimentales as SE
+
+        r = SE.REGLES
+        return {"strategies": list(SE.PRIORITAIRES), "autorisation_active": (database.kv_get(EXP.CLE_REGLAGE) or {}).get("autorisation"),
+                "regles": {"budget_fraction": r.budget_fraction, "positions_max": r.positions_max,
+                           "risque_par_position": r.risque_position, "risque_position_correlee": r.risque_correle,
+                           "perte_max_au_stop": r.risque_max, "ecart_max": r.ecart_max},
+                "references_laboratoire_eur": SE.REFERENCES_LABO,
+                "registre": SE.registre(list(database.kv_get(SE.CLE_JOURNAL, []) or []), cyc),
+                "statut": "EXPÉRIMENTAL : déficitaire au laboratoire, aucune rentabilité démontrée"}
 
     @app.post("/api/control/experimental")
     def set_experimental(body: ExperimentalBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
@@ -1393,9 +1409,18 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         perd après frais : elle reste au laboratoire. L'arrêt est toujours possible."""
         if body.actif and not body.confirmation:
             raise HTTPException(422, "confirmation requise")
-        if body.actif and not (labo() or {}).get("experimental_valide"):
+        if not body.actif:
+            return command("set_experimental", {"actif": False}, request)
+        if body.autorisation_proprietaire:
+            # PATCH 27 : autorisation DISTINCTE du propriétaire, simulation seulement : stratégies expérimentales
+            # (MS_moyen, MS_pre) déficitaires au laboratoire, budget 10 %, garde principale inchangée
+            mode = (database.kv_get("engine_heartbeat") or {}).get("mode", "simulation")
+            if mode != "simulation":
+                raise HTTPException(409, "mode expérimental réservé à la simulation")
+            return command("set_experimental", {"actif": True, "autorisation": "proprietaire"}, request)
+        if not (labo() or {}).get("experimental_valide"):
             raise HTTPException(409, "mode expérimental non validé par le laboratoire sur données inédites")
-        return command("set_experimental", {"actif": body.actif}, request)
+        return command("set_experimental", {"actif": True, "autorisation": "laboratoire"}, request)
 
     @app.post("/api/control/filtres")
     def set_filtres(body: FiltresBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
