@@ -11,7 +11,7 @@
 // bloquées), tailles iPhone SE / 14 / 15 Pro Max en thème sombre et clair, bascule manuelle du thème.
 // Refonte graphique : barre Accueil, Marchés, Actus, IA, Réglages (+ STOP) ; l'ancien onglet Capital est une page
 // ouverte depuis l'accueil (#go-capital), contenu intégralement conservé ; nouveaux contrôles Actualités et Marchés.
-// Mise à jour « Stratégies » : onglet Stratégies (4 profils, changement de profil appliqué par le moteur, raisonnement,
+// Mise à jour « Stratégies » : onglet Stratégies (gestion automatique du risque depuis le PATCH 25, raisonnement,
 // cryptos analysées et trois piliers, opportunités, refus, risque, horaires, apprentissage, laboratoire, capital fictif).
 // Moteur WebKit absent ? Chromium avec l'émulation des profils iPhone (Safari réel : docs/RECETTE_IPHONE.md).
 const { chromium, devices } = require("playwright");
@@ -66,23 +66,14 @@ fs.mkdirSync(outDir, { recursive: true });
   await pg.fill("#mk-q", ""); await pg.waitForTimeout(200);
   checks.push([`marchés : recherche filtrante (${nAll} puis ${nNone}), filtres présents`, nNone === 0 && (await pg.$$("[data-mfiltre]")).length === 5]);
   // ---- onglet Stratégies (mise à jour « Stratégies »)
-  await pg.click("[data-tab=strategies]"); await pg.waitForSelector("#profil-card"); await pg.waitForTimeout(400);
+  await pg.click("[data-tab=strategies]"); await pg.waitForSelector("#risque-auto"); await pg.waitForTimeout(400);
   const SECTIONS = ["#raisonnement", "#analysees", "#opportunites", "#refus", "#risque-estime", "#apprentissage", "#laboratoire", "#capital-fictif"];
   const vis = await Promise.all(SECTIONS.map((s) => pg.isVisible(s)));
-  checks.push(["stratégies : 4 profils, raisonnement, analysées, opportunités, refus, risque, apprentissage, laboratoire, capital fictif",
-    (await pg.$$("[data-profil]")).length === 4 && vis.every(Boolean)]);
+  // PATCH 25 : profils manuels supprimés -> carte « Gestion automatique du risque », aucun sélecteur
+  checks.push(["stratégies : gestion automatique du risque (aucun sélecteur de profil), raisonnement, analysées, opportunités, refus, risque, apprentissage, laboratoire, capital fictif",
+    (await pg.$$("[data-profil]")).length === 0 && /Gestion automatique du risque/.test(await pg.innerText("#risque-auto")) && vis.every(Boolean)]);
   const ana = await pg.innerText("#raisonnement");
   checks.push(["stratégies : dernière et prochaine analyse, raisons affichées", /Dernière analyse/.test(ana) && /Prochaine analyse/.test(ana) && /Pourquoi/.test(ana)]);
-  await pg.click("[data-profil=prudent]"); await pg.waitForSelector("#profil-go");
-  const pc0 = await pg.innerText("#sheet");
-  await pg.click("#profil-go");
-  await pg.waitForFunction(() => /Fait|Refusé/.test(document.querySelector("#sheet").innerText), null, { timeout: 60000 });
-  const pr = await pg.innerText("#sheet"); await pg.click("#sheet-close"); await pg.waitForTimeout(400);
-  checks.push(["stratégies : profil Prudent appliqué par le moteur (confirmation, positions et protections inchangées)",
-    /protections ne changent pas/.test(pc0) && pr.includes("Fait") && (await pg.innerText("#profil-actif")).includes("Prudent")]);
-  await pg.click("[data-profil=equilibre]"); await pg.waitForSelector("#profil-go"); await pg.click("#profil-go");
-  await pg.waitForFunction(() => /Fait|Refusé/.test(document.querySelector("#sheet").innerText), null, { timeout: 60000 });
-  await pg.click("#sheet-close"); await pg.waitForTimeout(300);
   await pg.fill("#apport-montant", "abc"); await pg.click("#btn-apport"); await pg.waitForTimeout(200);
   checks.push(["capital fictif : montant invalide refusé côté application", (await pg.innerText("#sheet")).includes("Montant invalide")]);
   await pg.click("#sheet-close");
