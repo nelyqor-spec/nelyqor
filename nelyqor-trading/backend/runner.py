@@ -3030,7 +3030,7 @@ class Engine:
         try:
             from .analyse import refus_suivi as RS
 
-            etat = self.db.kv_get("suivi_refus_simulation", None) or RS.nouvel_etat()
+            etat = RS.migrer(self.db.kv_get("suivi_refus_simulation", None) or RS.nouvel_etat())
             RS.enregistrer(etat, now, entrees, float(self.fee_taker))
             prix = {mk: float(st.best_bid) for mk, st in self.states.items() if st.best_bid}
             RS.observer(etat, now, prix)

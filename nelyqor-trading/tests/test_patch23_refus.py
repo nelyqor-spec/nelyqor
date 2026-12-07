@@ -134,9 +134,9 @@ def test_suivi_releve_les_horizons_sans_donnee_future_et_classe():
     s = et["signaux"][0]
     attendu = 104.0 * 0.999 * 0.9975 / (100.0 * 1.001 * 1.0025) - 1
     assert abs(s["horizons"]["240"]["net"] - attendu) < 1e-6 and s["horizons"]["240"]["releve_ms"] == 240 * M
-    assert s["statut"] == "opportunité potentiellement manquée"
+    assert s["statut"] == "mauvais refus"          # PATCH 27 : jugé à 240 min (horizon unique fixé à l'avance)
     r = RS.resume(et)["par_motif"][0]
-    assert r["motif"] == "seuil_statistique" and r["manquees"] == 1 and r["part_manquees"] == 1.0
+    assert r["motif"] == "seuil_statistique" and r["mauvais_refus"] == 1 and r["part_mauvais_refus"] == 1.0
 
 
 def test_suivi_frais_compris_petite_hausse_reste_un_bon_refus():
@@ -152,7 +152,7 @@ def test_suivi_horizon_releve_hors_delai_reste_non_observe():
     RS.enregistrer(et, 0, [_ent()], 0.0025)
     RS.observer(et, 300 * M, {"SOL-EUR": 150.0})                 # moteur arrêté : tous les horizons dépassés
     s = et["signaux"][0]
-    assert all(v["net"] is None for v in s["horizons"].values()) and s["statut"] == "non observé"
+    assert all(v["net"] is None for v in s["horizons"].values()) and s["statut"] == "non évaluable"
 
 
 def test_suivi_stockage_borne_et_cumul_conserve(monkeypatch):
@@ -185,3 +185,47 @@ async def test_moteur_publie_le_seuil_effectif_et_le_suivi_sans_changer_les_deci
     clock.advance(5 * 60_000)
     await eng.step()                                           # second cycle : l'état du suivi est relu et prolongé
     assert db.kv_get("suivi_refus_simulation")["debut_ms"] == suivi["debut_ms"]
+
+
+# ---------------------------------------------------------------- PATCH 27 : horizon de jugement unique
+def test_p27_horizon_court_ne_remplace_jamais_l_horizon_de_jugement():
+    """Défaut corrigé : avant, un signal dont 240 min n'était pas relevé était jugé à 60 ou 5 min."""
+    et = RS.nouvel_etat()
+    RS.enregistrer(et, 0, [_ent(ask=100.0)], 0.0025)
+    for minute in (5, 15, 30, 60):
+        RS.observer(et, minute * M, {"SOL-EUR": 110.0})          # forte hausse à court terme
+    RS.observer(et, 400 * M, {"SOL-EUR": 110.0})                 # 240 min relevé hors délai
+    s = et["signaux"][0]
+    assert s["horizons"]["60"]["net"] > 0 and s["horizons"]["240"]["net"] is None
+    assert s["statut"] == "non évaluable"
+    r = RS.resume(et)
+    m = r["par_motif"][0]
+    assert m["mauvais_refus"] == 0 and m["bons_refus"] == 0 and m["non_evaluables"] == 1
+    assert m["net_moyen_par_horizon"] == {}                      # un non évaluable n'alimente aucune moyenne
+    assert r["horizon_jugement_min"] == 240 and r["par_strategie"][0]["cle"] == "momentum"
+
+
+def test_p27_migration_v1_archive_les_cumuls_et_rejuge():
+    v1 = {"version": 1, "debut_ms": 0, "cumul": {"seuil_statistique": {"libelle": "x", "n": 9, "manquees": 7,
+                                                                       "bons_refus": 2, "non_observes": 0,
+                                                                       "somme_net": {}, "n_net": {}}},
+          "signaux": [{"cle": "a", "marche": "SOL-EUR", "strategie": "momentum", "ts": 0, "prix_achat": 100.0,
+                       "frais": 0.0025, "motif": "seuil_statistique", "motif_libelle": "x", "raison": "r",
+                       "statut": "opportunité potentiellement manquée",
+                       "horizons": {"5": {"net": 0.05}, "240": {"net": None}}}]}
+    et = RS.migrer(v1)
+    assert et["version"] == 2 and et["cumul_v1_horizons_mixtes"]["fiable"] is False
+    s = et["signaux"][0]
+    assert s["statut"] == "non évaluable" and s["statut_v1"] == "opportunité potentiellement manquée"
+    assert et["cumul"]["seuil_statistique"]["n"] == 1 and et["cumul"]["seuil_statistique"]["mauvais_refus"] == 0
+    assert RS.migrer(et) is et and et["cumul"]["seuil_statistique"]["n"] == 1   # idempotent
+
+
+def test_p27_nouvelle_occurrence_reliee_sans_heriter_du_jugement():
+    et = RS.nouvel_etat()
+    RS.enregistrer(et, 0, [_ent(ask=100.0, bougie=1)], 0.0025)
+    RS.enregistrer(et, 30 * M, [_ent(ask=98.0, bougie=2)], 0.0025)
+    a, b = et["signaux"]
+    assert a["occurrence_precedente"] is None
+    assert b["occurrence_precedente"]["ts"] == 0 and abs(b["occurrence_precedente"]["ecart_prix"] + 0.02) < 1e-9
+    assert b["statut"] == "en cours"

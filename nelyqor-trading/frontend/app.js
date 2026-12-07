@@ -1494,7 +1494,7 @@ const views = {
         const pm = rs.par_motif || [];
         return `<p class="reason">${esc(rs.n_termines_cumul || 0)} signaux refusés jugés à 240 min, ${esc(rs.n_en_cours || 0)} en cours de suivi.</p>
         ${pm.length ? pm.map((m) => `<div class="row" style="border:0;padding-bottom:0"><span>${esc(m.libelle)}</span><b>${m.n}</b></div>
-          <div class="row sub"><span>Bons refus / opportunités potentiellement manquées</span><span>${m.bons_refus} / ${m.manquees}${m.part_manquees !== null && m.part_manquees !== undefined ? ` (${pct(m.part_manquees)})` : ""}</span></div>
+          <div class="row sub"><span>Bons refus / mauvais refus / non évaluables (jugés à ${esc(rs.horizon_jugement_min || 240)} min)</span><span>${m.bons_refus ?? 0} / ${m.mauvais_refus ?? 0} / ${m.non_evaluables ?? 0}${m.part_mauvais_refus !== null && m.part_mauvais_refus !== undefined ? ` (${pct(m.part_mauvais_refus)})` : ""}</span></div>
           <div class="row sub"><span>Résultat hypothétique moyen après frais</span><span>${hz.map((h) => `${h} min ${spct((m.net_moyen_par_horizon || {})[String(h)])}`).join(" · ")}</span></div>`).join("") : `<p class="mute">Aucun signal refusé n'a encore atteint 240 minutes de suivi.</p>`}
         <details><summary class="mute">Derniers signaux refusés suivis</summary>${(sr.signaux || []).slice(0, 15).map((x) => `<p class="reason"><b>${esc(baseOf(x.marche))} · ${esc(x.strategie)}</b> ${esc(new Date(x.ts).toLocaleString("fr-FR"))} à ${esc(x.prix_achat)} € — ${esc(x.raison)}<br>${hz.map((h) => { const v = (x.horizons || {})[String(h)]; return `${h} min ${v ? spct(v.net) : "…"}`; }).join(" · ")} — <i>${esc(x.statut)}</i></p>`).join("")}</details>
         <p class="mute">${esc(rs.methode || "")}. ${esc(rs.avertissement || "")}</p>`;
