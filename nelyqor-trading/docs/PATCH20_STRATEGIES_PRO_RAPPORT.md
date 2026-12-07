@@ -126,7 +126,41 @@ Sur cette période, **le robot actuel, avec son filtre, n'aurait rien acheté, c
 
 ## 5. Doublons, flux réel et prospectif
 
-RESULTATS_DOUBLONS
+### Doublons mesurés (données réelles, run `47757119023` ; données décalées de quelques heures, résultats quasi identiques, ex. liquidity_sweep 1946 trades, −0,89 %)
+
+| Nouvelle stratégie | Stratégie existante | Signaux nouveaux / existants | Part des nouveaux déjà émis | Part des existants repris |
+|---|---|---|---|---|
+| liquidity_sweep (15 min, ± 1 h) | fausse_cassure (Patch 5) | 5492 / 2547 | 2 % | 6 % |
+| break_retest (15 min, ± 4 h) | cassure_volume (Patch 5) | 318 / 750 | 20 % | 12 % |
+| vwap_pullback (15 min, ± 1 h) | repli_haussier (Patch 5) | 6518 / 4642 | 1 % | 1 % |
+| mean_reversion_pro (1 h, ± 3 h) | mean_reversion du **moteur** | 12 / 2273 | **100 %** | 1 % |
+| mean_reversion_pro (1 h, ± 3 h) | retour à la moyenne en range (horizons) | 12 / 232 | 42 % | 2 % |
+| (Bollinger patch 19) | — | — | stratégie opposée | — |
+
+Lecture : les nouvelles stratégies sont **peu redondantes** en signaux avec l'existant, sauf mean_reversion_pro. Ses rares signaux en 1 h sont **tous** déjà émis par la mean_reversion du moteur : c'est une version plus restrictive (Keltner, RSI, range strict), pas une nouvelle source de signaux. Ne pas la conserver en double.
+
+### Flux réel (transactions Bitvavo, 15/11 → 06/12/2026, 8 marchés)
+
+| Variante | Trades | Journées | Espérance | IC 90 % |
+|---|---|---|---|---|
+| profil de volume seul (même période) | 339 | 19 | −0,90 % | −1,08 … −0,70 % |
+| + delta > 0, CVD montant, absorption | 26 | 12 | −1,17 % | −1,53 … −0,75 % |
+| + grosses transactions nettes acheteuses | 122 | 19 | −0,83 % | −1,10 … −0,50 % |
+
+Trois semaines seulement : **aucune conclusion**, il y a moins de 100 occurrences et moins de 20 journées. La confirmation par le flux ne transforme pas un signal perdant en signal gagnant sur cet échantillon. La collecte doit continuer en prospectif.
+
+### Prospectif
+
+0 signal postérieur au gel (06/12/2026 23:22 UTC) au moment du rapport. L'évaluation hebdomadaire (`nelyqor-etude-patch20`, lundi 03:17 UTC) ne démarrera qu'une fois le fichier de préenregistrement présent sur la branche par défaut, c'est-à-dire après votre autorisation de fusion. Si une règle est modifiée, il faut un nouveau gel ; le test d'empreinte l'impose.
+
+## 5 bis. Recommandation
+
+- Ne **pas** activer ces stratégies, ni en simulation ni en réel : aucun avantage net n'est démontré, ni en calibration, ni en validation, ni en conditions dégradées.
+- Conserver le filtre statistique actuel du moteur. Sur la période, il est équivalent à rester en euros, ce qui est la meilleure référence mesurée.
+- Pistes qui ne présument d'aucune rentabilité, à faire seulement sur autorisation :
+  - collecter les carnets et transactions en continu pour tester le flux d'ordres sur plusieurs mois ;
+  - étudier des horizons plus longs, où le coût aller-retour pèse moins par trade ;
+  - mesurer le gain des ordres limités (frais de 0,15 % au lieu de 0,25 %).
 
 ## 6. Tests et contrôles
 
