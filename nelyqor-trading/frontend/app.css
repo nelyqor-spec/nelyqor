@@ -542,3 +542,8 @@ canvas, img, svg, video, table { max-width: 100%; }
 .chip-btn { border: 1px solid var(--line); background: rgba(127,127,127,.08); color: inherit; font: inherit; font-size: 12.5px; border-radius: 999px; padding: 5px 10px; min-height: 32px; }
 .chip-btn.on { border-color: var(--accent); color: var(--accent); }
 @media (max-width: 360px) { .cr-prix { font-size: 27px; } .segments button { padding: 0 7px; font-size: 12.5px; min-width: 38px; } }
+
+/* PATCH 21 — onglet Baleines : libellé de fenêtre à largeur fixe (jamais écrasé en colonne), valeur qui passe à la ligne */
+.bal-f { display: grid; grid-template-columns: 4.2em minmax(0, 1fr); gap: 8px; align-items: baseline; padding: 3px 0; font-size: 13px; color: var(--mute); }
+.bal-f > span:first-child { white-space: nowrap; font-weight: 600; }
+.bal-f > span:last-child { min-width: 0; overflow-wrap: anywhere; }

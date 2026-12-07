@@ -1043,11 +1043,12 @@ const views = {
     const ETAT = { accumulation: ["ok", "accumulation"], distribution: ["bad", "distribution"], neutre: ["sim", "neutre"], insuffisant: ["inc", "données insuffisantes"] };
     const TYPE = { ordre_baleine: "Gros ordre exécuté", mur_apparu: "Mur apparu", mur_retire: "Mur retiré avant d'être atteint", mur_consomme: "Mur atteint par le prix" };
     const modes = [["observation", "Observation"], ["filtre_simulation", "Filtre (simulation)"], ["arret", "Arrêt"]];
-    const fen = (f) => f ? `${eur(f.achat_eur)} / ${eur(f.vente_eur)} · solde <b class="${cls(f.solde_eur)}">${eur(f.solde_eur)}</b>${f.part_volume != null ? ` · ${esc((f.part_volume * 100).toFixed(1))} % du volume` : ""}` : "—";
+    const fen = (f) => f ? `${eur(f.achat_eur)} / ${eur(f.vente_eur)} · solde <b class="${cls(f.solde_eur)}">${eur(f.solde_eur)}</b>${f.part_volume != null ? ` · ${esc(pc(f.part_volume))} du volume` : ""}` : "—";
     const marches = (r.marches || []).slice(0, 25);
     const evs = (r.evenements || []).slice(0, 60);
     const dec = (r.decisions || []).slice(0, 30);
     const pr = r.parametres || {};
+    const pc = (x, d = 1) => `${(x * 100).toLocaleString("fr-FR", { minimumFractionDigits: d, maximumFractionDigits: d })} %`;
     return `<h1>Baleines</h1>
     <div class="card"><div class="card-t">${ICON.whale}<span class="grow">Surveillance des gros ordres</span><span class="pill inc">expérimental</span></div>
       <div class="seg" id="baleines-mode">${modes.map(([k, l]) => `<button class="btn ${r.mode === k ? "primary" : ""}" data-baleines-mode="${k}">${l}</button>`).join("")}</div>
@@ -1057,14 +1058,14 @@ const views = {
       <div class="row"><span>Marchés suivis</span><b>${esc(r.marches_suivis ?? "—")}</b></div>
       <p class="mute">${r.publie && r.ts ? `Publié ${esc(relTime(r.ts))} par le moteur.` : "Le moteur n'a pas encore publié de surveillance (flux WebSocket en attente)."}</p></div>
     <div class="card"><div class="card-t">${ICON.markets}<span class="grow">Pression des baleines par marché</span></div>
-      <p class="reason">Achats / ventes des gros ordres (≥ ${esc(((pr.quantile || 0.995) * 100).toFixed(1))}e centile du marché et ≥ ${eur(pr.plancher_eur || 10000)}). État sur 1 h : accumulation ou distribution si le solde dépasse ${esc(((pr.etat_part || 0.6) * 100).toFixed(0))} % du volume des baleines, avec au moins ${esc(pr.etat_min_ordres || 3)} ordres. Hypothèse non validée.</p>
+      <p class="reason">Achats / ventes des gros ordres (≥ ${esc(pc(pr.quantile || 0.995).replace(" %", ""))}e centile du marché et ≥ ${eur(pr.plancher_eur || 10000)}). État sur 1 h : accumulation ou distribution si le solde dépasse ${esc(pc(pr.etat_part || 0.6, 0))} du volume des baleines, avec au moins ${esc(pr.etat_min_ordres || 3)} ordres. Hypothèse non validée.</p>
       ${marches.length ? marches.map((m) => { const h = (m.fenetres || {})["1h"] || {}; const e = ETAT[h.etat] || ["inc", h.etat || "—"];
         return `<div class="radar-item"><div class="row"><span><b>${esc(m.marche)}</b></span><span class="pill ${e[0]}">${esc(e[1])}</span></div>
-        <div class="row mute"><span>15 min</span><span>${fen((m.fenetres || {})["15min"])}</span></div>
-        <div class="row mute"><span>1 h</span><span>${fen(h)}</span></div>
-        <div class="row mute"><span>24 h</span><span>${fen((m.fenetres || {})["24h"])}</span></div>
-        <div class="row mute"><span>Seuil baleine</span><span>${eur(m.seuil_eur)} ${m.seuil_calibre ? "(calibré)" : "(en apprentissage)"} · plus gros ordre ${eur(m.plus_gros_ordre_eur)}</span></div>
-        ${(m.murs || []).length ? `<ul class="why">${m.murs.map((w) => `<li>Mur ${w.cote === "achat" ? "acheteur" : "vendeur"} ${eur(w.eur)} à ${esc(w.prix)} (${w.distance != null ? esc((w.distance * 100).toFixed(2)) + " %" : "—"}), depuis ${esc(w.duree_s)} s</li>`).join("")}</ul>` : ""}</div>`; }).join("")
+        <div class="bal-f"><span>15 min</span><span>${fen((m.fenetres || {})["15min"])}</span></div>
+        <div class="bal-f"><span>1 h</span><span>${fen(h)}</span></div>
+        <div class="bal-f"><span>24 h</span><span>${fen((m.fenetres || {})["24h"])}</span></div>
+        <div class="bal-f"><span>Seuil</span><span>${eur(m.seuil_eur)} ${m.seuil_calibre ? "(calibré)" : "(en apprentissage)"} · plus gros ordre ${eur(m.plus_gros_ordre_eur)}</span></div>
+        ${(m.murs || []).length ? `<ul class="why">${m.murs.map((w) => `<li>Mur ${w.cote === "achat" ? "acheteur" : "vendeur"} ${eur(w.eur)} à ${esc(Number(w.prix).toLocaleString("fr-FR", { maximumFractionDigits: 8 }))} (${w.distance != null ? esc(pc(w.distance, 2)) : "—"}), depuis ${esc(w.duree_s)} s</li>`).join("")}</ul>` : ""}</div>`; }).join("")
         : `<p class="mute">Aucun gros ordre ni mur détecté pour l'instant.</p>`}</div>
     <div class="card"><div class="card-t">${ICON.swap}<span class="grow">Journal des baleines</span></div>
       ${evs.length ? evs.map((x) => `<div class="row"><span><b>${esc(x.marche)}</b> · ${esc(TYPE[x.type] || x.type)} · ${x.cote === "achat" ? "achat" : "vente"}<br><span class="mute">${paris(x.ts)}${x.transactions ? ` · ${esc(x.transactions)} transactions` : ""}${x.duree_s ? ` · présent ${esc(x.duree_s)} s` : ""}</span></span><b class="${x.cote === "achat" ? "good" : "bad"}">${eur(x.eur)}</b></div>`).join("")
