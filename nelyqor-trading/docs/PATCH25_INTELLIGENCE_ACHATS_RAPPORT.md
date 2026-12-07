@@ -267,7 +267,8 @@ en gains** ; la taille limite seulement les dégâts. Rappel : plus d'achats n'e
 
 - **Suite Python complète** : 1 657 réussis, 3 échecs sur 1 662. Les 3 échecs venaient d'anciens tests qui
   supposaient les profils manuels (`test_patch6_protection` ×2, `test_patch23_refus`) ; ils ont été corrigés et leurs
-  fichiers passent (54 tests). Nouvelle exécution complète : voir le dernier commit.
+  fichiers passent (54 tests). **Nouvelle exécution complète : 1 660 réussis, 0 échec** (1 ignoré, 1 échec attendu
+marqué).
 - `ruff` et `mypy` : sans erreur (160 fichiers).
 - **Performance**, 165 marchés : cycle de décision 1,3 à 1,9 s, blocage max de la boucle 0,12 à 0,15 s, RAM 144 Mo,
   avec ou sans mode expérimental. Étude complète : 516 Mo, moins d'une minute.
