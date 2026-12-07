@@ -92,6 +92,11 @@ class BaleinesModeBody(BaseModel):
     mode: str = Field(pattern=r"^(observation|filtre_simulation|arret)$")  # aucun mode n'agit sur le réel
 
 
+class ExperimentalBody(BaseModel):
+    actif: bool
+    confirmation: bool = False
+
+
 class MajBody(ReauthBody, SignedFields):
     commit: str = Field(pattern=r"^[0-9a-f]{40}$")
 
@@ -1361,6 +1366,31 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         if not body.confirmation:
             raise HTTPException(422, "confirmation requise")
         return command("add_sim_capital", {"montant": body.montant.replace(",", ".")}, request)
+
+    # ------------------------------------------------------------ PATCH 25 : mode expérimental (simulation)
+    @app.get("/api/experimental")
+    def experimental(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """État, règles, journal et bilan APRÈS FRAIS des positions expérimentales (simulation seulement)."""
+        from ..portfolio import experimental as EX
+        from .activite import cycles
+
+        reglage = database.kv_get(EX.CLE_REGLAGE) or {"actif": False}
+        journal = list(database.kv_get(EX.CLE_JOURNAL, []) or [])
+        cyc, _m = cycles(database, "simulation")
+        r = EX.REGLES
+        return {"actif": bool(reglage.get("actif")), "reglage": reglage,
+                "regles": {"probabilite_min": r.proba_min, "budget_fraction": str(r.budget_fraction),
+                           "positions_max": r.positions_max, "multiple_max_du_minimum": r.multiple_max,
+                           "perte_max_fraction": str(r.perte_max_fraction)},
+                "bilan": EX.bilan(journal, cyc),
+                "note": "Simulation seulement. Positions marquées « expérimental », soumises au Guardian comme tout achat. "
+                        "Aucun résultat n'est extrapolé."}
+
+    @app.post("/api/control/experimental")
+    def set_experimental(body: ExperimentalBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
+        if body.actif and not body.confirmation:
+            raise HTTPException(422, "confirmation requise")
+        return command("set_experimental", {"actif": body.actif}, request)
 
     @app.post("/api/control/filtres")
     def set_filtres(body: FiltresBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:

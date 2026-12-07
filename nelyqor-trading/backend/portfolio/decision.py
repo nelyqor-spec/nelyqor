@@ -227,11 +227,13 @@ def cout_aller_retour(r: Any) -> float:
     return float((1 + c) * (1 + r.frais) / ((1 - c) * (1 - r.frais)) - 1)
 
 
-def rang_opportunite(p: Proposal) -> tuple[float, float]:
+def rang_opportunite(p: Proposal) -> tuple[float, float, float]:
     """Clé de classement des opportunités d'un même cycle (PATCH 16) : borne basse prudente de l'espérance nette du cycle
     complet (rendement par position, coûts déduits), puis statistique t. Plus grand = meilleur."""
     t = p.details.get("t_statistique")
-    return (float(p.edge), float(t) if t is not None else float("-inf"))
+    # PATCH 25 : une position EXPÉRIMENTALE passe toujours après les opportunités validées par la garde principale
+    principal = 0.0 if p.details.get("experimental") else 1.0
+    return (principal, float(p.edge), float(t) if t is not None else float("-inf"))
 
 
 BARRES_SIGNAL = 1500
@@ -265,7 +267,8 @@ class DecisionEngine:
                        depth_quote: Decimal, held_returns: dict[str, Any] | None = None,
                        profil: Profil | None = None, filtres: set[str] | None = None,
                        seuil_t: float | None = None, dernier_achat: dict[str, Any] | None = None,
-                       df_signal: pd.DataFrame | None = None, risque_auto: bool = False) -> list[Proposal]:
+                       df_signal: pd.DataFrame | None = None, risque_auto: bool = False,
+                       experimental: Any | None = None) -> list[Proposal]:
         """PATCH 25 — `risque_auto` (simulation seulement, remplace les profils) : taille et prise de risque déterminées
         pour CHAQUE opportunité par `risque_auto.profil_pour` (risque mesuré, solidité statistique, rendement attendu
         après frais), dans l'enveloppe Prudent -> Équilibré ; exigence statistique inchangée (k = max(2, seuil corrigé)).
@@ -281,7 +284,11 @@ class DecisionEngine:
         (backend/market_data/glissantes.py). Le SIGNAL, le prix, l'ATR, le stop et le régime y sont lus : la décision
         ne dépend plus de la clôture de l'heure pleine. La GARDE statistique (cycles complets passés, espérance, t ≥
         seuil corrigé) reste estimée sur l'historique horaire clôturé (`df`, 3000 bougies), inchangée. None = ancien
-        comportement (tout sur `df`)."""
+        comportement (tout sur `df`).
+        PATCH 25 — `experimental` (`experimental.ContexteExperimental`, simulation seulement, None par défaut) : un signal
+        refusé UNIQUEMENT par la garde statistique (moins de 20 cycles ou t sous le seuil) peut devenir une PETITE
+        position expérimentale si l'espérance a posteriori mutualisée est positive avec probabilité ≥ 80 %. Tous les
+        autres refus (renouvellement, filtres, position existante, stop, perte, Guardian) restent appliqués."""
         from ..strategies.cycle import Regles, estimer, simuler
         from ..strategies.cycle import horizon as horizon_de
 
@@ -367,6 +374,9 @@ class DecisionEngine:
                     continue
             if n < 20:
                 p.reasons.append(f"seulement {n} cycles complets passés (< 20) : pas d'estimation fiable")
+                if experimental is not None:
+                    self._tenter_experimental(p, m, st, dfs, c, n, mean, spread_frac, regles, equity, held, filtres,
+                                              sig, experimental)
                 out.append(p)
                 continue
             # PATCH 15 : une espérance NÉGATIVE ou NON DÉMONTRÉE (t sous le seuil corrigé) est toujours refusée, quel que
@@ -378,6 +388,9 @@ class DecisionEngine:
                 continue
             if t_stat < k:
                 p.reasons.append(f"avantage net non démontré : t = {t_stat:.2f} < seuil {k:.2f} (corrigé des tests multiples)")
+                if experimental is not None:
+                    self._tenter_experimental(p, m, st, dfs, c, n, mean, spread_frac, regles, equity, held, filtres,
+                                              sig, experimental)
                 out.append(p)
                 continue
             echelle = 1.0
@@ -520,6 +533,67 @@ class DecisionEngine:
         if not out:
             out.append(Proposal(m.market, "attendre", "-", reasons=["aucun signal d'entrée"]))
         return out
+
+    def _tenter_experimental(self, p: Proposal, m: MarketInfo, st: MarketState, dfs: pd.DataFrame, c: np.ndarray,
+                             n: int, mean: float, spread_frac: Decimal, regles: Any, equity: Decimal,
+                             held: HeldPosition | None, filtres: set[str] | None, sig: Any, ctx: Any) -> None:
+        """PATCH 25 — mode expérimental (voir `experimental.py`). Transforme `p` en PETIT achat marqué expérimental, ou
+        ajoute le motif du refus expérimental. N'abaisse jamais la garde du moteur principal : `p` garde ses motifs de
+        refus statistique ; seuls la méthode et le montant diffèrent, et l'ordre suit le chemin ordinaire (Guardian)."""
+        from . import experimental as EX
+
+        if held is not None:
+            p.reasons.append("mode expérimental : position déjà ouverte sur ce marché (aucun renforcement)")
+            return
+        if filtres:
+            from ..analyse.filtres import refus
+
+            bloques = refus(filtres, dfs, sig, regles)
+            if bloques:
+                p.reasons.append(f"mode expérimental : filtre validé {', '.join(bloques)} : entrée refusée")
+                return
+        ev = EX.evaluer(n, mean, ctx.loi_pour(p.strategy, m.market))
+        if not ev["accepte"]:
+            p.reasons.append(ev["raison"])
+            return
+        post = ev["posteriori"]
+        atr_v = float(ind.atr(dfs["high"].to_numpy(float), dfs["low"].to_numpy(float), c)[-1])
+        stop_vise = float(c[-1] - 2.5 * atr_v)
+        prix_ref = max(st.best_ask or ZERO, st.last_price or ZERO, D(str(c[-1])))
+        if not 0 < stop_vise < float(prix_ref):
+            p.reasons.append("mode expérimental : stop non situé sous le prix d'entrée")
+            return
+        min_prot = min_achat_protegeable(m, prix_ref, D(str(stop_vise)), glissement=spread_frac + D("0.005"))
+        if min_prot is None:
+            p.reasons.append("mode expérimental : position minimale impossible à protéger par un stop")
+            return
+        minimum = max(m.min_order_quote, min_prot)
+        g = float(spread_frac) / 2 + regles.glissement
+        perte_frac = perte_au_stop(float(prix_ref), stop_vise, g, float(self.fee_taker))
+        montant, motif = EX.montant(minimum, post["proba_positive"], equity, ctx.engage, ctx.positions, perte_frac)
+        if motif:
+            p.reasons.append(motif)
+            return
+        p.action, p.amount_quote, p.order_type = "acheter", montant, "market"
+        p.reasons.append(ev["raison"] + f" : petite position expérimentale de {montant:.2f} €")
+        p.details.update({
+            "methode": EX.METHODE, "stop": stop_vise, "prix_reference_achat": float(prix_ref),
+            "minimum_protegeable": float(min_prot), "perte_estimee_au_stop": round(perte_frac, 6),
+            "perte_estimee_au_stop_eur": round(float(montant) * perte_frac, 4),
+            "budget_perte_eur": round(float(equity * EX.REGLES.perte_max_fraction), 4),
+            "experimental": {"proba_positive": round(post["proba_positive"], 4),
+                             "esperance_posteriori": post["moyenne"], "ecart_type_posteriori": post["ecart_type"],
+                             "poids_marche": round(post["poids_marche"], 4), "n_cycles_marche": n,
+                             "esperance_marche": mean, "loi_commune": ev["loi"],
+                             "refus_moteur_principal": list(p.reasons[:-1])},
+            "these": {"marche": m.market, "strategie": p.strategy, "horizon": p.details.get("horizon"),
+                      "prix_entree_vise": float(c[-1]), "esperance_nette": post["moyenne"],
+                      "invalidation_prix": stop_vise, "frais_previsionnels": p.details.get("cout_aller_retour"),
+                      "conditions_sortie": ["stop à 2,5 ATR (prix d'invalidation)",
+                                            "signal de sortie de la stratégie après 3 bougies (thèse invalidée)",
+                                            f"durée maximale de {sig.max_bars} bougies"],
+                      "statut": "EXPÉRIMENTAL : avantage non démontré sur ce marché ; espérance a posteriori "
+                                "mutualisée entre marchés (estimation, pas une promesse)"}})
 
     def evaluate_exit(self, m: MarketInfo, st: MarketState, df: pd.DataFrame, pos: HeldPosition,
                       min_hold_bars: int = 3, df_signal: pd.DataFrame | None = None) -> Proposal:

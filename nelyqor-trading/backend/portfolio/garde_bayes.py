@@ -83,10 +83,14 @@ def loi_commune(groupes: dict[str, np.ndarray], exclure: str | None = None,
 def a_posteriori(cible: np.ndarray, loi: dict[str, Any]) -> dict[str, float]:
     """Loi a posteriori de l'espérance nette du marché cible (normale-normale)."""
     x = np.asarray(cible, dtype=float)
-    n = len(x)
+    return a_posteriori_resume(len(x), float(np.mean(x)) if len(x) else 0.0, loi)
+
+
+def a_posteriori_resume(n: int, m_data: float, loi: dict[str, Any]) -> dict[str, float]:
+    """Même calcul à partir de l'effectif et de la moyenne des cycles du marché cible."""
     prec_prior = 1.0 / (loi["tau2"] + loi["var_mu0"])
     prec_data = n / loi["sigma2"] if n else 0.0
-    m_data = float(np.mean(x)) if n else 0.0
+    m_data = m_data if n else 0.0
     prec = prec_prior + prec_data
     mu = (loi["mu0"] * prec_prior + m_data * prec_data) / prec
     sd = math.sqrt(1.0 / prec)

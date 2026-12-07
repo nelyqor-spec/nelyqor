@@ -79,6 +79,15 @@ def invariants_achat(p: Any) -> str | None:
     """PATCH 19 (P0) — invariants d'une proposition d'achat du moteur principal, revérifiés juste avant la soumission.
     Renvoie le motif de l'incohérence, ou None."""
     d = p.details or {}
+    if d.get("experimental") is not None or d.get("methode") == "mode expérimental (PATCH 25)":
+        # PATCH 25 : invariants propres aux positions expérimentales
+        from .portfolio import experimental as EX
+
+        motif = EX.invariants(d)
+        pe, bp = d.get("perte_estimee_au_stop_eur"), d.get("budget_perte_eur")
+        if motif is None and (pe is None or bp is None or float(pe) > float(bp) + 1e-9):
+            motif = f"perte au stop {pe} € > budget {bp} €"
+        return motif
     if d.get("methode") != "cycle complet (PATCH 15)":
         return None
     t, k, m = d.get("t_statistique"), d.get("seuil_t"), d.get("esperance_nette")
@@ -170,6 +179,8 @@ KNOWN_COMMANDS = {"pause", "emergency_stop", "resume", "activate_real", "deactiv
                   "update_request", "set_radar_mode",
                   # PATCH 21 : mode de la surveillance des baleines (observation, filtre en simulation, arrêt)
                   "set_baleines_mode",
+                  # PATCH 25 : mode expérimental de la simulation (désactivé par défaut)
+                  "set_experimental",
                   # PATCH 14.2 : clés d'accès (Face ID) et vérification de la phrase de signature
                   "passkey_enroll", "passkey_revoke", "passkey_test", "signature_test"}
 MAJ_DEMANDE_TTL_MS = 15 * 60_000
@@ -280,6 +291,8 @@ class Engine:
         self.lat_etapes_ms: dict[str, deque[float]] = {}
         self._journal_reactif: deque[dict[str, Any]] = deque(maxlen=100)
         self.manquees = JournalManquees()          # PATCH 23 : opportunités manquées (observation seule)
+        from .portfolio.experimental import Mutualisation
+        self.mutualisation = Mutualisation()       # PATCH 25 : mode expérimental (calculée seulement s'il est actif)
         try:                                       # repris après un redémarrage ou une mise à jour (rien n'est perdu)
             self.manquees.restaurer(self.db.kv_get("opportunites_manquees_etat"))
         except Exception:  # noqa: BLE001 — un journal illisible n'empêche jamais le démarrage
@@ -1104,6 +1117,8 @@ class Engine:
                     res = self.set_radar_mode(payload.get("mode"), actor)
                 elif c == "set_baleines_mode":
                     res = self.set_baleines_mode(payload.get("mode"), actor)
+                elif c == "set_experimental":
+                    res = self.set_experimental(payload.get("actif"), actor)
                 else:
                     res = {"ok": False, "reasons": ["commande inconnue"]}
             except Exception as e:  # noqa: BLE001
@@ -1650,7 +1665,8 @@ class Engine:
         JAMAIS écrasées par un renforcement ; le renforcement est ajouté à part. L'identifiant de l'INTENTION d'achat
         (ordre accepté, pas encore exécuté) est conservé pour rattacher la thèse aux exécutions confirmées."""
         neuf = {"entry_ts": now, "strategy": p.strategy, "stop": str(p.details.get("stop", 0)), "intent_id": intent_id,
-                "horizon": p.details.get("horizon"), "cle_horizon": p.details.get("cle_horizon")}
+                "horizon": p.details.get("horizon"), "cle_horizon": p.details.get("cle_horizon"),
+                "experimental": bool(p.details.get("experimental"))}
         if mk in meta and meta[mk].get("entry_ts"):
             meta[mk].setdefault("renforts", []).append({k: neuf[k] for k in ("entry_ts", "strategy", "stop", "intent_id")})
         else:
@@ -1666,7 +1682,7 @@ class Engine:
                       "spread_bps", "t_statistique", "taille_reduite", "objectifs", "stop", "minimum_protegeable",
                       "contrainte_liante", "profil", "fraction_retenue", "these", "horizon", "seuil_t", "methode",
                       "budget_risque_arrondi", "montant_optimiseur", "prix_reference_achat", "perte_estimee_au_stop",
-                      "perte_estimee_au_stop_eur", "budget_perte_eur", "rang_classement")
+                      "perte_estimee_au_stop_eur", "budget_perte_eur", "rang_classement", "experimental")
             rec = {"mode": mode, "marche": mk, "ts": now, "strategie": p.strategy, "action": p.action,
                    # PATCH 19 : instantané TRAÇABLE de la décision d'achat (jamais réécrit ensuite)
                    "version_regles": VERSION_REGLES_DECISION, "instantane_ms": now,
@@ -1848,6 +1864,57 @@ class Engine:
         return [(int(r["ts"]), float(D(r["value_eur"])) * (1 if r["kind"] == "deposit" else -1))
                 for r in self.db.q("SELECT ts, kind, value_eur FROM external_flows WHERE mode='simulation' AND "
                                    "identified=1 ORDER BY ts")]
+
+    # ------------------------------------------------------------ PATCH 25 : mode expérimental de la simulation
+    def experimental_actif(self) -> bool:
+        from .portfolio import experimental as EX
+
+        return bool((self.db.kv_get(EX.CLE_REGLAGE) or {}).get("actif"))
+
+    def set_experimental(self, actif: Any, actor: str = "owner") -> dict[str, Any]:
+        """Active ou désactive le mode expérimental (SIMULATION seulement ; commande signée du propriétaire). Ne touche ni
+        au mode réel, ni aux positions ouvertes, ni aux protections ; désactivé, plus aucune position expérimentale."""
+        from .portfolio import experimental as EX
+
+        if not isinstance(actif, bool):
+            return {"ok": False, "reasons": ["valeur invalide (vrai ou faux attendu)"]}
+        now = self.clock.now_ms()
+        old = self.experimental_actif()
+        self.db.kv_set(EX.CLE_REGLAGE, {"actif": actif, "depuis_ms": now, "par": actor}, now)
+        self.db.exec("INSERT INTO audit(ts,actor,action,ip,ok,details) VALUES(?,?,?,?,?,?)",
+                     (now, actor, "mode expérimental", "moteur", 1,
+                      json.dumps({"de": old, "vers": actif, "portee": "simulation, nouvelles entrées"}, ensure_ascii=False)))
+        self.last_decision_ms = 0
+        return {"ok": True, "actif": actif}
+
+    def _contexte_experimental(self, mode: str, held: dict[str, Any], meta: dict[str, Any], now: int,
+                               reactif: bool) -> Any:
+        """Contexte du mode expérimental pour ce cycle (None : désactivé, réel, ou en échec)."""
+        from .portfolio import experimental as EX
+
+        if mode != "simulation" or not self.experimental_actif():
+            return None
+        try:
+            if not reactif:      # mutualisation tenue à jour par petits lots (5 marchés par cycle)
+                self.mutualisation.maj(self.decider.strategies, self.candles, list(self.states), now)
+            exp = [mk for mk in held if (meta.get(mk) or {}).get("experimental")]
+            engage = sum((held[mk].qty * held[mk].avg_cost for mk in exp), ZERO)
+            return EX.ContexteExperimental(loi_pour=self.mutualisation.loi, engage=engage, positions=len(exp))
+        except Exception:  # noqa: BLE001 — en cas d'échec, aucune position expérimentale (jamais l'inverse)
+            log.exception("mode expérimental indisponible ce cycle")
+            return None
+
+    def _journaliser_experimental(self, mk: str, now: int, p: Any, intent_id: str | None) -> None:
+        from .portfolio import experimental as EX
+
+        e = p.details.get("experimental") or {}
+        j = list(self.db.kv_get(EX.CLE_JOURNAL, []) or [])
+        j.append({"ts": now, "marche": mk, "strategie": p.strategy, "montant_eur": str(p.amount_quote),
+                  "intent_id": intent_id, "stop": p.details.get("stop"),
+                  "proba_positive": e.get("proba_positive"), "esperance_posteriori": e.get("esperance_posteriori"),
+                  "n_cycles_marche": e.get("n_cycles_marche"),
+                  "refus_moteur_principal": (e.get("refus_moteur_principal") or [])[:3]})
+        self.db.kv_set(EX.CLE_JOURNAL, j[-2000:], now)
 
     def set_filters(self, names: Any, actor: str = "owner") -> dict[str, Any]:
         """Active (ou retire) des filtres des piliers pour les NOUVELLES entrées de la simulation. L'API ne transmet que
@@ -2382,6 +2449,7 @@ class Engine:
         profil = None
         risque_auto = mode == "simulation"
         filtres = set(self.db.kv_get("filtres_actifs_simulation", []) or []) if mode == "simulation" else None
+        exp_ctx = self._contexte_experimental(mode, held, meta, now, reactif)   # PATCH 25 (None par défaut)
         scanner = []
         entrees: list[dict[str, Any]] = []
         rt_cost = float(2 * self.fee_taker)
@@ -2439,7 +2507,8 @@ class Engine:
                     props = self.decider.evaluate_entry(st.info, st, df, equity, cash, committed, held.get(mk), depth,
                                                         held_returns=held_rets, profil=profil, filtres=filtres,
                                                         seuil_t=seuil_t, dernier_achat=derniers_achats.get(mk),
-                                                        df_signal=dfs, risque_auto=risque_auto)
+                                                        df_signal=dfs, risque_auto=risque_auto,
+                                                        experimental=exp_ctx)
                     serie["duree_calcul_ms"] = round((time.perf_counter() - t_mk) * 1000, 2)
                     if reactif:
                         self._etapes["signal_et_decision"] = round((time.perf_counter() - t_sig) * 1000, 3)
@@ -2525,7 +2594,7 @@ class Engine:
                 nouv = [q for q in self.decider.evaluate_entry(
                     info, st_, df_, equity, cash, committed, held.get(mk), depth_, held_returns=held_rets_, profil=profil,
                     filtres=filtres, seuil_t=seuil_t, dernier_achat=derniers_achats.get(mk), df_signal=dfs_,
-                    risque_auto=risque_auto)
+                    risque_auto=risque_auto, experimental=exp_ctx)
                     if q.strategy == p.strategy]
                 if not nouv or nouv[0].action != "acheter":
                     motifs = (nouv[0].reasons if nouv else []) + [f"classée {rang}e : trésorerie engagée par de meilleures "
@@ -2588,6 +2657,10 @@ class Engine:
                 self._achats_du_cycle = getattr(self, "_achats_du_cycle", 0) + 1
                 self._noter_entree(meta, mk, now, p, r.intent_id)
                 self._archiver_ouverture(mode, mk, now, p, r.intent_id)
+                if p.details.get("experimental") is not None and exp_ctx is not None:
+                    self._journaliser_experimental(mk, now, p, r.intent_id)
+                    exp_ctx.engage += p.amount_quote          # budget et nombre de positions de CE cycle
+                    exp_ctx.positions += 1
                 cash -= p.amount_quote
                 auth_spent += p.amount_quote
         self._kv_set(f"position_meta_{mode}", meta, mode)
