@@ -1402,7 +1402,15 @@ const views = {
     <div class="card" id="apprentissage"><div class="card-t">${ICON.flask}<span class="grow">Apprentissage : réussites, aléas, erreurs</span>${q("retour")}</div>
       ${ret && ret.n ? `<div class="row"><span>Transactions analysées</span><b>${ret.n}</b></div>
         ${Object.entries(ret.par_categorie || {}).filter(([, n]) => n).map(([k, n]) => `<div class="row sub"><span>${esc((ret.libelles || {})[k] || k)}</span><b>${n}</b></div>`).join("")}
-        <ul class="why">${(ret.lecons || []).slice(0, 6).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : `<p class="mute">${esc(((ret && ret.lecons) || ["Aucune transaction terminée : rien à analyser pour l'instant."])[0])}</p>`}
+        <ul class="why">${(ret.lecons || []).slice(0, 6).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+        ${ret.reevaluation && (ret.reevaluation.par_strategie || []).length ? `<details id="reevaluation"><summary class="mute">Réévaluation statistique par stratégie</summary>
+          ${ret.reevaluation.par_strategie.map((x) => `<div class="row" style="border:0;padding-bottom:0"><span><b>${esc(nomStrategie(x.strategie))}</b> · ${x.n} transactions</span><span class="pill ${x.reevaluation_recommandee ? "pause" : "neutral"}">${esc(x.statut)}</span></div>
+            <div class="row sub"><span>Gains / pertes</span><span>${pct(x.frequence_gains)} de gains · gain moyen ${spct(x.gain_moyen)} · perte moyenne ${spct(x.perte_moyenne)}</span></div>
+            <div class="row sub"><span>Espérance nette réalisée</span><span>${spct(x.esperance_realisee)}${x.t !== null && x.t !== undefined ? ` (t = ${esc(x.t)})` : ""} · annoncée ${spct(x.esperance_annoncee_moyenne)}</span></div>
+            <div class="row sub"><span>Résultat net · frais moyens</span><span>${eur(x.resultat_net_eur)} · ${pct(x.frais_part_moyenne)} par transaction</span></div>
+            <div class="row sub"><span>Plus longue série de pertes</span><span>${esc(x.plus_longue_serie_pertes)}${x.proba_serie_si_independantes !== null && x.proba_serie_si_independantes !== undefined ? ` (probabilité ${pct(x.proba_serie_si_independantes)})` : ""}</span></div>
+            ${(x.motifs || []).map((m) => `<p class="reason warn">${esc(m)}</p>`).join("")}`).join("")}
+          <p class="mute">${esc(ret.reevaluation.note || "")}</p></details>` : ""}` : `<p class="mute">${esc(((ret && ret.lecons) || ["Aucune transaction terminée : rien à analyser pour l'instant."])[0])}</p>`}
       <p class="reason">Aucune stratégie active n'est modifiée automatiquement.</p></div>
 
     <div class="card" id="laboratoire"><div class="card-t">${ICON.cube}<span class="grow">Laboratoire isolé</span>${q("labo2")}</div>
