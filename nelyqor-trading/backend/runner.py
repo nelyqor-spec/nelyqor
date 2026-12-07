@@ -3675,7 +3675,9 @@ async def main() -> None:  # pragma: no cover - point d'entrée de production
         asyncio.create_task(stream.run_forever())  # noqa: RUF006
     if os.environ.get("NELYQOR_WS_FEED", "1") != "0" and eng.official_endpoints():
         # carnet public horodaté (phase 8) : seulement contre l'API OFFICIELLE (jamais un faux service de test)
-        eng.ws_feed = PublicBookFeed(s.bitvavo_ws_url, public.book, eng.clock.now_ms)
+        from .market_data.ws_feed import FeedConfig, marches_ws
+        eng.ws_feed = PublicBookFeed(s.bitvavo_ws_url, public.book, eng.clock.now_ms,
+                                     FeedConfig(max_markets=marches_ws(os.environ.get("NELYQOR_WS_MARCHES"))))
         eng.ws_feed.clock_skew_ms = eng.clock_skew_ms
         try:
             await eng.refresh_markets()

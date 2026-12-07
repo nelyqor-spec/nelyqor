@@ -93,6 +93,9 @@ async def run(a: argparse.Namespace) -> dict:
     s = Settings(db_path=tmp / "b.db", role="engine", secrets_dir=tmp, cadence_decision=a.cadence)
     pub = PubLent(clock, a.marches, a.latence_ms / 1000)
     eng = Engine(s, Database(s.db_path), pub, clock)
+    if a.experimental:      # PATCH 25 : coût du mode expérimental (mutualisation par lots de 5 marchés)
+        from backend.portfolio.experimental import CLE_REGLAGE
+        eng.db.kv_set(CLE_REGLAGE, {"actif": True, "par": "mesure"}, clock.now_ms())
     ru0 = resource.getrusage(resource.RUSAGE_SELF)
     eng.start()
     stop, retards, perimes = asyncio.Event(), [], []
@@ -123,7 +126,8 @@ async def run(a: argparse.Namespace) -> dict:
     await mon
     await vg
     r = sorted(retards)
-    res = {"marches": a.marches, "cycles_decision": len(decisions),
+    res = {"marches": a.marches, "cycles_decision": len(decisions), "experimental": a.experimental,
+           "mutualisation": eng.mutualisation.resume() if a.experimental else None,
            "decision_s": [round(x, 2) for x in decisions], "rapide_s_median": round(sorted(rapides)[len(rapides) // 2], 3),
            "rapide_s_max": round(max(rapides), 3), "blocage_boucle_max_s": round(r[-1], 2),
            "blocage_boucle_p99_s": round(r[int(len(r) * 0.99)], 3),
@@ -147,6 +151,7 @@ def main() -> None:
     ap.add_argument("--marches", type=int, default=250)
     ap.add_argument("--cycles", type=int, default=3)
     ap.add_argument("--profil", action="store_true")
+    ap.add_argument("--experimental", action="store_true", help="PATCH 25 : mode expérimental actif")
     ap.add_argument("--latence-ms", type=float, default=0.0, help="latence simulée de chaque requête REST")
     ap.add_argument("--cadence", choices=["glissante", "horaire"], default="glissante")
     r = asyncio.run(run(ap.parse_args()))

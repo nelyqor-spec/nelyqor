@@ -311,3 +311,9 @@ def test_api_mode_experimental(tmp_path):
     assert c.post("/api/control/experimental", json={"actif": False}, headers=h).status_code == 200  # arrêt libre
     cmds = [r["command"] for r in open_command_writer(s.commands_file).q("SELECT command FROM control_commands")]
     assert cmds == ["set_experimental", "set_experimental"]
+
+
+def test_nombre_de_marches_websocket_reglable_defaut_inchange():
+    from backend.market_data.ws_feed import FeedConfig, marches_ws
+    assert FeedConfig().max_markets == 30 == marches_ws(None) == marches_ws("") == marches_ws("abc")
+    assert marches_ws("60") == 60 and marches_ws("5000") == 100 and marches_ws("-3") == 1

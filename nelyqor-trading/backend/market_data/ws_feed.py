@@ -85,6 +85,20 @@ class FeedConfig:
     latency_window: int = 500
 
 
+WS_MARCHES_DEFAUT, WS_MARCHES_MAX = 30, 100
+
+
+def marches_ws(valeur: str | None) -> int:
+    """PATCH 25 — nombre de carnets suivis en WebSocket, réglable par `NELYQOR_WS_MARCHES` (défaut 30, INCHANGÉ ;
+    borné à 100 : un instantané REST de 1 point de poids par marché à chaque resynchronisation, limite publique Bitvavo
+    1000 points par minute). Une valeur illisible ou hors bornes revient au défaut ou à la borne."""
+    try:
+        n = int(str(valeur).strip()) if valeur not in (None, "") else WS_MARCHES_DEFAUT
+    except ValueError:
+        return WS_MARCHES_DEFAUT
+    return max(1, min(WS_MARCHES_MAX, n))
+
+
 @dataclass
 class FeedStats:
     connections: int = 0
