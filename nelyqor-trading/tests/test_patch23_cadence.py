@@ -162,6 +162,7 @@ class MarcheMinute:
             self.px[mk] = p
         self.markets_raw = [{**BTC_RAW, "market": mk, "base": mk.split("-")[0]} for mk in DEBUT_MOUVEMENT]
         self.requetes: dict[str, int] = {"1h": 0, "5m": 0}
+        self.force: dict[str, float] = {}     # prix imposé (mouvement de quelques secondes injecté par le test)
 
     def _i(self) -> int:
         return (self.clock.now_ms() - self.t0) // M
@@ -175,7 +176,7 @@ class MarcheMinute:
     async def ticker_book(self) -> list[dict[str, Any]]:
         out = []
         for mk, p in self.px.items():
-            x = float(p[self._i()])
+            x = self.force.get(mk, float(p[self._i()]))
             out.append({"market": mk, "bid": f"{x * 0.9999:.5f}", "bidSize": "50", "ask": f"{x * 1.0001:.5f}",
                         "askSize": "50", "timestamp": self.clock.now_ms()})
         return out
@@ -186,7 +187,7 @@ class MarcheMinute:
     async def candles(self, market: str, interval: str, limit: int = 500, start: int | None = None,
                       end: int | None = None, **k: Any) -> list[list[Any]]:
         self.requetes[interval] = self.requetes.get(interval, 0) + 1
-        pas = H if interval == "1h" else P5
+        pas = {"1h": H, "5m": P5, "1m": M}.get(interval, P5)
         n = pas // M
         p = self.px[market][: self._i() + 1]                         # rien après l'instant présent
         k_ = len(p) // n * n + (n if len(p) % n else 0)
@@ -297,3 +298,128 @@ def test_signal_sur_1500_bougies_identique_a_3000():
             for s in strs:
                 a, b = s.signals(d), s.signals(d.iloc[-BARRES_SIGNAL:])
                 assert bool(a.entry[-1]) == bool(b.entry[-1]) and bool(a.exit[-1]) == bool(b.exit[-1]), (s.name, fin)
+
+
+# ------------------------------------------- 4. réactivité en temps réel : mouvement de quelques secondes (complément)
+from backend.analyse import reactif as R  # noqa: E402
+
+
+def test_detecteur_ignore_le_bruit_et_signale_un_mouvement_rapide():
+    r = R.Reacteur()
+    t = 1_000_000_000
+    rng = np.random.default_rng(1)
+    px = 100.0
+    evs = []
+    for i in range(600):                                        # 10 min de bruit (±0,02 % par seconde)
+        px *= 1 + rng.normal(0, 0.0002)
+        evs.append(r.transaction("X-EUR", t + i * 1000, px, 1.0, t + i * 1000 + 30))
+    assert not any(evs)                                         # aucun faux signal sur le bruit
+    for k in range(1, 6):                                       # +2 % en 5 secondes
+        ev = r.transaction("X-EUR", t + 600_000 + k * 1000, px * (1 + 0.004 * k), 1.0, t + 600_000 + k * 1000 + 30)
+        if ev:
+            break
+    assert ev is not None and ev["sens"] == "hausse" and ev["motif"] == "mouvement rapide (10 s)"
+    recu = ev["recu_ms"]                                        # anti-rebond : au plus 1 déclenchement par seconde
+    assert r.transaction("X-EUR", recu - 30 + 500, px * 1.03, 1.0, recu + 500) is None
+
+
+async def _preparer_reactif(tmp_path, reactivite: str):
+    eng, clock, rest = _moteur(tmp_path, "glissante")
+    eng.reactivite = reactivite
+    seuils = {}
+    achats = await _derouler(eng, clock, 9 * 60 + 58)            # historique chargé, aucun achat (pas de mouvement)
+    assert not achats
+    for mk in DEBUT_MOUVEMENT:                                  # minutes 1 min réelles du flux (chargées au démarrage)
+        eng.hf.etat(mk).charger_historique(await rest.candles(mk, "1m", limit=300))
+    mk = "ETH-EUR"
+    base = float(rest.px[mk][rest._i()])
+    seuils[mk] = base * 1.01
+
+    def entree(info, st, df, *a, df_signal=None, **k):
+        dfs = df_signal if df_signal is not None else df
+        if info.market == mk and float(dfs["close"].iloc[-1]) > seuils[mk]:
+            return [Proposal(mk, "acheter", "sonde", amount_quote=Decimal("10"), details={"stop": base * 0.97},
+                             reasons=["mouvement détecté sur la série de décision"])]
+        return [Proposal(info.market, "attendre", "-", reasons=["aucun signal d'entrée"])]
+    eng.decider.evaluate_entry = entree   # type: ignore[method-assign]
+    return eng, clock, rest, mk, base
+
+
+def _trade(eng, clock, mk, px):
+    eng.hf_transaction(mk, clock.now_ms() - 40, px, 0.5, "buy")    # horodatage échange 40 ms avant réception
+
+
+async def _mouvement_de_quelques_secondes(eng, clock, rest, mk, base):
+    """10:00:00 -> 10:02:20 : calme ; 10:02:20 -> 10:02:25 : +2 % ; retour au prix initial à 10:02:40."""
+    while clock.now_ms() < JOUR + 10 * H + 140_000:
+        _trade(eng, clock, mk, base)
+        clock.advance(1000)
+        if clock.now_ms() % 5_000 == 0:                         # boucle principale : toutes les 5 s (production)
+            await eng.step()
+    for k in range(1, 6):
+        rest.force[mk] = base * (1 + 0.004 * k)
+        _trade(eng, clock, mk, base * (1 + 0.004 * k))
+        await eng.traiter_reactif()            # consommateur réveillé par l'événement (boucle_reactive en production)
+        clock.advance(1000)
+    for _ in range(15):
+        _trade(eng, clock, mk, base * 1.02)
+        clock.advance(1000)
+    rest.force[mk] = base
+    while clock.now_ms() < JOUR + 10 * H + 16 * M:              # retour au calme jusqu'après la clôture de 10:15
+        _trade(eng, clock, mk, base)
+        clock.advance(1000)
+        if clock.now_ms() % 5_000 == 0:
+            await eng.step()
+            await eng.traiter_reactif()
+
+
+async def test_mouvement_de_quelques_secondes_saisi_par_la_reactivite(tmp_path):
+    eng, clock, rest, mk, base = await _preparer_reactif(tmp_path, "evenementielle")
+    await _mouvement_de_quelques_secondes(eng, clock, rest, mk, base)
+    r = eng.db.one("SELECT MIN(ts) t FROM fills WHERE side='buy' AND market=?", (mk,))
+    assert r["t"] is not None
+    assert JOUR + 10 * H + 140_000 < r["t"] <= JOUR + 10 * H + 146_000          # pendant le mouvement (10:02:2x)
+    j = [x for x in eng._journal_reactif if x["resultat"] == "achat accepté"]
+    assert j and j[0]["serie"] == "formation" and j[0]["motif"] == "mouvement rapide (10 s)"
+    d = eng.db.one("SELECT details FROM decisions WHERE market=? AND accepted=1 AND action='acheter'", (mk,))
+    assert '"reevaluation_immediate": true' in d["details"]
+    eng.publier_reactivite()
+    rv = eng.db.kv_get("reactivite")
+    assert rv["latence_interne_ms"]["mediane"] < 250 and rv["latence_interne_ms"]["p95"] < 1000
+    assert rv["latence_reseau_ms"]["mediane"] == 40 and rv["latence_ordre_ms"]["n"] >= 1
+    # anti-enchaînement : un nouveau mouvement dans les 10 min ne déclenche aucun second achat
+    n_achats = eng.db.one("SELECT COUNT(*) n FROM fills WHERE side='buy' AND market=?", (mk,))["n"]
+    assert n_achats == 1
+
+
+async def test_sans_reactivite_le_meme_mouvement_est_manque(tmp_path):
+    eng, clock, rest, mk, base = await _preparer_reactif(tmp_path, "arret")
+    await _mouvement_de_quelques_secondes(eng, clock, rest, mk, base)
+    r = eng.db.one("SELECT MIN(ts) t FROM fills WHERE side='buy' AND market=?", (mk,))
+    assert r["t"] is None          # clôture 1 min / 5 min après le retour du prix : le mouvement n'est plus visible
+
+
+async def test_position_detenue_vendue_des_la_chute_sous_le_stop(tmp_path):
+    eng, clock, rest, mk, base = await _preparer_reactif(tmp_path, "evenementielle")
+    await _mouvement_de_quelques_secondes(eng, clock, rest, mk, base)
+    assert mk in eng.held_positions("simulation")
+    stop = float(eng.held_positions("simulation")[mk].stop)
+    assert 0 < stop < base
+    t_chute = clock.now_ms()
+    rest.force[mk] = stop * 0.98
+    # carnet WebSocket public (synchronisé) : seule source de prix entre deux relevés REST, comme en production
+    from backend.market_data import ws_feed as W
+    from tests.test_phase8_ws_feed import Snap
+    px = stop * 0.98
+    f = W.PublicBookFeed("wss://ws.bitvavo.com/v2/", Snap(bid=f"{px:.5f}", ask=f"{px * 1.0002:.5f}"), clock.now_ms)
+    f.set_markets([mk])
+    f.connected = True
+    await f.resync(f.markets[mk])
+    f.last_msg_ms = clock.now_ms()
+    eng.ws_feed = f
+    _trade(eng, clock, mk, px)
+    eng.marquer_changements()                     # position détenue dont le prix a bougé -> priorité
+    await eng.traiter_reactif()
+    v = eng.db.one("SELECT MIN(ts) t FROM fills WHERE side='sell' AND market=?", (mk,))
+    assert v["t"] is not None and v["t"] - t_chute < 1000                     # vendue dans la seconde
+    assert any(x["resultat"] == "vente acceptée" for x in eng._journal_reactif)
