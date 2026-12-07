@@ -250,6 +250,8 @@ class DecisionEngine:
         self._cycles: dict[tuple[str, str, int, float], list[dict[str, Any]]] = {}   # PATCH 15 : 1 calcul par bougie
         # PATCH 23 (refonte) : signaux de la série de DÉCISION, recalculés seulement quand elle change (nouvelle bougie)
         self._signaux: dict[tuple[str, str], tuple[tuple[int, int, float], Any]] = {}
+        # PATCH 27 : règle de sortie des stratégies expérimentales (MS), fournie par le moteur ; None = aucune
+        self.sortie_experimentale: Any = None
 
     def signaux(self, marche: str, s: Strategy, df: pd.DataFrame) -> Any:
         """Signaux de `s` sur `df`, mis en cache tant que la série ne change pas (même dernière bougie, même longueur,
@@ -609,6 +611,14 @@ class DecisionEngine:
         if price <= pos.stop:
             return Proposal(m.market, "vendre", pos.strategy, amount_base=m.round_amount(pos.qty),
                             reasons=[f"stop atteint ({pos.stop})"])
+        if strat is None and self.sortie_experimentale is not None:
+            try:
+                motif = self.sortie_experimentale(m.market, pos)
+            except Exception:  # noqa: BLE001 — en cas d'échec, la position garde son stop natif
+                motif = None
+            if motif:
+                return Proposal(m.market, "vendre", pos.strategy, amount_base=m.round_amount(pos.qty),
+                                reasons=[motif])
         if strat is not None and pos.bars_held >= min_hold_bars:
             dfs = df_signal.iloc[-BARRES_SIGNAL:] if df_signal is not None and len(df_signal) >= 250 else df
             sig = self.signaux(m.market, strat, dfs)
