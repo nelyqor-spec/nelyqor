@@ -254,3 +254,52 @@ def test_api_activite_marqueurs_montecarlo(api):  # noqa: F811
     r = c.get("/api/montecarlo/BTC-EUR?strategie=inconnue_x").json()   # mémoire 5 min par (marché, stratégie)
     assert r["disponible"] and r["strategie"] == "defaut" and r["trajectoires"] == 2000
     assert c.get("/api/montecarlo/BTC-EUR?methode=autre").status_code == 400
+
+
+# ------------------------------------------------------------------------------------------------- opportunités manquées
+def test_journal_manquees_classe_cause_et_issue():
+    from backend.analyse.manquees import JournalManquees, classer_cause
+    j = JournalManquees()
+    t0 = 1_700_000_000_000
+    ev = {"market": "SOL-EUR", "sens": "hausse", "prix": 100.0, "ts_echange_ms": t0, "motif": "mouvement rapide (10 s)"}
+    j.ouvrir(ev, {"resultat": "signal refusé", "raisons": ["garde statistique : t = 1,2 < 3,95"]}, t0 + 200, 120.0)
+    assert j.ouvrir({**ev, "ts_echange_ms": t0 + 1000}, {"resultat": "aucun signal"}, t0 + 1200) is None  # dédoublonné
+    ev2 = {"market": "ADA-EUR", "sens": "hausse", "prix": 1.0, "ts_echange_ms": t0}
+    j.ouvrir(ev2, {"resultat": "aucun signal"}, t0 + 100, 90.0)
+    j.ouvrir({"market": "XRP-EUR", "sens": "baisse", "prix": 2.0}, {"resultat": "aucun signal"}, t0)   # baisse : ignorée
+    for m, (p_sol, p_ada) in {5: (101.0, 1.0), 15: (102.0, 0.999), 60: (103.0, 0.998)}.items():
+        j.mettre_a_jour({"SOL-EUR": p_sol, "ADA-EUR": p_ada}, t0 + m * 60_000)
+    r = j.resume()
+    par = {e["marche"]: e for e in r["dernieres"]}
+    assert par["SOL-EUR"]["cause"] == "garde" and par["SOL-EUR"]["issue"] == "hausse réelle"
+    assert par["SOL-EUR"]["manquee"] and not par["SOL-EUR"]["erreur_probable"]    # refus voulu : pas une erreur
+    assert par["ADA-EUR"]["issue"] == "fausse alerte" and not par["ADA-EUR"]["manquee"]
+    assert r["manquees"] == 1 and r["classees"] == 2 and r["en_suivi"] == 0
+    assert classer_cause("signal refusé", ["minimum de commande Bitvavo non atteint"], 10) == "capital"
+    assert classer_cause("signal refusé", ["donnée périmée (12 s)"], 10) == "donnees"
+    assert classer_cause("aucun signal", [], 1500) == "latence"
+    assert classer_cause("achat accepté", [], 10, retard_ms=6 * 60_000) == "tardif"
+
+
+def test_achat_apres_debut_du_mouvement_compte_comme_tardif():
+    from backend.analyse.manquees import JournalManquees
+    j = JournalManquees()
+    t0 = 1_700_000_000_000
+    ev = {"market": "SOL-EUR", "sens": "hausse", "prix": 100.0, "ts_echange_ms": t0}
+    j.ouvrir(ev, {"resultat": "aucun signal"}, t0)
+    j.ouvrir({**ev, "prix": 103.0}, {"resultat": "achat accepté"}, t0 + 8 * 60_000)
+    assert j.ouvertes["SOL-EUR"]["cause"] == "tardif" and j.ouvertes["SOL-EUR"]["retard_ms"] == 8 * 60_000
+
+
+def test_apprentissage_par_strategie_et_regime(tmp_path):
+    from backend.api.activite import apprentissage
+    from backend.storage.db import Database
+    db = Database(tmp_path / "a.db")
+    _journal(db)
+    ouv = [{"mode": "simulation", "marche": "BTC-EUR", "ts": 1_700_000_000_000 - 5_000, "strategie": "momentum",
+            "raisons": ["signal confirmé"], "details": {"regime": "haussier"}}]
+    a = apprentissage(db, "simulation", ouv)
+    assert a["positions_cloturees"] == 1
+    t = a["par_strategie_et_regime"][0]
+    assert (t["strategie"], t["regime"], t["positions"], t["taux_reussite"]) == ("momentum", "haussier", 1, 1.0)
+    assert t["echantillon_suffisant"] is False and a["meilleures"][0]["raisons_achat"] == ["signal confirmé"]

@@ -156,6 +156,13 @@ export function DEMO(path) {
       couverture_complete: true, debut_donnees_ms: debut, base, dernier: der, dernier_ms: fin, variation_eur: der - base, variation_pct: (der / base - 1) * 100,
       source: "DÉMONSTRATION — données fictives, aucune valeur de marché" });
   }
+  if (path.startsWith("/api/strategies/apprentissage")) return Promise.resolve({ mode: "simulation", positions_cloturees: 2, meilleures: [], pires: [],
+    par_strategie_et_regime: [{ strategie: "momentum", regime: "haussier", positions: 2, resultat_eur: 4.1, rendement_moyen: 0.01, taux_reussite: 0.5, echantillon_suffisant: false }],
+    note: "DÉMONSTRATION — chiffres fictifs." });
+  if (path.startsWith("/api/opportunites_manquees")) return Promise.resolve({ disponible: true, en_suivi: 1, classees: 3, manquees: 1, erreurs_probables: 0,
+    par_cause: [{ cause: "garde", libelle: "seuil statistique non atteint (garde du moteur)", total: 2, hausses_reelles: 1, fausses_alertes: 1 },
+      { cause: "aucun_signal", libelle: "aucune stratégie n'a signalé (règles d'entrée non remplies)", total: 1, hausses_reelles: 0, fausses_alertes: 1 }],
+    dernieres: [], note: "DÉMONSTRATION — aucune donnée réelle." });
   if (path.startsWith("/api/strategies/activite")) { // PATCH 23 : activité DÉMO explicitement étiquetée
     const c = (nom, libelle, etat, o = {}) => ({ nom, libelle, etat, marches_surveilles: etat === "active" ? 171 : 0, positions_ouvertes: [], achats: 0, ventes: 0,
       positions_cloturees: 0, resultat_realise_eur: "0.00", taux_reussite: null, dernier_signal: null, dernier_achat: null, dernier_refus: null, derniere_vente: null, ...o });

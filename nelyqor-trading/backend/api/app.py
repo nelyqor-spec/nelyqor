@@ -705,6 +705,22 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         return {**activite(database, mode, cat, hb.get("n_markets")),
                 "regles": DESCRIPTIONS, "source": "journal réel du moteur (lecture seule)"}
 
+    @app.get("/api/strategies/apprentissage")
+    def strategies_apprentissage(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 23 — apprentissage à partir des positions clôturées : stratégie × condition de marché, après frais."""
+        from .activite import apprentissage
+
+        mode = (database.kv_get("engine_heartbeat") or {}).get("mode", "simulation")
+        return apprentissage(database, mode, database.kv_get("positions_ouvertures", []) or [])
+
+    @app.get("/api/opportunites_manquees")
+    def opportunites_manquees(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 23 — journal des opportunités manquées (observation seule), publié par le moteur."""
+        j = database.kv_get("opportunites_manquees")
+        if not isinstance(j, dict):
+            return {"disponible": False, "raison": "aucun mouvement significatif suivi pour l'instant"}
+        return {"disponible": True, **j, "source": "copie d'affichage publiée par le moteur (lecture seule)"}
+
     @app.get("/api/marqueurs/{market}")
     def marqueurs_marche(market: str, _: Any = Depends(require_session)) -> dict[str, Any]:
         """PATCH 23 — exécutions réelles du portefeuille sur ce marché (prix et heure exacts, stratégie, résultat)."""

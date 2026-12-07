@@ -247,6 +247,7 @@ class Engine:
         self.courts: dict[str, GL.TamponCourt] = {}
         self._series: dict[str, tuple[tuple[int, int, int], pd.DataFrame | None, dict[str, Any]]] = {}
         # PATCH 23 (complément) : réactivité en temps réel (détection incrémentale + réévaluation immédiate)
+        from .analyse.manquees import JournalManquees
         from .analyse.reactif import Reacteur
         self.reactivite = settings.reactivite if settings.reactivite in ("evenementielle", "arret") else "evenementielle"
         self.reacteur = Reacteur()
@@ -260,6 +261,7 @@ class Engine:
         self.lat_ordre_ms: deque[float] = deque(maxlen=500)        # soumission -> réponse de l'exécuteur
         self.evaluations_reactives = 0
         self._journal_reactif: deque[dict[str, Any]] = deque(maxlen=100)
+        self.manquees = JournalManquees()          # PATCH 23 : opportunités manquées (observation seule)
         self.requetes_courtes = 0
         self.erreurs_courtes = 0
         sim = self.params["simulation"]
@@ -2628,6 +2630,9 @@ class Engine:
             if st is not None and st.px:
                 self._px_evalue[mk] = st.px
             n += 1
+            if ev.get("sens") == "hausse" and not str(res.get("resultat", "")).startswith(("position", "vente")):
+                self.manquees.ouvrir(ev, res, self.clock.now_ms(),
+                                     round((t0 - ev["_t0"]) * 1000, 2) if ev.get("_t0") else None)
             if ev.get("priorite", 1) < 2 or res.get("resultat") != "aucun signal":
                 self._journal_reactif.append({
                     "ts": self.clock.now_ms(), "marche": mk, "motif": ev.get("motif"), "sens": ev.get("sens"),
@@ -2707,9 +2712,13 @@ class Engine:
 
         def stats(x: deque[float]) -> dict[str, Any]:
             v = list(x)
-            med, p95 = qt(v, 0.5), qt(v, 0.95)
+            med, p95, p99 = qt(v, 0.5), qt(v, 0.95), qt(v, 0.99)
             return {"n": len(v), "mediane": round(med, 2) if med is not None else None,
-                    "p95": round(p95, 2) if p95 is not None else None, "max": round(max(v), 2) if v else None}
+                    "p95": round(p95, 2) if p95 is not None else None,
+                    "p99": round(p99, 2) if p99 is not None else None, "max": round(max(v), 2) if v else None}
+        now = self.clock.now_ms()
+        self.manquees.mettre_a_jour({mk: e.px for mk, e in self.reacteur.marches.items() if e.px}, now)
+        self.db.kv_set("opportunites_manquees", {"ts": now, **self.manquees.resume()}, now)
         self.db.kv_set("reactivite", {
             "ts": self.clock.now_ms(), "mode": self.reactivite, "transactions_recues": self.reacteur.transactions,
             "declenchements": self.reacteur.declenchements, "evaluations": self.evaluations_reactives,

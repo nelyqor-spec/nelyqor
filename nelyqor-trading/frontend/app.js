@@ -461,6 +461,32 @@ function stratCartes(a) {
     <p class="mute">${esc(a.note || "")}</p><div class="strat-grid">${actives.map(carte).join("")}</div>
     <details><summary class="mute">Stratégies du laboratoire (${autres.length})</summary><div class="strat-grid">${autres.map(carte).join("")}</div></details></div>`;
 }
+// PATCH 23 — opportunités manquées (observation) et apprentissage par stratégie × condition de marché
+function manqueesCarte(j) {
+  const tete = `<div class="card-t">${ICON.search}<span class="grow"><b>Opportunités manquées</b> <span class="pill sim">observation</span></span></div>`;
+  if (!j || !j.disponible) return `<div class="card" id="manquees">${tete}<p class="mute">${esc((j && j.raison) || "Journal momentanément indisponible.")}</p></div>`;
+  const pc = (j.par_cause || []).map((c) => `<div class="row"><span>${esc(c.libelle)}</span><b>${esc(c.total)} · <span class="good">${esc(c.hausses_reelles)} hausses</span> · <span class="mute">${esc(c.fausses_alertes)} fausses</span></b></div>`).join("");
+  const der = (j.dernieres || []).slice(0, 12).map((e) => `<div class="row"><span>${esc(dateHeure(e.t))} · ${esc(e.marche)}</span><span>${esc(e.issue || "en suivi")}${e.controles && e.controles["60"] !== undefined ? ` (${spct(e.controles["60"])} à 1 h)` : ""} · ${esc((CAUSES_M[e.cause] || e.cause))}</span></div>`).join("");
+  return `<div class="card" id="manquees">${tete}
+    <div class="row"><span>Mouvements haussiers suivis / classés</span><b>${esc(j.en_suivi)} / ${esc(j.classees)}</b></div>
+    <div class="row"><span>Hausses réelles non achetées</span><b>${esc(j.manquees)}</b></div>
+    <div class="row"><span>dont erreurs probables (retard, données, latence)</span><b class="${j.erreurs_probables ? "bad" : ""}">${esc(j.erreurs_probables)}</b></div>
+    ${pc ? `<h3>Par cause</h3>${pc}` : ""}${der ? `<details><summary class="mute">Derniers mouvements</summary>${der}</details>` : ""}
+    <p class="reason">${esc(j.note || "")}</p></div>`;
+}
+const CAUSES_M = { capture: "acheté", tardif: "signal tardif", aucun_signal: "aucun signal", garde: "garde statistique", risque: "protection de risque",
+  capital: "capital ou minimum", donnees: "données manquantes", latence: "latence", autre_position: "position existante", non_eligible: "non éligible", autre: "autre" };
+function apprentissageCarte(a) {
+  const tete = `<div class="card-t">${ICON.robot}<span class="grow"><b>Apprentissage par condition de marché</b></span></div>`;
+  if (!a) return `<div class="card" id="apprentissage">${tete}<p class="mute">Apprentissage momentanément indisponible.</p></div>`;
+  const lig = (a.par_strategie_et_regime || []).map((x) => `<div class="row"><span>${esc(nomStrategie(x.strategie))} · ${esc(x.regime)}</span><b>${esc(x.positions)} pos. · <span class="${cls(x.resultat_eur)}">${eur(x.resultat_eur)}</span> · ${Math.round(x.taux_reussite * 100)} %${x.echantillon_suffisant ? "" : " <span class=\"mute\">(trop peu)</span>"}</b></div>`).join("");
+  const pos = (l) => l.map((x) => `<div class="row"><span>${esc(x.marche)} · ${esc(nomStrategie(x.strategie))} · ${esc(x.regime)}</span><b class="${cls(x.resultat_eur)}">${eur(x.resultat_eur)}</b></div>`).join("");
+  return `<div class="card" id="apprentissage">${tete}
+    <div class="row"><span>Positions clôturées analysées</span><b>${esc(a.positions_cloturees)}</b></div>
+    ${lig || `<p class="mute">Aucune position clôturée pour l'instant.</p>`}
+    ${(a.meilleures || []).length ? `<details><summary class="mute">Meilleures et pires positions</summary><h3>Meilleures</h3>${pos(a.meilleures)}<h3>Pires</h3>${pos(a.pires)}</details>` : ""}
+    <p class="reason">${esc(a.note || "")}</p></div>`;
+}
 function bindGraphiqueMarche() {
   if (!$("#g-page")) return;
   const m = ui.gMk, u = ui.gPer || "24h", d = ui.gData;
@@ -1405,7 +1431,8 @@ const views = {
     const [r, l, pf, mk, sr] = await Promise.all([api("/api/robot"), api("/api/laboratoire").catch(() => ({})), api("/api/portfolio").catch(() => ({})),
       api("/api/markets").catch(() => ({ rows: [] })), api("/api/robot/refus").catch(() => ({})), noms()]);
     ui.robot = r; ui.mData = mk;
-    const activiteStrat = await api("/api/strategies/activite").catch(() => null);
+    const [activiteStrat, appr, manq] = await Promise.all([api("/api/strategies/activite").catch(() => null),
+      api("/api/strategies/apprentissage").catch(() => null), api("/api/opportunites_manquees").catch(() => null)]);
     const e = r.explication || null;
     const prof = r.profil || { actif: "equilibre", catalogue: [] };
     const lvl = { prudent: 1, equilibre: 2, dynamique: 3, agressif: 4 };
@@ -1440,6 +1467,8 @@ const views = {
       ${prof.depuis_ms ? `<p class="reason">Choisi ${esc(relTime(prof.depuis_ms))}. Effet immédiat sur les nouvelles décisions de la simulation.</p>` : `<p class="reason">Profil par défaut : réglages d'origine du robot.</p>`}
       <details><summary class="mute">Ce qui ne change jamais</summary><ul class="why">${(prof.limites || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ul></details></div>
     ${stratCartes(activiteStrat)}
+    ${manqueesCarte(manq)}
+    ${apprentissageCarte(appr)}
 
     <div class="card" id="raisonnement"><div class="card-t">${ICON.robot}<span class="grow">Ce que fait le robot</span>${q("raisonnement")}</div>
       ${e ? `<div class="row"><span>État</span>${statePill(e.etat)}</div>

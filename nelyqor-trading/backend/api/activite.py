@@ -119,3 +119,40 @@ def activite(database: Any, mode: str, catalogue: list[dict[str, Any]], marches_
     return {"mode": mode, "strategies": cartes,
             "note": "Reconstitué du journal réel des exécutions (frais inclus) ; une position est attribuée à la "
                     "stratégie de son premier achat. Résultats passés : aucune garantie."}
+
+
+def apprentissage(database: Any, mode: str, ouvertures: list[dict[str, Any]]) -> dict[str, Any]:
+    """Positions CLÔTURÉES, par stratégie × condition de marché (régime enregistré à l'achat), après frais ; meilleures
+    et pires positions avec les raisons enregistrées à l'achat. Observation seulement : aucune stratégie active n'est
+    modifiée à partir de ces chiffres (toute modification passe par le laboratoire, la validation et l'autorisation)."""
+    cyc, _ = cycles(database, mode)
+    clos = [c for c in cyc if c["cloture_ms"] is not None]
+    ouv = [o for o in ouvertures if isinstance(o, dict) and o.get("mode") == mode]
+    lignes: list[dict[str, Any]] = []
+    for c in clos:
+        cand = [o for o in ouv if o.get("marche") == c["marche"] and abs(int(o.get("ts") or 0) - c["ouverture_ms"])
+                <= 30 * 60_000]
+        o = min(cand, key=lambda x: abs(int(x.get("ts") or 0) - c["ouverture_ms"])) if cand else {}
+        regime = ((o.get("details") or {}).get("regime")) or "non enregistré"
+        lignes.append({"marche": c["marche"], "strategie": c["strategie"], "regime": str(regime),
+                       "ouverture_ms": c["ouverture_ms"], "cloture_ms": c["cloture_ms"],
+                       "resultat_eur": float(c["resultat_eur"]),
+                       "rendement": float(c["rendement"]) if c["rendement"] is not None else None,
+                       "raisons_achat": list(o.get("raisons") or [])[-3:]})
+    groupes: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for x in lignes:
+        groupes.setdefault((x["strategie"], x["regime"]), []).append(x)
+    table = []
+    for (s, r), xs in sorted(groupes.items()):
+        rend = [x["rendement"] for x in xs if x["rendement"] is not None]
+        table.append({"strategie": s, "regime": r, "positions": len(xs),
+                      "resultat_eur": round(sum(x["resultat_eur"] for x in xs), 2),
+                      "rendement_moyen": (sum(rend) / len(rend)) if rend else None,
+                      "taux_reussite": sum(1 for x in xs if x["resultat_eur"] > 0) / len(xs),
+                      "echantillon_suffisant": len(xs) >= 20})
+    tri = sorted(lignes, key=lambda x: x["resultat_eur"])
+    return {"mode": mode, "positions_cloturees": len(lignes), "par_strategie_et_regime": table,
+            "meilleures": tri[::-1][:5], "pires": tri[:5],
+            "note": "Résultats RÉALISÉS après frais, par condition de marché enregistrée à l'achat. Moins de 20 positions "
+                    "par case : aucune conclusion. Aucune stratégie active n'est modifiée automatiquement ; une piste "
+                    "d'amélioration est testée au laboratoire, sur données réelles, avant toute validation."}
