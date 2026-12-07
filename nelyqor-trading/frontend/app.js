@@ -1313,7 +1313,7 @@ const views = {
           ${ln("", "Régime du marché", esc(od.regime ?? "—"))}${ln("", "Coût aller-retour estimé", od.cout_aller_retour !== undefined ? pct(od.cout_aller_retour) : "—")}
           ${ln("", "Niveau de risque (expérimental)", o.risque !== null && o.risque !== undefined ? `${Math.round(o.risque)}/100` : "—")}
           ${ln("", "Confiance (expérimentale)", o.confiance !== null && o.confiance !== undefined ? `${Math.round(o.confiance)}/100` : "—")}
-          ${od.taille_reduite ? ln("", "Taille réduite (incertitude)", `${Math.round(od.taille_reduite * 100)} %`) : ""}${ln("", "Profil", esc(od.profil ?? "—"))}</div>
+          ${od.taille_reduite ? ln("", "Taille réduite (incertitude)", `${Math.round(od.taille_reduite * 100)} %`) : ""}${ln("", "Gestion du risque", esc(od.profil === "automatique" ? "automatique" : (od.profil ?? "—")))}</div>
         <div class="card"><h3>Conditions de vente</h3><ul class="why"><li>Stop : cours ≤ ${stopPx ? prixFmt(stopPx) : "—"} (${actif ? "ordre actif chez l'échange" : "surveillé par le moteur, ordre NON actif"}).</li>
           <li>Invalidation de la thèse : signal de sortie de la stratégie ${esc(o.strategie)} (après 3 bougies 1 h minimum).</li>
           <li>Durée maximale : ${sortie.max_bougies_1h ? `${esc(sortie.max_bougies_1h)} h` : "selon la stratégie"}.</li><li>Pas de Take Profit fixe.</li></ul></div>`
@@ -1434,12 +1434,8 @@ const views = {
     const [activiteStrat, appr, manq] = await Promise.all([api("/api/strategies/activite").catch(() => null),
       api("/api/strategies/apprentissage").catch(() => null), api("/api/opportunites_manquees").catch(() => null)]);
     const e = r.explication || null;
-    const prof = r.profil || { actif: "equilibre", catalogue: [] };
-    const lvl = { prudent: 1, equilibre: 2, dynamique: 3, agressif: 4 };
-    const card = (p) => `<button type="button" class="profil ${p.nom}${p.nom === prof.actif ? " on" : ""}" data-profil="${esc(p.nom)}" aria-pressed="${p.nom === prof.actif}">
-      <b>${esc(p.libelle)}${p.nom === prof.actif ? " ✓" : ""}</b><span>${esc(p.accroche || p.resume)}</span>
-      <span class="lvl" aria-hidden="true">${[1, 2, 3, 4].map((k) => `<i class="${k <= lvl[p.nom] ? "f" : ""}"></i>`).join("")}</span></button>`;
-    const actif = (prof.catalogue || []).find((p) => p.nom === prof.actif);
+    const prof = r.profil || {};
+    const ra = prof.description || {};
     const h = (e && e.horaires) || {};
     const lect = (x) => String(x || "").normalize("NFD").replace(/[̀-ͯ]/g, "");
     const pil = ((ui.mData && ui.mData.rows) || []);
@@ -1455,17 +1451,14 @@ const views = {
     const fa = new Set(l.filtres_actifs || r.filtres_actifs || []);
     const lib = Object.fromEntries((l.filtres || []).map((f) => [f.nom, f.libelle]));
     const act = lab && lab.actualites;
-    return `${pageHead(icoBox(ICON.sliders), "Stratégies", "Profil, raisonnement du robot et apprentissage", "")}
-    <div class="card hero" id="profil-card"><div class="card-t">${ICON.sliders}<span class="grow">Profil de stratégie</span>${q("profil")}</div>
-      <div class="profils" role="radiogroup" aria-label="Profil de stratégie">${(prof.catalogue || []).map(card).join("")}</div>
-      ${actif ? `<p class="reason">${esc(actif.resume)}</p><div class="row"><span>Profil actif</span><b id="profil-actif">${esc(actif.libelle)}</b></div>
-      <div class="row sub"><span>Exigence statistique du profil (k)</span><span>${esc(actif.incertitude_k)}</span></div>
+    return `${pageHead(icoBox(ICON.sliders), "Stratégies", "Risque automatique, raisonnement du robot et apprentissage", "")}
+    <div class="card hero" id="risque-auto"><div class="card-t">${ICON.sliders}<span class="grow">Gestion automatique du risque</span>${q("profil")}</div>
+      <p class="reason">${esc(ra.resume || "Le robot détermine lui-même le risque, la taille et la protection de chaque opportunité.")}</p>
       ${e && e.seuil_statistique ? `<div class="row sub" id="seuil-effectif"><span>Seuil t réellement appliqué</span><b>${esc(e.seuil_statistique.effectif)}</b></div>
-      <p class="mute">Le seuil appliqué est le plus élevé entre le k du profil (${esc(e.seuil_statistique.k_profil)}) et le seuil corrigé des tests multiples (${esc(e.seuil_statistique.seuil_corrige)} pour ${esc(e.seuil_statistique.strategies)} stratégies × ${esc(e.seuil_statistique.marches_surveilles)} marchés). Le profil règle la taille et le risque, jamais l'exigence statistique.</p>` : ""}
-      <div class="row sub"><span>Réserve d'euros minimale</span><span>${pct(Math.max(0.1, Number(actif.reserve)))}</span></div>
-      <div class="row sub"><span>Exposition totale maximale</span><span>${pct(Math.min(0.9, Number(actif.exposition_max)))}</span></div>` : ""}
-      ${prof.depuis_ms ? `<p class="reason">Choisi ${esc(relTime(prof.depuis_ms))}. Effet immédiat sur les nouvelles décisions de la simulation.</p>` : `<p class="reason">Profil par défaut : réglages d'origine du robot.</p>`}
-      <details><summary class="mute">Ce qui ne change jamais</summary><ul class="why">${(prof.limites || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ul></details></div>
+      <p class="mute">Seuil corrigé des tests multiples (${esc(e.seuil_statistique.seuil_corrige)} pour ${esc(e.seuil_statistique.strategies)} stratégies × ${esc(e.seuil_statistique.marches_surveilles)} marchés), jamais sous ${esc(e.seuil_statistique.k_profil)}. La gestion automatique règle la taille, jamais l'exigence statistique.</p>` : ""}
+      <div class="row sub"><span>Réserve d'euros minimale</span><span>${pct(0.1)}</span></div>
+      <div class="row sub"><span>Exposition totale maximale</span><span>${pct(0.9)}</span></div>
+      <details><summary class="mute">Comment le robot décide</summary><ul class="why">${(ra.regles || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ul></details></div>
     ${stratCartes(activiteStrat)}
     ${manqueesCarte(manq)}
     ${apprentissageCarte(appr)}
@@ -2013,14 +2006,6 @@ function bind() {
   bindSecurity();
   bindLists();
   // ---- onglet Stratégies : profil, piliers, filtres validés, capital fictif
-  document.querySelectorAll("[data-profil]").forEach((b) => { b.onclick = () => {
-    const p = ((ui.robot && ui.robot.profil && ui.robot.profil.catalogue) || []).find((x) => x.nom === b.dataset.profil);
-    if (!p || p.nom === ui.robot.profil.actif) return;
-    sheet(`<h2>Profil ${esc(p.libelle)}</h2><p>${esc(p.resume)}</p><p class="reason">Effet immédiat sur les NOUVELLES décisions de la simulation. Les positions ouvertes, leurs stops et leurs protections ne changent pas. Le mode réel n'est pas concerné.</p>
-      ${p.nom === "agressif" ? `<p class="bad">Profil le plus exposé : les pertes peuvent être plus fortes. Aucune transaction n'est forcée.</p>` : ""}
-      <button class="btn primary" id="profil-go">Appliquer le profil ${esc(p.libelle)}</button>`, "Annuler");
-    $("#profil-go").onclick = () => run(() => cmd("/api/control/profil", { profil: p.nom }));
-  }; });
   document.querySelectorAll("[data-pil]").forEach((b) => { b.onclick = () => run(async () => {
     const m = b.dataset.pil;
     const d = await api(`/api/robot/piliers/${encodeURIComponent(m)}`);

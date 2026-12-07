@@ -122,7 +122,9 @@ def test_profil_prudent_refuse_un_risque_eleve(monkeypatch):
     assert not any("profil" in r for r in q.reasons)
 
 
-async def test_changement_de_profil_immediat_et_protections_existantes_intactes(tmp_path):
+async def test_patch25_commande_de_profil_refusee_protections_existantes_intactes(tmp_path):
+    """PATCH 25 : profils supprimés. Une ancienne commande `set_profile` est REFUSÉE, rien ne change (positions, stops,
+    protections) ; l'explication publiée annonce la gestion automatique du risque ; la migration est enregistrée une fois."""
     clock = FakeClock(1_770_000_000_000)
     eng, db = make_engine(tmp_path, clock)
     await eng.step()
@@ -140,33 +142,43 @@ async def test_changement_de_profil_immediat_et_protections_existantes_intactes(
     qty0 = eng.held_positions("simulation")["BTC-EUR"].qty
     post_command(eng, "p1", clock.now_ms(), "set_profile", {"profil": "agressif"})
     clock.advance(1_000)
-    await eng.step()  # moins de 60 s après le cycle précédent : la décision a lieu quand même (immédiat)
+    await eng.step()
     res = json.loads(db.one("SELECT result FROM control_commands WHERE id='p1'")["result"])
-    assert res["ok"] and eng.profile().nom == "agressif"
-    assert eng.last_decision_ms == clock.now_ms()
-    assert db.kv_get("robot_explication")["profil"]["nom"] == "agressif"
+    assert not res["ok"] and "supprimés" in res["reasons"][0] and eng.profile() is None
+    assert db.kv_get("robot_explication")["profil"]["nom"] == "automatique"
     assert eng._kv_get("position_meta_simulation", {}, "simulation").get("BTC-EUR") == meta0
     assert eng.held_positions("simulation")["BTC-EUR"].stop == stop0
     prot = db.kv_get("protections_simulation")["BTC-EUR"]
     assert prot["protege"] and prot["declencheur"] == prot0["declencheur"] and prot["etat"] == prot0["etat"]
     assert eng.held_positions("simulation")["BTC-EUR"].qty == qty0
-    assert db.one("SELECT COUNT(*) n FROM audit WHERE action='profil de stratégie'")["n"] == 1
-    post_command(eng, "p2", clock.now_ms(), "set_profile", {"profil": "fou"})
-    await eng.process_commands()
-    assert not json.loads(db.one("SELECT result FROM control_commands WHERE id='p2'")["result"])["ok"]
-    assert eng.profile().nom == "agressif"
+    assert db.one("SELECT COUNT(*) n FROM audit WHERE action='profil de stratégie'")["n"] == 0
+    assert db.one("SELECT COUNT(*) n FROM audit WHERE action='gestion automatique du risque'")["n"] == 1
 
 
-async def test_profil_transmis_a_la_simulation_seulement(tmp_path):
+async def test_patch25_migration_conserve_l_ancien_choix_et_n_a_lieu_qu_une_fois(tmp_path):
+    clock = FakeClock(1_770_000_000_000)
+    eng, db = make_engine(tmp_path, clock)
+    db.kv_set("risque_migration", None, 1)        # base d'avant le patch 25 : profil « agressif » choisi
+    db.kv_set("profil_strategie", {"profil": "agressif", "depuis_ms": 5, "par": "owner"}, 1)
+    db.kv_set("profil_historique", [{"ts": 5, "de": "equilibre", "vers": "agressif", "par": "owner"}], 1)
+    mig = eng.migrer_profil()
+    assert mig["ancien_profil"] == "agressif" and mig["ancien_profil_choisi"] and mig["positions_modifiees"] == 0
+    assert db.kv_get("profil_strategie")["profil"] == "agressif"          # donnée d'origine conservée (lecture)
+    hist = db.kv_get("profil_historique")
+    assert hist[0]["vers"] == "agressif" and hist[-1]["vers"] == "automatique"
+    assert eng.migrer_profil() is None                                    # idempotent
+    assert len(db.kv_get("profil_historique")) == 2
+
+
+async def test_patch25_risque_automatique_transmis_a_la_simulation_seulement(tmp_path):
     clock = FakeClock(1_770_000_000_000)
     eng, db = make_engine(tmp_path, clock)
     seen = []
     eng.decider.evaluate_entry = lambda *a, **k: (seen.append(k), [])[1]  # type: ignore[method-assign]
-    eng.set_profile("prudent")
     await eng.step()
-    assert seen and all(k["profil"].nom == "prudent" for k in seen)
+    assert seen and all(k["risque_auto"] is True and k["profil"] is None for k in seen)
     src = (ROOT / "backend/runner.py").read_text()
-    assert 'profil = self.profile() if mode == "simulation" else None' in src  # le réel garde les paramètres d'origine
+    assert 'risque_auto = mode == "simulation"' in src  # le réel garde les paramètres d'origine
 
 
 # ------------------------------------------------------------------ 2. explication des décisions
@@ -219,7 +231,7 @@ async def test_le_moteur_publie_l_explication_et_les_piliers(tmp_path):
     eng, db = make_engine(tmp_path, clock)
     await eng.step()
     e = db.kv_get("robot_explication")
-    assert e and e["mode"] == "simulation" and e["profil"]["nom"] == "equilibre"
+    assert e and e["mode"] == "simulation" and e["profil"]["nom"] == "automatique"
     assert set(e["analyses"]) <= {"BTC-EUR", "ETH-EUR"} and e["surveilles"] == 3
     assert e["horaires"]["derniere_analyse_ms"] == clock.now_ms()
     pil = db.kv_get("piliers")["marches"]
@@ -435,10 +447,10 @@ def test_api_strategies_profil_capital_filtres(tmp_path, monkeypatch):
     csrf = c.post("/api/login", json={"password": "un-mot-de-passe-solide-42"}).json()["csrf"]
     h = {"X-CSRF-Token": csrf}
     r = c.get("/api/robot").json()
-    assert r["profil"]["actif"] == "equilibre" and [p["nom"] for p in r["profil"]["catalogue"]] == list(P.ORDER)
+    assert r["profil"]["actif"] == "automatique" and r["profil"]["automatique"] and "catalogue" not in r["profil"]
+    assert r["profil"]["libelle"] == "Gestion automatique du risque" and r["profil"]["description"]["regles"]
     assert c.post("/api/control/profil", json={"profil": "prudent"}).status_code == 403  # CSRF requis
-    assert c.post("/api/control/profil", json={"profil": "x"}, headers=h).status_code == 422
-    assert c.post("/api/control/profil", json={"profil": "prudent"}, headers=h).json()["status"] == "pending"
+    assert c.post("/api/control/profil", json={"profil": "prudent"}, headers=h).status_code == 410  # supprimé
     assert c.post("/api/control/capital_fictif", json={"montant": "50"}, headers=h).status_code == 422
     assert c.post("/api/control/capital_fictif", json={"montant": "-5", "confirmation": True}, headers=h).status_code == 422
     assert c.post("/api/control/capital_fictif", json={"montant": "50,5", "confirmation": True},
@@ -451,7 +463,7 @@ def test_api_strategies_profil_capital_filtres(tmp_path, monkeypatch):
     assert c.get("/api/robot/piliers/BTC-EUR").json()["disponible"] is False
     assert c.get("/api/robot/piliers/..%2Fx").status_code in (404, 422)
     cmds = [r["command"] for r in open_command_writer(s.commands_file).q("SELECT command FROM control_commands")]
-    assert cmds == ["set_profile", "add_sim_capital", "set_filters"]
+    assert cmds == ["add_sim_capital", "set_filters"]      # aucun profil transmis au moteur
     lab.write_text("[1,2]")
     assert read_lab(lab) is None
 

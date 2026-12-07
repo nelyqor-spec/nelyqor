@@ -1,0 +1,189 @@
+R0|standard                        DEV: n= 614 net=+0.0045 t=+0.62  TEST_A: n=1423 net=-0.0091 t=-1.18  TEST_B: n=3484 net=-0.0082 t=-2.34
+R0|suiveur_active                  DEV: n= 625 net=+0.0033 t=+0.47  TEST_A: n=1463 net=-0.0125 t=-1.74  TEST_B: n=3729 net=-0.0107 t=-3.52
+R0|securise_suiveur                DEV: n= 629 net=+0.0024 t=+0.36  TEST_A: n=1479 net=-0.0117 t=-1.68  TEST_B: n=3809 net=-0.0104 t=-3.66
+R0|essoufflement_suiveur           DEV: n= 635 net=+0.0068 t=+0.85  TEST_A: n=1507 net=-0.0119 t=-1.86  TEST_B: n=3865 net=-0.0095 t=-3.50
+R0|partiel                         DEV: n= 615 net=+0.0043 t=+0.61  TEST_A: n=1429 net=-0.0098 t=-1.31  TEST_B: n=3520 net=-0.0068 t=-2.17
+R0|court24                         DEV: n= 633 net=-0.0024 t=-0.32  TEST_A: n=1506 net=-0.0025 t=-0.37  TEST_B: n=3851 net=-0.0081 t=-3.01
+R0|long96                          DEV: n= 579 net=-0.0061 t=-0.67  TEST_A: n=1312 net=-0.0002 t=-0.02  TEST_B: n=3100 net=-0.0119 t=-2.82
+R0_8|standard                      DEV: n=2332 net=-0.0065 t=-1.61  TEST_A: n=4223 net=-0.0081 t=-2.37  TEST_B: n=8862 net=-0.0099 t=-4.81
+R0_8|suiveur_active                DEV: n=2427 net=-0.0061 t=-1.64  TEST_A: n=4433 net=-0.0105 t=-3.35  TEST_B: n=9686 net=-0.0114 t=-6.62
+R0_8|securise_suiveur              DEV: n=2462 net=-0.0065 t=-1.91  TEST_A: n=4540 net=-0.0110 t=-3.78  TEST_B: n=9963 net=-0.0112 t=-7.15
+R0_8|essoufflement_suiveur         DEV: n=2497 net=-0.0063 t=-1.90  TEST_A: n=4638 net=-0.0106 t=-3.94  TEST_B: n=10103 net=-0.0116 t=-8.03
+R0_8|partiel                       DEV: n=2342 net=-0.0068 t=-1.81  TEST_A: n=4245 net=-0.0085 t=-2.56  TEST_B: n=8970 net=-0.0101 t=-5.48
+R0_8|court24                       DEV: n=2482 net=-0.0079 t=-2.39  TEST_A: n=4616 net=-0.0070 t=-2.54  TEST_B: n=9989 net=-0.0099 t=-6.41
+R0_8|long96                        DEV: n=2123 net=-0.0118 t=-2.59  TEST_A: n=3710 net=-0.0032 t=-0.69  TEST_B: n=7485 net=-0.0123 t=-4.90
+R0_16|standard                     DEV: n= 202 net=+0.0140 t=+1.00  TEST_A: n= 586 net=-0.0142 t=-1.01  TEST_B: n=1428 net=-0.0115 t=-1.98
+R0_16|suiveur_active               DEV: n= 202 net=+0.0128 t=+0.92  TEST_A: n= 593 net=-0.0126 t=-0.94  TEST_B: n=1512 net=-0.0118 t=-2.11
+R0_16|securise_suiveur             DEV: n= 204 net=+0.0128 t=+0.98  TEST_A: n= 600 net=-0.0128 t=-0.99  TEST_B: n=1539 net=-0.0119 t=-2.28
+R0_16|essoufflement_suiveur        DEV: n= 207 net=+0.0213 t=+1.32  TEST_A: n= 607 net=-0.0112 t=-0.89  TEST_B: n=1565 net=-0.0117 t=-2.42
+R0_16|partiel                      DEV: n= 202 net=+0.0144 t=+1.03  TEST_A: n= 586 net=-0.0117 t=-0.84  TEST_B: n=1443 net=-0.0081 t=-1.49
+R0_16|court24                      DEV: n= 207 net=+0.0022 t=+0.15  TEST_A: n= 607 net=+0.0039 t=+0.30  TEST_B: n=1555 net=-0.0097 t=-2.25
+R0_16|long96                       DEV: n= 181 net=-0.0048 t=-0.35  TEST_A: n= 548 net=+0.0093 t=+0.48  TEST_B: n=1283 net=-0.0188 t=-3.01
+RA|standard                        DEV: n= 362 net=+0.0029 t=+0.45  TEST_A: n= 810 net=-0.0101 t=-1.21  TEST_B: n=2115 net=-0.0109 t=-2.86
+RA|suiveur_active                  DEV: n= 365 net=+0.0027 t=+0.42  TEST_A: n= 818 net=-0.0125 t=-1.68  TEST_B: n=2254 net=-0.0118 t=-3.47
+RA|securise_suiveur                DEV: n= 366 net=+0.0019 t=+0.34  TEST_A: n= 824 net=-0.0118 t=-1.66  TEST_B: n=2273 net=-0.0123 t=-3.91
+RA|essoufflement_suiveur           DEV: n= 369 net=+0.0127 t=+1.55  TEST_A: n= 829 net=-0.0095 t=-1.33  TEST_B: n=2280 net=-0.0115 t=-3.76
+RA|partiel                         DEV: n= 362 net=+0.0031 t=+0.49  TEST_A: n= 811 net=-0.0102 t=-1.25  TEST_B: n=2137 net=-0.0089 t=-2.61
+RA|court24                         DEV: n= 372 net=-0.0004 t=-0.05  TEST_A: n= 846 net=+0.0011 t=+0.15  TEST_B: n=2313 net=-0.0120 t=-3.93
+RA|long96                          DEV: n= 339 net=-0.0083 t=-0.65  TEST_A: n= 748 net=+0.0042 t=+0.36  TEST_B: n=1906 net=-0.0168 t=-3.44
+RB|standard                        DEV: n= 358 net=+0.0193 t=+2.34  TEST_A: n= 923 net=-0.0054 t=-0.57  TEST_B: n=1825 net=-0.0088 t=-1.91
+RB|suiveur_active                  DEV: n= 358 net=+0.0157 t=+1.91  TEST_A: n= 937 net=-0.0105 t=-1.20  TEST_B: n=1895 net=-0.0105 t=-2.55
+RB|securise_suiveur                DEV: n= 358 net=+0.0133 t=+1.74  TEST_A: n= 944 net=-0.0098 t=-1.15  TEST_B: n=1909 net=-0.0099 t=-2.47
+RB|essoufflement_suiveur           DEV: n= 361 net=+0.0196 t=+1.99  TEST_A: n= 952 net=-0.0099 t=-1.23  TEST_B: n=1922 net=-0.0088 t=-2.22
+RB|partiel                         DEV: n= 358 net=+0.0187 t=+2.30  TEST_A: n= 924 net=-0.0066 t=-0.71  TEST_B: n=1835 net=-0.0075 t=-1.78
+RB|court24                         DEV: n= 361 net=+0.0097 t=+1.06  TEST_A: n= 944 net=+0.0012 t=+0.14  TEST_B: n=1900 net=-0.0098 t=-2.98
+RB|long96                          DEV: n= 335 net=+0.0055 t=+0.48  TEST_A: n= 889 net=+0.0039 t=+0.31  TEST_B: n=1715 net=-0.0127 t=-2.20
+RC|standard                        DEV: n= 419 net=+0.0118 t=+1.40  TEST_A: n= 899 net=-0.0087 t=-0.90  TEST_B: n=2003 net=-0.0064 t=-1.43
+RC|suiveur_active                  DEV: n= 421 net=+0.0084 t=+1.00  TEST_A: n= 914 net=-0.0104 t=-1.15  TEST_B: n=2110 net=-0.0084 t=-2.18
+RC|securise_suiveur                DEV: n= 424 net=+0.0083 t=+1.07  TEST_A: n= 924 net=-0.0098 t=-1.12  TEST_B: n=2150 net=-0.0078 t=-2.09
+RC|essoufflement_suiveur           DEV: n= 428 net=+0.0143 t=+1.52  TEST_A: n= 945 net=-0.0113 t=-1.51  TEST_B: n=2189 net=-0.0074 t=-2.06
+RC|partiel                         DEV: n= 419 net=+0.0109 t=+1.32  TEST_A: n= 900 net=-0.0099 t=-1.08  TEST_B: n=2019 net=-0.0052 t=-1.31
+RC|court24                         DEV: n= 420 net=+0.0021 t=+0.23  TEST_A: n= 923 net=-0.0018 t=-0.22  TEST_B: n=2122 net=-0.0076 t=-2.19
+RC|long96                          DEV: n= 391 net=+0.0010 t=+0.10  TEST_A: n= 880 net=-0.0020 t=-0.16  TEST_B: n=1896 net=-0.0099 t=-1.89
+RD|standard                        DEV: n= 413 net=+0.0040 t=+0.56  TEST_A: n=1020 net=-0.0097 t=-1.22  TEST_B: n=2413 net=-0.0114 t=-3.32
+RD|suiveur_active                  DEV: n= 415 net=+0.0022 t=+0.31  TEST_A: n=1042 net=-0.0105 t=-1.44  TEST_B: n=2545 net=-0.0110 t=-3.53
+RD|securise_suiveur                DEV: n= 416 net=+0.0007 t=+0.11  TEST_A: n=1049 net=-0.0106 t=-1.50  TEST_B: n=2574 net=-0.0112 t=-3.85
+RD|essoufflement_suiveur           DEV: n= 419 net=+0.0086 t=+0.99  TEST_A: n=1062 net=-0.0093 t=-1.39  TEST_B: n=2582 net=-0.0102 t=-3.51
+RD|partiel                         DEV: n= 413 net=+0.0033 t=+0.47  TEST_A: n=1022 net=-0.0090 t=-1.15  TEST_B: n=2435 net=-0.0096 t=-3.06
+RD|court24                         DEV: n= 422 net=-0.0050 t=-0.60  TEST_A: n=1063 net=-0.0006 t=-0.08  TEST_B: n=2615 net=-0.0096 t=-3.32
+RD|long96                          DEV: n= 383 net=-0.0114 t=-1.17  TEST_A: n= 949 net=+0.0024 t=+0.23  TEST_B: n=2185 net=-0.0152 t=-3.57
+RT|standard                        DEV: n= 495 net=+0.0115 t=+1.69  TEST_A: n=1210 net=-0.0093 t=-1.09  TEST_B: n=2689 net=-0.0073 t=-1.89
+RT|suiveur_active                  DEV: n= 500 net=+0.0093 t=+1.41  TEST_A: n=1235 net=-0.0128 t=-1.65  TEST_B: n=2857 net=-0.0094 t=-2.74
+RT|securise_suiveur                DEV: n= 502 net=+0.0080 t=+1.35  TEST_A: n=1246 net=-0.0122 t=-1.63  TEST_B: n=2897 net=-0.0097 t=-3.02
+RT|essoufflement_suiveur           DEV: n= 508 net=+0.0133 t=+1.71  TEST_A: n=1259 net=-0.0125 t=-1.76  TEST_B: n=2923 net=-0.0090 t=-2.98
+RT|partiel                         DEV: n= 495 net=+0.0110 t=+1.66  TEST_A: n=1213 net=-0.0100 t=-1.21  TEST_B: n=2714 net=-0.0062 t=-1.80
+RT|court24                         DEV: n= 507 net=+0.0007 t=+0.09  TEST_A: n=1258 net=-0.0027 t=-0.37  TEST_B: n=2905 net=-0.0079 t=-2.68
+RT|long96                          DEV: n= 462 net=-0.0007 t=-0.07  TEST_A: n=1132 net=-0.0011 t=-0.10  TEST_B: n=2435 net=-0.0123 t=-2.70
+RE|standard                        DEV: n= 185 net=+0.0206 t=+2.40  TEST_A: n= 383 net=-0.0059 t=-0.51  TEST_B: n= 777 net=-0.0135 t=-2.43
+RE|suiveur_active                  DEV: n= 185 net=+0.0167 t=+2.09  TEST_A: n= 385 net=-0.0080 t=-0.71  TEST_B: n= 808 net=-0.0103 t=-1.90
+RE|securise_suiveur                DEV: n= 185 net=+0.0144 t=+2.00  TEST_A: n= 388 net=-0.0067 t=-0.63  TEST_B: n= 812 net=-0.0098 t=-1.89
+RE|essoufflement_suiveur           DEV: n= 188 net=+0.0330 t=+2.78  TEST_A: n= 391 net=-0.0062 t=-0.67  TEST_B: n= 809 net=-0.0064 t=-1.11
+RE|partiel                         DEV: n= 185 net=+0.0208 t=+2.50  TEST_A: n= 383 net=-0.0051 t=-0.45  TEST_B: n= 779 net=-0.0112 t=-2.17
+RE|court24                         DEV: n= 188 net=+0.0146 t=+1.29  TEST_A: n= 385 net=+0.0032 t=+0.32  TEST_B: n= 802 net=-0.0119 t=-2.40
+RE|long96                          DEV: n= 167 net=+0.0126 t=+0.72  TEST_A: n= 377 net=+0.0101 t=+0.59  TEST_B: n= 754 net=-0.0146 t=-1.76
+RF|standard                        DEV: n=  97 net=+0.0151 t=+1.35  TEST_A: n= 371 net=-0.0124 t=-0.90  TEST_B: n= 895 net=-0.0163 t=-2.61
+RF|suiveur_active                  DEV: n=  97 net=+0.0147 t=+1.37  TEST_A: n= 374 net=-0.0153 t=-1.21  TEST_B: n= 944 net=-0.0169 t=-2.80
+RF|securise_suiveur                DEV: n=  98 net=+0.0111 t=+1.20  TEST_A: n= 377 net=-0.0141 t=-1.14  TEST_B: n= 953 net=-0.0191 t=-3.47
+RF|essoufflement_suiveur           DEV: n=  99 net=+0.0358 t=+1.97  TEST_A: n= 378 net=-0.0097 t=-0.77  TEST_B: n= 954 net=-0.0162 t=-2.88
+RF|partiel                         DEV: n=  97 net=+0.0167 t=+1.50  TEST_A: n= 372 net=-0.0098 t=-0.71  TEST_B: n= 904 net=-0.0131 t=-2.35
+RF|court24                         DEV: n=  98 net=+0.0076 t=+0.37  TEST_A: n= 381 net=+0.0068 t=+0.55  TEST_B: n= 969 net=-0.0112 t=-2.08
+RF|long96                          DEV: n=  87 net=-0.0102 t=-0.78  TEST_A: n= 342 net=+0.0169 t=+0.87  TEST_B: n= 818 net=-0.0269 t=-3.54
+R15|standard                       DEV: n= 887 net=-0.0003 t=-0.06  TEST_A: n=   2 net=+0.0120 t=+0.00  TEST_B: n=   0 net=+0.0000 t=+0.00
+R15|suiveur_active                 DEV: n= 951 net=+0.0016 t=+0.33  TEST_A: n=   2 net=+0.0120 t=+0.00  TEST_B: n=   0 net=+0.0000 t=+0.00
+R15|securise_suiveur               DEV: n=1027 net=-0.0006 t=-0.13  TEST_A: n=   2 net=+0.0120 t=+0.00  TEST_B: n=   0 net=+0.0000 t=+0.00
+
+Sélection : RE|essoufflement_suiveur
+{
+ "TEST_A": {
+  "selection": {
+   "n": 391,
+   "net_moyen": -0.00624,
+   "net_median": 0.00844,
+   "brut_moyen": -0.00126,
+   "t_jour": -0.67,
+   "ic95": [
+    -0.0261,
+    0.01165
+   ],
+   "gagnantes": 0.55,
+   "pire": -0.2845,
+   "p05": -0.1662,
+   "meilleure": 0.3378,
+   "facteur_profit": 0.842,
+   "sans_5_meilleures": -0.00994,
+   "marches": 29,
+   "marches_positifs": 0.414,
+   "duree_mediane_h": 20.0,
+   "sorties": {
+    "essoufflement": 185,
+    "stop": 120,
+    "durée maximale": 86
+   },
+   "par_marche_par_mois": 0.353
+  },
+  "origine": {
+   "n": 1423,
+   "net_moyen": -0.00914,
+   "net_median": -0.03921,
+   "brut_moyen": -0.00417,
+   "t_jour": -1.18,
+   "ic95": [
+    -0.02424,
+    0.00753
+   ],
+   "gagnantes": 0.391,
+   "pire": -0.3196,
+   "p05": -0.1535,
+   "meilleure": 1.5007,
+   "facteur_profit": 0.815,
+   "sans_5_meilleures": -0.01284,
+   "marches": 30,
+   "marches_positifs": 0.4,
+   "duree_mediane_h": 48.0,
+   "sorties": {
+    "durée maximale": 812,
+    "stop": 611
+   },
+   "par_marche_par_mois": 1.242
+  }
+ },
+ "TEST_B": {
+  "selection": {
+   "n": 809,
+   "net_moyen": -0.00638,
+   "net_median": -0.00125,
+   "brut_moyen": -0.0014,
+   "t_jour": -1.11,
+   "ic95": [
+    -0.01817,
+    0.00475
+   ],
+   "gagnantes": 0.492,
+   "pire": -0.3251,
+   "p05": -0.1634,
+   "meilleure": 1.5112,
+   "facteur_profit": 0.853,
+   "sans_5_meilleures": -0.01122,
+   "marches": 50,
+   "marches_positifs": 0.52,
+   "duree_mediane_h": 21.0,
+   "sorties": {
+    "essoufflement": 345,
+    "stop": 283,
+    "durée maximale": 181
+   },
+   "par_marche_par_mois": 0.593
+  },
+  "origine": {
+   "n": 3484,
+   "net_moyen": -0.00817,
+   "net_median": -0.0434,
+   "brut_moyen": -0.0032,
+   "t_jour": -2.34,
+   "ic95": [
+    -0.01442,
+    -0.00197
+   ],
+   "gagnantes": 0.367,
+   "pire": -0.34,
+   "p05": -0.1374,
+   "meilleure": 2.0745,
+   "facteur_profit": 0.828,
+   "sans_5_meilleures": -0.01042,
+   "marches": 50,
+   "marches_positifs": 0.24,
+   "duree_mediane_h": 48.0,
+   "sorties": {
+    "durée maximale": 1887,
+    "stop": 1597
+   },
+   "par_marche_par_mois": 2.552
+  }
+ },
+ "combine": {
+  "n": 1200,
+  "net_moyen": -0.00633,
+  "t_jour": -1.14
+ },
+ "succes_pre_enregistre": false
+}

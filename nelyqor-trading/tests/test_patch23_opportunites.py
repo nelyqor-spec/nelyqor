@@ -277,7 +277,10 @@ def test_journal_manquees_classe_cause_et_issue():
     assert r["manquees"] == 1 and r["classees"] == 2 and r["en_suivi"] == 0
     assert classer_cause("signal refusé", ["minimum de commande Bitvavo non atteint"], 10) == "capital"
     assert classer_cause("signal refusé", ["donnée périmée (12 s)"], 10) == "donnees"
-    assert classer_cause("aucun signal", [], 1500) == "latence"
+    # PATCH 25 : le motif réel passe avant la latence ; la latence n'est la cause que si rien d'autre n'explique
+    assert classer_cause("aucun signal", [], 1500) == "aucun_signal"
+    assert classer_cause("signal refusé", ["seuil t non atteint"], 1500) == "garde"
+    assert classer_cause("signal refusé", [], 1500) == "latence"
     assert classer_cause("achat accepté", [], 10, retard_ms=6 * 60_000) == "tardif"
 
 

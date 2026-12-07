@@ -92,6 +92,11 @@ class BaleinesModeBody(BaseModel):
     mode: str = Field(pattern=r"^(observation|filtre_simulation|arret)$")  # aucun mode n'agit sur le réel
 
 
+class ExperimentalBody(BaseModel):
+    actif: bool
+    confirmation: bool = False
+
+
 class MajBody(ReauthBody, SignedFields):
     commit: str = Field(pattern=r"^[0-9a-f]{40}$")
 
@@ -127,10 +132,6 @@ class SigTestBody(ReauthBody, SignedFields):
 class AckFlowBody(SignedFields):
     flow_id: str = Field(max_length=128)
     note: str = Field(default="", max_length=500)
-
-
-class ProfilBody(BaseModel):
-    profil: str = Field(pattern="^(prudent|equilibre|dynamique|agressif)$")
 
 
 class CapitalBody(BaseModel):
@@ -738,14 +739,12 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
 
     @app.get("/api/robot")
     def robot(_: Any = Depends(require_session)) -> dict[str, Any]:
-        """Profil, explication du dernier cycle (analysés, opportunités, raisons, refus, risque, horaires) : copie
-        d'affichage publiée par le moteur."""
-        from ..portfolio import profils as P
+        """Gestion du risque, explication du dernier cycle (analysés, opportunités, raisons, refus, risque, horaires) :
+        copie d'affichage publiée par le moteur. PATCH 25 : profils manuels supprimés -> « gestion automatique »."""
+        from ..portfolio import risque_auto as RA
 
-        cur = database.kv_get("profil_strategie") or {}
-        nom = cur.get("profil") if isinstance(cur, dict) and cur.get("profil") in P.PROFILS else P.DEFAULT
-        return {"profil": {"actif": nom, "depuis_ms": cur.get("depuis_ms") if isinstance(cur, dict) else None,
-                           "catalogue": P.catalogue(), "limites": P.LIMITES_COMMUNES,
+        return {"profil": {"actif": RA.NOM, "libelle": RA.LIBELLE, "automatique": True,
+                           "description": RA.description(), "migration": database.kv_get("risque_migration"),
                            "historique": (database.kv_get("profil_historique", []) or [])[-10:][::-1]},
                 "filtres_actifs": database.kv_get("filtres_actifs_simulation", []) or [],
                 "explication": database.kv_get("robot_explication"),
@@ -923,7 +922,6 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         debut = database.one("SELECT MIN(ts) t FROM equity_snapshots WHERE mode=?", (mode,))
         fills = [dict(r) for r in database.q("SELECT id, ts, market, side, amount, price, fee_eur, mode FROM fills WHERE mode=? "
                                              "ORDER BY ts DESC LIMIT 30", (mode,))]
-        prof = database.kv_get("profil_strategie") or {}
         cap0 = D(pf["capital_initial_eur"]) + D(pf["apports_nets_eur"])
         detail = pf.get("positions_detail") or {}
         principal = {
@@ -932,7 +930,7 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
             "rendement": pf["rendement_simple"],   # PATCH 23 : même calcul et même valorisation que /api/portfolio
             "disponible_eur": dern["cash_eur"] if dern else None, "investi_eur": dern["positions_eur"] if dern else None,
             "debut_ms": int(debut["t"]) if debut and debut["t"] else None, "debut_note": "premier instantané enregistré",
-            "strategie": f"Stratégie actuelle du moteur (profil : {prof.get('profil') if isinstance(prof, dict) and prof.get('profil') else 'par défaut'})",
+            "strategie": "Stratégie actuelle du moteur (gestion automatique du risque)",
             "positions": [{"marche": m, "quantite": d.get("quantite"), "cout_moyen_eur": d.get("cout_moyen_eur")} for m, d in detail.items()],
             "transactions": fills, "valorisation_perimee": bool(pf.get("valorisation_perimee")),
             "points": [[p["t"], p["v"]] for p in cb["points"]], "frais_eur": pf["frais_eur"]}
@@ -1358,14 +1356,46 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         return command("signature_test", body.model_dump(include={"signature", "sig_ts", "sig_nonce", "sig_fields"}), request)
 
     @app.post("/api/control/profil")
-    def set_profil(body: ProfilBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
-        return command("set_profile", {"profil": body.profil}, request)
+    def set_profil(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 25 : profils manuels supprimés. Une application ancienne qui envoie encore un profil reçoit 410 ; rien
+        n'est transmis au moteur."""
+        raise HTTPException(410, "les profils de risque manuels ont été supprimés : gestion automatique du risque")
 
     @app.post("/api/control/capital_fictif")
     def capital_fictif(body: CapitalBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
         if not body.confirmation:
             raise HTTPException(422, "confirmation requise")
         return command("add_sim_capital", {"montant": body.montant.replace(",", ".")}, request)
+
+    # ------------------------------------------------------------ PATCH 25 : mode expérimental (simulation)
+    @app.get("/api/experimental")
+    def experimental(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """État, règles, journal et bilan APRÈS FRAIS des positions expérimentales (simulation seulement)."""
+        from ..portfolio import experimental as EX
+        from .activite import cycles
+
+        reglage = database.kv_get(EX.CLE_REGLAGE) or {"actif": False}
+        journal = list(database.kv_get(EX.CLE_JOURNAL, []) or [])
+        cyc, _m = cycles(database, "simulation")
+        r = EX.REGLES
+        return {"actif": bool(reglage.get("actif")), "reglage": reglage,
+                "regles": {"probabilite_min": r.proba_min, "budget_fraction": str(r.budget_fraction),
+                           "positions_max": r.positions_max, "multiple_max_du_minimum": r.multiple_max,
+                           "perte_max_fraction": str(r.perte_max_fraction)},
+                "bilan": EX.bilan(journal, cyc),
+                "note": "Simulation seulement. Positions marquées « expérimental », soumises au Guardian comme tout achat. "
+                        "Aucun résultat n'est extrapolé."}
+
+    @app.post("/api/control/experimental")
+    def set_experimental(body: ExperimentalBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 25 : activation seulement si le laboratoire a VALIDÉ la règle expérimentale sur données inédites
+        (`experimental_valide` dans la publication du laboratoire) — mesuré sur Bitvavo réel, la règle pré-enregistrée
+        perd après frais : elle reste au laboratoire. L'arrêt est toujours possible."""
+        if body.actif and not body.confirmation:
+            raise HTTPException(422, "confirmation requise")
+        if body.actif and not (labo() or {}).get("experimental_valide"):
+            raise HTTPException(409, "mode expérimental non validé par le laboratoire sur données inédites")
+        return command("set_experimental", {"actif": body.actif}, request)
 
     @app.post("/api/control/filtres")
     def set_filtres(body: FiltresBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:

@@ -407,16 +407,17 @@ labo_api_ok() { api_json /api/laboratoire > "$WORK/labo.json"; python3 -c "impor
 sys.exit(0 if d.get('laboratoire') and d['laboratoire'].get('version') and 'filtres' in d else 1)" "$WORK/labo.json"; }
 check "laboratoire : rapport lu par l'API en lecture seule (/api/laboratoire)" wait_for 90 labo_api_ok
 robot_ok() { api_json /api/robot > "$WORK/robot.json"; python3 -c "import json,sys; d=json.load(open(sys.argv[1])); e=d.get('explication') or {}
-sys.exit(0 if d['profil']['actif']=='equilibre' and len(d['profil']['catalogue'])==4 and e.get('horaires') and 'pourquoi' in e else 1)" "$WORK/robot.json"; }
-check "stratégies : explication du cycle publiée, profil Équilibré par défaut" wait_for 120 robot_ok
+sys.exit(0 if d['profil']['actif']=='automatique' and d['profil']['automatique'] and 'catalogue' not in d['profil'] and e.get('horaires') and 'pourquoi' in e else 1)" "$WORK/robot.json"; }
+check "stratégies : explication du cycle publiée, gestion automatique du risque (PATCH 25)" wait_for 120 robot_ok
 post_json() { curl -s -X POST -H "Cookie: nq_session=$SID_A" -H "X-CSRF-Token: $CSRF_A" -H "Content-Type: application/json" \
   -d "$2" "http://localhost:$PORT$1"; }
-post_json /api/control/profil '{"profil":"prudent"}' > /dev/null
-profil_ok() { api_json /api/robot | python3 -c "import json,sys; d=json.load(sys.stdin); sys.exit(0 if d['profil']['actif']=='prudent' and (d.get('explication') or {}).get('profil',{}).get('nom')=='prudent' else 1)"; }
-check "stratégies : profil Prudent appliqué par le moteur (commande, explication)" wait_for 90 profil_ok
 post_code() { curl -s -o /dev/null -w '%{http_code}' -X POST -H "Cookie: nq_session=$SID_A" -H "X-CSRF-Token: $CSRF_A" \
   -H "Content-Type: application/json" -d "$2" "http://localhost:$PORT$1"; }
-check "stratégies : profil inconnu refusé (422)" test "$(post_code /api/control/profil '{"profil":"x"}')" = 422
+check "stratégies : profils manuels supprimés (410), rien transmis au moteur" test "$(post_code /api/control/profil '{"profil":"prudent"}')" = 410
+auto_ok() { api_json /api/robot | python3 -c "import json,sys; d=json.load(sys.stdin); sys.exit(0 if (d.get('explication') or {}).get('profil',{}).get('nom')=='automatique' else 1)"; }
+check "stratégies : le moteur applique la gestion automatique du risque" wait_for 90 auto_ok
+check "mode expérimental : activation refusée sans validation du laboratoire (409)" \
+  test "$(post_code /api/control/experimental '{"actif":true,"confirmation":true}')" = 409
 EQ0=$(api_json /api/portfolio | python3 -c "import json,sys; print(json.load(sys.stdin)['apports_nets_eur'])" 2>/dev/null)
 post_json /api/control/capital_fictif '{"montant":"50","confirmation":true}' > /dev/null
 capital_ok() { api_json /api/portfolio | python3 -c "import json,sys; from decimal import Decimal as D; d=json.load(sys.stdin)
@@ -426,7 +427,6 @@ check "capital fictif : refusé sans confirmation (422)" test "$(post_code /api/
 check "filtres : activation d'un filtre non validé refusée (409)" test "$(post_code /api/control/filtres '{"filtres":["technique"]}')" = 409
 reel_locked() { api_json /api/status | python3 -c "import json,sys; d=json.load(sys.stdin); sys.exit(0 if not d.get('reel_autorise_serveur') and d.get('etat')!='REEL_AUTORISE' else 1)"; }
 check "réel toujours verrouillé après les nouvelles commandes" reel_locked
-post_json /api/control/profil '{"profil":"equilibre"}' > /dev/null
 
 # ------------------------------------------------------------------ 5. interruptions réseau
 NET="${PROJ}_default"

@@ -1,0 +1,60 @@
+# Nelyqor Trading — PATCH 26 : optimisation approfondie de Rebound. Variantes pré-enregistrées (laboratoire), sélection
+# sur la période de développement (déjà vue), évaluation UNIQUE sur deux jeux inédits : historique des 30 marchés
+# ANTÉRIEUR au 2024-12-08 et 50 autres marchés EUR. Données RÉELLES publiques de Bitvavo, aucune clé, aucun ordre,
+# aucune base de production, aucune activation.
+name: nelyqor-etude-patch26
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - "nelyqor-trading/scripts/etude_patch26.py"
+      - "nelyqor-trading/backend/strategies/rebond.py"
+      - ".github/workflows/nelyqor-etude-patch26.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nelyqor-etude-patch26-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: nelyqor-trading
+
+env:
+  NELYQOR_REAL_TRADING_ALLOWED: "false"
+  NELYQOR_ROLE: lab
+  TZ: UTC
+  MARCHES: BTC-EUR,ETH-EUR,SOL-EUR,XRP-EUR,ADA-EUR,DOGE-EUR,LTC-EUR,DOT-EUR,LINK-EUR,AVAX-EUR,NEAR-EUR,BCH-EUR,TRX-EUR,XLM-EUR,ATOM-EUR,UNI-EUR,AAVE-EUR,SHIB-EUR,ETC-EUR,HBAR-EUR,ALGO-EUR,FIL-EUR,INJ-EUR,TAO-EUR,PEPE-EUR,SUI-EUR,APT-EUR,ARB-EUR,OP-EUR,RENDER-EUR
+  AUTRES: HYPE-EUR,STRK-EUR,ZETA-EUR,FET-EUR,ICNT-EUR,QNT-EUR,ONDO-EUR,PUMP-EUR,WLFI-EUR,WLD-EUR,ESP-EUR,USELESS-EUR,ENA-EUR,XPL-EUR,TRUMP-EUR,THE-EUR,AZTEC-EUR,WELL-EUR,BNB-EUR,SAPIEN-EUR,ZRO-EUR,KAS-EUR,ELSA-EUR,GRASS-EUR,VVV-EUR,XVG-EUR,BILL-EUR,MON-EUR,SENT-EUR,PORTAL-EUR,MOODENG-EUR,PNUT-EUR,G-EUR,VET-EUR,BABY-EUR,RAY-EUR,LIGHTER-EUR,ACT-EUR,PHA-EUR,SPX-EUR,MORPHO-EUR,EPIC-EUR,CRV-EUR,SYRUP-EUR,XAN-EUR,O-EUR,SWELL-EUR,SQD-EUR,ZKP-EUR,JASMY-EUR
+
+jobs:
+  etude:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13", cache: pip, cache-dependency-path: nelyqor-trading/requirements.lock}
+      - run: pip install -r requirements.lock
+      - name: Bougies publiques (développement 730 j ; historique ancien 2400 j ; autres marchés 2400 j)
+        run: |
+          python scripts/download_candles.py --interval 1h --days 730 --pause 0.05 --markets "$MARCHES" --root ../dev
+          python scripts/download_candles.py --interval 15m --days 730 --pause 0.05 --time-budget 4200 --markets "$MARCHES" --root ../dev
+          python scripts/download_candles.py --interval 1h --days 2400 --pause 0.05 --markets "$MARCHES" --root ../ancien
+          python scripts/download_candles.py --interval 1h --days 2400 --pause 0.05 --markets "$AUTRES" --root ../autres
+      - name: Étude patch 26 (sélection sur développement, évaluation unique sur données inédites, entrée 1 min)
+        run: |
+          mkdir -p ../patch26
+          python scripts/etude_patch26.py --dev ../dev --ancien ../ancien --autres ../autres \
+            --marches-vus "$MARCHES" --marches-autres "$AUTRES" --timing --out ../patch26 | tee ../patch26/console.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nelyqor-etude-patch26
+          path: patch26/
+          retention-days: 90

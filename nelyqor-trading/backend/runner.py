@@ -79,6 +79,15 @@ def invariants_achat(p: Any) -> str | None:
     """PATCH 19 (P0) — invariants d'une proposition d'achat du moteur principal, revérifiés juste avant la soumission.
     Renvoie le motif de l'incohérence, ou None."""
     d = p.details or {}
+    if d.get("experimental") is not None or d.get("methode") == "mode expérimental (PATCH 25)":
+        # PATCH 25 : invariants propres aux positions expérimentales
+        from .portfolio import experimental as EX
+
+        motif = EX.invariants(d)
+        pe, bp = d.get("perte_estimee_au_stop_eur"), d.get("budget_perte_eur")
+        if motif is None and (pe is None or bp is None or float(pe) > float(bp) + 1e-9):
+            motif = f"perte au stop {pe} € > budget {bp} €"
+        return motif
     if d.get("methode") != "cycle complet (PATCH 15)":
         return None
     t, k, m = d.get("t_statistique"), d.get("seuil_t"), d.get("esperance_nette")
@@ -170,6 +179,8 @@ KNOWN_COMMANDS = {"pause", "emergency_stop", "resume", "activate_real", "deactiv
                   "update_request", "set_radar_mode",
                   # PATCH 21 : mode de la surveillance des baleines (observation, filtre en simulation, arrêt)
                   "set_baleines_mode",
+                  # PATCH 25 : mode expérimental de la simulation (désactivé par défaut)
+                  "set_experimental",
                   # PATCH 14.2 : clés d'accès (Face ID) et vérification de la phrase de signature
                   "passkey_enroll", "passkey_revoke", "passkey_test", "signature_test"}
 MAJ_DEMANDE_TTL_MS = 15 * 60_000
@@ -276,12 +287,21 @@ class Engine:
         self.lat_reseau_ms: deque[float] = deque(maxlen=2000)      # horodatage échange -> réception (réseau + échange)
         self.lat_ordre_ms: deque[float] = deque(maxlen=500)        # soumission -> réponse de l'exécuteur
         self.evaluations_reactives = 0
+        self._etapes: dict[str, Any] = {}                          # PATCH 25 : étapes de la réévaluation en cours
+        self.lat_etapes_ms: dict[str, deque[float]] = {}
         self._journal_reactif: deque[dict[str, Any]] = deque(maxlen=100)
         self.manquees = JournalManquees()          # PATCH 23 : opportunités manquées (observation seule)
+        from .portfolio.experimental import Mutualisation
+        self.mutualisation = Mutualisation()       # PATCH 25 : mode expérimental (calculée seulement s'il est actif)
         try:                                       # repris après un redémarrage ou une mise à jour (rien n'est perdu)
             self.manquees.restaurer(self.db.kv_get("opportunites_manquees_etat"))
         except Exception:  # noqa: BLE001 — un journal illisible n'empêche jamais le démarrage
             log.warning("journal des opportunités manquées non relu (repart vide)", exc_info=True)
+        if self.db is not None and not getattr(self.db, "read_only", False):
+            try:                                   # PATCH 25 : profils manuels -> gestion automatique (une seule fois)
+                self.migrer_profil()
+            except Exception:  # noqa: BLE001 — la migration n'empêche jamais le démarrage (rien n'est modifié)
+                log.warning("migration vers la gestion automatique du risque non enregistrée", exc_info=True)
         self.requetes_courtes = 0
         self.erreurs_courtes = 0
         sim = self.params["simulation"]
@@ -1097,6 +1117,8 @@ class Engine:
                     res = self.set_radar_mode(payload.get("mode"), actor)
                 elif c == "set_baleines_mode":
                     res = self.set_baleines_mode(payload.get("mode"), actor)
+                elif c == "set_experimental":
+                    res = self.set_experimental(payload.get("actif"), actor)
                 else:
                     res = {"ok": False, "reasons": ["commande inconnue"]}
             except Exception as e:  # noqa: BLE001
@@ -1643,7 +1665,8 @@ class Engine:
         JAMAIS écrasées par un renforcement ; le renforcement est ajouté à part. L'identifiant de l'INTENTION d'achat
         (ordre accepté, pas encore exécuté) est conservé pour rattacher la thèse aux exécutions confirmées."""
         neuf = {"entry_ts": now, "strategy": p.strategy, "stop": str(p.details.get("stop", 0)), "intent_id": intent_id,
-                "horizon": p.details.get("horizon"), "cle_horizon": p.details.get("cle_horizon")}
+                "horizon": p.details.get("horizon"), "cle_horizon": p.details.get("cle_horizon"),
+                "experimental": bool(p.details.get("experimental"))}
         if mk in meta and meta[mk].get("entry_ts"):
             meta[mk].setdefault("renforts", []).append({k: neuf[k] for k in ("entry_ts", "strategy", "stop", "intent_id")})
         else:
@@ -1659,7 +1682,7 @@ class Engine:
                       "spread_bps", "t_statistique", "taille_reduite", "objectifs", "stop", "minimum_protegeable",
                       "contrainte_liante", "profil", "fraction_retenue", "these", "horizon", "seuil_t", "methode",
                       "budget_risque_arrondi", "montant_optimiseur", "prix_reference_achat", "perte_estimee_au_stop",
-                      "perte_estimee_au_stop_eur", "budget_perte_eur", "rang_classement")
+                      "perte_estimee_au_stop_eur", "budget_perte_eur", "rang_classement", "experimental")
             rec = {"mode": mode, "marche": mk, "ts": now, "strategie": p.strategy, "action": p.action,
                    # PATCH 19 : instantané TRAÇABLE de la décision d'achat (jamais réécrit ensuite)
                    "version_regles": VERSION_REGLES_DECISION, "instantane_ms": now,
@@ -1777,30 +1800,36 @@ class Engine:
         return {"ok": True, "note": "demande transmise au service de mise à jour du serveur ; suivez la progression ici"}
 
     # ------------------------------------------------------------ profil de stratégie et capital fictif
-    def profile(self) -> P.Profil:
-        """Profil actif de la SIMULATION (base du moteur ; défaut « equilibre » = paramètres d'origine)."""
-        cur = self.db.kv_get("profil_strategie") or {}
-        return P.get(cur.get("profil") if isinstance(cur, dict) else None)
+    def profile(self) -> P.Profil | None:
+        """PATCH 25 : les profils manuels sont SUPPRIMÉS. La simulation utilise la gestion automatique du risque
+        (`portfolio/risque_auto.py`) ; None = aucun profil uniforme. Conservé pour la compatibilité des appels."""
+        return None
 
-    def set_profile(self, name: Any, actor: str = "owner") -> dict[str, Any]:
-        """Change le profil des NOUVELLES décisions de la simulation, appliqué dès ce cycle. Les positions ouvertes, leurs
-        stops et leurs protections ne sont pas modifiés ; le mode réel n'est jamais concerné."""
-        name = str(name or "")
-        if name not in P.PROFILS:
-            return {"ok": False, "reasons": ["profil inconnu (prudent, equilibre, dynamique ou agressif)"]}
+    def migrer_profil(self) -> dict[str, Any] | None:
+        """PATCH 25 — migration UNIQUE des données existantes : l'ancien choix de profil (kv `profil_strategie`) et son
+        historique sont CONSERVÉS tels quels (lecture, audit) ; la marque `risque_migration` enregistre la bascule vers
+        la gestion automatique. Aucune position, aucun stop, aucune transaction n'est modifié. Idempotent."""
+        if self.db.kv_get("risque_migration"):
+            return None
         now = self.clock.now_ms()
-        old = self.profile().nom
-        self.db.kv_set("profil_strategie", {"profil": name, "depuis_ms": now, "par": actor}, now)
+        cur = self.db.kv_get("profil_strategie") or {}
+        ancien = cur.get("profil") if isinstance(cur, dict) else None
+        mig = {"ts": now, "ancien_profil": ancien or P.DEFAULT, "ancien_profil_choisi": bool(ancien),
+               "nouveau": "automatique", "positions_modifiees": 0,
+               "note": "profils manuels supprimés (patch 25) ; les positions ouvertes gardent leurs stops et protections"}
+        self.db.kv_set("risque_migration", mig, now)
         hist = self.db.kv_get("profil_historique", []) or []
-        hist = (hist + [{"ts": now, "de": old, "vers": name, "par": actor}])[-50:]
+        hist = (hist + [{"ts": now, "de": ancien or P.DEFAULT, "vers": "automatique", "par": "migration patch 25"}])[-50:]
         self.db.kv_set("profil_historique", hist, now)
         self.db.exec("INSERT INTO audit(ts,actor,action,ip,ok,details) VALUES(?,?,?,?,?,?)",
-                     (now, actor, "profil de stratégie", "moteur", 1,
-                      json.dumps({"de": old, "vers": name, "portee": "simulation, nouvelles décisions"},
-                                 ensure_ascii=False)))
-        self.last_decision_ms = 0  # application immédiate : décision dans ce même cycle
-        return {"ok": True, "profil": name, "note": "appliqué aux nouvelles décisions de la simulation ; positions "
-                "ouvertes, stops et protections inchangés"}
+                     (now, "moteur", "gestion automatique du risque", "moteur", 1, json.dumps(mig, ensure_ascii=False)))
+        return mig
+
+    def set_profile(self, name: Any, actor: str = "owner") -> dict[str, Any]:
+        """PATCH 25 : commande retirée (profils supprimés). Une demande ancienne est REFUSÉE et journalisée ; rien ne
+        change."""
+        return {"ok": False, "reasons": ["les profils de risque manuels ont été supprimés : la gestion automatique du "
+                                         "risque règle chaque opportunité"]}
 
     def add_sim_capital(self, amount: Any, actor: str = "owner") -> dict[str, Any]:
         """Apport de capital FICTIF à la simulation : un flux externe « dépôt » identifié, comme un virement. Rien n'est
@@ -1835,6 +1864,57 @@ class Engine:
         return [(int(r["ts"]), float(D(r["value_eur"])) * (1 if r["kind"] == "deposit" else -1))
                 for r in self.db.q("SELECT ts, kind, value_eur FROM external_flows WHERE mode='simulation' AND "
                                    "identified=1 ORDER BY ts")]
+
+    # ------------------------------------------------------------ PATCH 25 : mode expérimental de la simulation
+    def experimental_actif(self) -> bool:
+        from .portfolio import experimental as EX
+
+        return bool((self.db.kv_get(EX.CLE_REGLAGE) or {}).get("actif"))
+
+    def set_experimental(self, actif: Any, actor: str = "owner") -> dict[str, Any]:
+        """Active ou désactive le mode expérimental (SIMULATION seulement ; commande signée du propriétaire). Ne touche ni
+        au mode réel, ni aux positions ouvertes, ni aux protections ; désactivé, plus aucune position expérimentale."""
+        from .portfolio import experimental as EX
+
+        if not isinstance(actif, bool):
+            return {"ok": False, "reasons": ["valeur invalide (vrai ou faux attendu)"]}
+        now = self.clock.now_ms()
+        old = self.experimental_actif()
+        self.db.kv_set(EX.CLE_REGLAGE, {"actif": actif, "depuis_ms": now, "par": actor}, now)
+        self.db.exec("INSERT INTO audit(ts,actor,action,ip,ok,details) VALUES(?,?,?,?,?,?)",
+                     (now, actor, "mode expérimental", "moteur", 1,
+                      json.dumps({"de": old, "vers": actif, "portee": "simulation, nouvelles entrées"}, ensure_ascii=False)))
+        self.last_decision_ms = 0
+        return {"ok": True, "actif": actif}
+
+    def _contexte_experimental(self, mode: str, held: dict[str, Any], meta: dict[str, Any], now: int,
+                               reactif: bool) -> Any:
+        """Contexte du mode expérimental pour ce cycle (None : désactivé, réel, ou en échec)."""
+        from .portfolio import experimental as EX
+
+        if mode != "simulation" or not self.experimental_actif():
+            return None
+        try:
+            if not reactif:      # mutualisation tenue à jour par petits lots (5 marchés par cycle)
+                self.mutualisation.maj(self.decider.strategies, self.candles, list(self.states), now)
+            exp = [mk for mk in held if (meta.get(mk) or {}).get("experimental")]
+            engage = sum((held[mk].qty * held[mk].avg_cost for mk in exp), ZERO)
+            return EX.ContexteExperimental(loi_pour=self.mutualisation.loi, engage=engage, positions=len(exp))
+        except Exception:  # noqa: BLE001 — en cas d'échec, aucune position expérimentale (jamais l'inverse)
+            log.exception("mode expérimental indisponible ce cycle")
+            return None
+
+    def _journaliser_experimental(self, mk: str, now: int, p: Any, intent_id: str | None) -> None:
+        from .portfolio import experimental as EX
+
+        e = p.details.get("experimental") or {}
+        j = list(self.db.kv_get(EX.CLE_JOURNAL, []) or [])
+        j.append({"ts": now, "marche": mk, "strategie": p.strategy, "montant_eur": str(p.amount_quote),
+                  "intent_id": intent_id, "stop": p.details.get("stop"),
+                  "proba_positive": e.get("proba_positive"), "esperance_posteriori": e.get("esperance_posteriori"),
+                  "n_cycles_marche": e.get("n_cycles_marche"),
+                  "refus_moteur_principal": (e.get("refus_moteur_principal") or [])[:3]})
+        self.db.kv_set(EX.CLE_JOURNAL, j[-2000:], now)
 
     def set_filters(self, names: Any, actor: str = "owner") -> dict[str, Any]:
         """Active (ou retire) des filtres des piliers pour les NOUVELLES entrées de la simulation. L'API ne transmet que
@@ -2364,9 +2444,12 @@ class Engine:
         held = self.held_positions(mode)
         meta = self._kv_get(f"position_meta_{mode}", {}, mode)
         returns = {m: df["close"].pct_change() for m, df in self.candles.items()}
-        # profil choisi par le propriétaire : SIMULATION seulement (le réel garde les paramètres d'origine)
-        profil = self.profile() if mode == "simulation" else None
+        # PATCH 25 : gestion AUTOMATIQUE du risque en simulation (profils supprimés) ; le réel garde les paramètres
+        # d'origine
+        profil = None
+        risque_auto = mode == "simulation"
         filtres = set(self.db.kv_get("filtres_actifs_simulation", []) or []) if mode == "simulation" else None
+        exp_ctx = self._contexte_experimental(mode, held, meta, now, reactif)   # PATCH 25 (None par défaut)
         scanner = []
         entrees: list[dict[str, Any]] = []
         rt_cost = float(2 * self.fee_taker)
@@ -2418,11 +2501,17 @@ class Engine:
                     committed = self._exposure(mode, px) + ex.pending_buy_quote()
                     t_mk = time.perf_counter()
                     dfs, serie = self._serie_decision(mk, df, now)   # PATCH 23 (refonte) : série de décision
+                    t_sig = time.perf_counter()
+                    if reactif:                                       # PATCH 25 : étapes mesurées séparément
+                        self._etapes["indicateurs"] = round((t_sig - t_mk) * 1000, 3)
                     props = self.decider.evaluate_entry(st.info, st, df, equity, cash, committed, held.get(mk), depth,
                                                         held_returns=held_rets, profil=profil, filtres=filtres,
                                                         seuil_t=seuil_t, dernier_achat=derniers_achats.get(mk),
-                                                        df_signal=dfs)
+                                                        df_signal=dfs, risque_auto=risque_auto,
+                                                        experimental=exp_ctx)
                     serie["duree_calcul_ms"] = round((time.perf_counter() - t_mk) * 1000, 2)
+                    if reactif:
+                        self._etapes["signal_et_decision"] = round((time.perf_counter() - t_sig) * 1000, 3)
                     dfd = dfs if dfs is not None else df
                     row["serie_decision"] = serie.get("serie")
                     pil = self._piliers(mk, df, rt_cost)
@@ -2504,7 +2593,8 @@ class Engine:
                 committed = self._exposure(mode, px) + ex.pending_buy_quote()
                 nouv = [q for q in self.decider.evaluate_entry(
                     info, st_, df_, equity, cash, committed, held.get(mk), depth_, held_returns=held_rets_, profil=profil,
-                    filtres=filtres, seuil_t=seuil_t, dernier_achat=derniers_achats.get(mk), df_signal=dfs_)
+                    filtres=filtres, seuil_t=seuil_t, dernier_achat=derniers_achats.get(mk), df_signal=dfs_,
+                    risque_auto=risque_auto, experimental=exp_ctx)
                     if q.strategy == p.strategy]
                 if not nouv or nouv[0].action != "acheter":
                     motifs = (nouv[0].reasons if nouv else []) + [f"classée {rang}e : trésorerie engagée par de meilleures "
@@ -2539,8 +2629,11 @@ class Engine:
                     continue
             # exposition RECALCULÉE depuis le journal (un achat rempli dans ce cycle y figure déjà) ;
             # l'exécuteur ajoute les achats encore en attente dans sa transaction
+            t_chk = time.perf_counter()
             chk = self._check(st, "buy", p.amount_quote, True, equity, cash,
                               self._exposure(mode, px) + p.amount_quote, mode)
+            if reactif:
+                self._etapes["controles_prealables"] = round((time.perf_counter() - t_chk) * 1000, 3)
             if mode == "real":
                 self._apply_auth(chk, auth)
                 if chk.authenticated_cash is not None:
@@ -2554,6 +2647,8 @@ class Engine:
             t_ordre = time.perf_counter()
             r = await ex.submit(req, cash)
             self.lat_ordre_ms.append((time.perf_counter() - t_ordre) * 1000)   # latence d'exécution (hors réseau marché)
+            if reactif:   # PATCH 25 : contrôle indépendant du Guardian + journal + exécution fictive
+                self._etapes["guardian_et_execution"] = round((time.perf_counter() - t_ordre) * 1000, 3)
             if reactif:
                 p.details["reevaluation_immediate"] = True
             self._record_decision(mode, p, r.accepted, p.reasons + r.reasons, False, r.intent_id)
@@ -2562,6 +2657,10 @@ class Engine:
                 self._achats_du_cycle = getattr(self, "_achats_du_cycle", 0) + 1
                 self._noter_entree(meta, mk, now, p, r.intent_id)
                 self._archiver_ouverture(mode, mk, now, p, r.intent_id)
+                if p.details.get("experimental") is not None and exp_ctx is not None:
+                    self._journaliser_experimental(mk, now, p, r.intent_id)
+                    exp_ctx.engage += p.amount_quote          # budget et nombre de positions de CE cycle
+                    exp_ctx.positions += 1
                 cash -= p.amount_quote
                 auth_spent += p.amount_quote
         self._kv_set(f"position_meta_{mode}", meta, mode)
@@ -2634,16 +2733,30 @@ class Engine:
             if ev.get("priorite", 1) >= 2 and (time.perf_counter() - t_debut) * 1000 >= budget:
                 break                                       # changements simples : budget atteint, suite à la seconde
             self._file_reactive.pop(mk, None)
+            t_demande = time.perf_counter()
             async with self._verrou_decision:
                 t0 = time.perf_counter()
                 if ev.get("_t0"):
                     self.lat_interne_ms.append((t0 - ev["_t0"]) * 1000)
+                # PATCH 25 : décomposition de la latence (réception, file d'attente, attente du cycle de décision,
+                # indicateurs, signal et décision, contrôles, Guardian et exécution fictive)
+                self._etapes = {"file_attente": round((t_demande - ev["_t0"]) * 1000, 3) if ev.get("_t0") else None,
+                                "attente_cycle_decision": round((t0 - t_demande) * 1000, 3)}
+                if ev.get("ts_echange_ms") and ev.get("recu_ms"):
+                    self._etapes["reception"] = max(0, int(ev["recu_ms"]) - int(ev["ts_echange_ms"]))
                 try:
                     res = await self._reevaluer(mk, ev)
                 except Exception as e:  # noqa: BLE001 — une réévaluation en échec n'arrête rien (cycle normal intact)
                     log.warning("réévaluation immédiate en échec", extra={"data": {"market": mk, "err": type(e).__name__}})
                     res = {"resultat": f"échec ({type(e).__name__})"}
                 duree = (time.perf_counter() - t0) * 1000
+                etapes = dict(self._etapes)
+                self._etapes = {}
+                if isinstance(res, dict):
+                    res["etapes_ms"] = etapes
+                for k_, v_ in etapes.items():
+                    if isinstance(v_, (int, float)):
+                        self.lat_etapes_ms.setdefault(k_, deque(maxlen=2000)).append(float(v_))
             self.lat_evaluation_ms.append(duree)
             self.evaluations_reactives += 1
             st = self.reacteur.marches.get(mk)
@@ -2738,7 +2851,9 @@ class Engine:
                     "p99": round(p99, 2) if p99 is not None else None, "max": round(max(v), 2) if v else None}
         now = self.clock.now_ms()
         self.manquees.mettre_a_jour({mk: e.px for mk, e in self.reacteur.marches.items() if e.px}, now)
-        self.db.kv_set("opportunites_manquees", {"ts": now, **self.manquees.resume()}, now)
+        dep = self.db.kv_get("nouveau_depart") or {}
+        depart_ms = int(dep["ts_ms"]) if isinstance(dep, dict) and dep.get("ts_ms") else None
+        self.db.kv_set("opportunites_manquees", {"ts": now, **self.manquees.resume(depart_ms)}, now)
         self.db.kv_set("opportunites_manquees_etat", self.manquees.etat(), now)
         self.db.kv_set("reactivite", {
             "ts": self.clock.now_ms(), "mode": self.reactivite, "transactions_recues": self.reacteur.transactions,
@@ -2746,6 +2861,7 @@ class Engine:
             "en_attente": len(self._file_reactive),
             "latence_interne_ms": stats(self.lat_interne_ms), "duree_evaluation_ms": stats(self.lat_evaluation_ms),
             "latence_reseau_ms": stats(self.lat_reseau_ms), "latence_ordre_ms": stats(self.lat_ordre_ms),
+            "etapes_ms": {k: stats(v) for k, v in self.lat_etapes_ms.items()},
             "objectifs": {"latence_interne_mediane_ms": 250, "latence_interne_p95_ms": 1000},
             "journal": list(self._journal_reactif)[-50:]}, self.clock.now_ms())
 
@@ -2928,11 +3044,15 @@ class Engine:
         """Explication du cycle (backend/analyse/explication.py) + piliers détaillés, publiés pour l'API. Ne lève jamais."""
         try:
             from .analyse.explication import build
+            from .portfolio import risque_auto as RA
 
-            prof = self.profile() if mode == "simulation" else P.get(P.DEFAULT)
-            exp = build(now_ms=now, mode=mode, etat=self.guardian.state.value, profil={"nom": prof.nom,
-                        "libelle": prof.libelle, "portee": "simulation" if mode == "simulation" else
-                        "réel : paramètres d'origine"}, scanner=scanner, entrees=entrees,
+            prof = P.get(P.DEFAULT)
+            k_min = RA.K_MIN if mode == "simulation" else float(prof.incertitude_k)
+            exp = build(now_ms=now, mode=mode, etat=self.guardian.state.value, profil={
+                        "nom": RA.NOM if mode == "simulation" else prof.nom,
+                        "libelle": RA.LIBELLE if mode == "simulation" else prof.libelle,
+                        "portee": "simulation" if mode == "simulation" else "réel : paramètres d'origine"},
+                        scanner=scanner, entrees=entrees,
                         sorties=self._exits.get(mode, []), equity=float(equity),
                         exposition=float(self._exposure(mode, px)), n_positions=len(self.held_positions(mode)),
                         filtres=sorted(self.db.kv_get("filtres_actifs_simulation", []) or []) if mode == "simulation"
@@ -2944,11 +3064,12 @@ class Engine:
             n_hyp = max(1, len(self.decider.strategies) * len(self.states))
             corrige = float(seuil_tests_multiples(n_hyp))
             exp["seuil_statistique"] = {
-                "k_profil": float(prof.incertitude_k), "seuil_corrige": round(corrige, 3),
-                "effectif": round(max(float(prof.incertitude_k), corrige), 3), "hypotheses": n_hyp,
+                "k_profil": k_min, "seuil_corrige": round(corrige, 3),
+                "effectif": round(max(k_min, corrige), 3), "hypotheses": n_hyp,
                 "strategies": len(self.decider.strategies), "marches_surveilles": len(self.states),
-                "note": "seuil t effectif = max(k du profil, seuil corrigé des tests multiples sur stratégies × marchés "
-                        "surveillés, α = 10 %) ; le profil règle la taille et le risque, jamais l'exigence statistique"}
+                "note": "seuil t effectif = max(2, seuil corrigé des tests multiples sur stratégies × marchés "
+                        "surveillés, α = 10 %) ; la gestion automatique du risque règle la taille, jamais l'exigence "
+                        "statistique"}
             self.db.kv_set("robot_explication", exp, now)
             if mode == "simulation":
                 self._suivre_refus(now, entrees)
@@ -3554,7 +3675,9 @@ async def main() -> None:  # pragma: no cover - point d'entrée de production
         asyncio.create_task(stream.run_forever())  # noqa: RUF006
     if os.environ.get("NELYQOR_WS_FEED", "1") != "0" and eng.official_endpoints():
         # carnet public horodaté (phase 8) : seulement contre l'API OFFICIELLE (jamais un faux service de test)
-        eng.ws_feed = PublicBookFeed(s.bitvavo_ws_url, public.book, eng.clock.now_ms)
+        from .market_data.ws_feed import FeedConfig, marches_ws
+        eng.ws_feed = PublicBookFeed(s.bitvavo_ws_url, public.book, eng.clock.now_ms,
+                                     FeedConfig(max_markets=marches_ws(os.environ.get("NELYQOR_WS_MARCHES"))))
         eng.ws_feed.clock_skew_ms = eng.clock_skew_ms
         try:
             await eng.refresh_markets()

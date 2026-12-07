@@ -130,7 +130,7 @@ def _tia_engine(tmp_path, profil="agressif", carnet: dict[str, str] | None = Non
 async def test_bout_en_bout_tia_100_euros_achat_stop_baisse_vente_frais(tmp_path):
     eng, db, clock, df = _tia_engine(tmp_path)
     await eng.step()
-    assert eng.profile().nom == "agressif"
+    assert eng.profile() is None          # PATCH 25 : gestion automatique du risque (commande de profil refusée)
     intent = db.one("SELECT * FROM intents WHERE side='buy'")
     assert intent is not None, [dict(r) for r in db.q("SELECT reasons FROM decisions LIMIT 3")]
     if intent["status"] == "new":  # achat limité au repos : le marché vient à lui
@@ -197,7 +197,9 @@ async def test_changement_de_profil_repete_sans_saturation_et_stop_prioritaire(t
     # arrêt d'urgence traité en PREMIER ; seule la DERNIÈRE demande de profil est appliquée
     assert json.loads(db.one("SELECT result FROM control_commands WHERE id='stop'")["result"])["ok"]
     assert eng.guardian.state.name == "PAUSE" and eng.guardian.entries_blocked_mem  # entrées bloquées
-    assert eng.profile().nom == "dynamique"
+    assert eng.profile() is None          # PATCH 25 : profils supprimés, la dernière demande est refusée sans effet
+    der = json.loads(db.one("SELECT result FROM control_commands WHERE id='p6'")["result"])
+    assert not der["ok"] and "supprimés" in der["reasons"][0]
     rempl = [json.loads(r["result"]) for r in db.q("SELECT result FROM control_commands WHERE id LIKE 'p%' AND "
                                                     "id != 'p6'")]
     assert rempl and all(not r["ok"] and "remplacée" in r["reasons"][0] for r in rempl)
