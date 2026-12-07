@@ -1360,7 +1360,7 @@ const views = {
       ${e ? `<div class="row"><span>État</span>${statePill(e.etat)}</div>
       <div class="row"><span>Dernière analyse</span><span>${esc(relTime(h.derniere_analyse_ms))}</span></div>
       <div class="row"><span>Prochaine analyse</span><span>${h.prochaine_analyse_ms ? `vers ${new Date(h.prochaine_analyse_ms).toLocaleTimeString("fr-FR", { timeZone: "Europe/Paris", hour: "2-digit", minute: "2-digit" })}` : "non déterminable"}</span></div>
-      <div class="row"><span>Prochaine bougie horaire</span><span>${h.prochaine_bougie_ms ? new Date(h.prochaine_bougie_ms).toLocaleTimeString("fr-FR", { timeZone: "Europe/Paris", hour: "2-digit", minute: "2-digit" }) : "—"}</span></div>
+      <div class="row"><span>${esc(h.prochaine_bougie_libelle || "Prochaine bougie horaire")}</span><span>${h.prochaine_bougie_ms ? new Date(h.prochaine_bougie_ms).toLocaleTimeString("fr-FR", { timeZone: "Europe/Paris", hour: "2-digit", minute: "2-digit" }) : "—"}</span></div>
       <p class="reason">${esc(h.prochaine_analyse_note || "")} ; ${esc(h.prochaine_bougie_note || "")}.</p>
       <h3>Pourquoi</h3><ul class="why" id="pourquoi">${(e.pourquoi || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : `<p class="mute">Aucun cycle publié pour l'instant : le moteur n'a pas encore analysé les marchés.</p>`}</div>
 

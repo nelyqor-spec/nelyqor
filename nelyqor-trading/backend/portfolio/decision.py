@@ -234,6 +234,9 @@ def rang_opportunite(p: Proposal) -> tuple[float, float]:
     return (float(p.edge), float(t) if t is not None else float("-inf"))
 
 
+BARRES_SIGNAL = 1500
+
+
 class DecisionEngine:
     def __init__(self, strategies: list[Strategy], limits: HardLimits, fee_taker: Decimal, fee_maker: Decimal,
                  risk_weights: dict[str, float] | None = None, uncertainty_k: float = 2.0) -> None:
@@ -243,12 +246,26 @@ class DecisionEngine:
         self.risk_weights = risk_weights
         self.k = uncertainty_k
         self._cycles: dict[tuple[str, str, int, float], list[dict[str, Any]]] = {}   # PATCH 15 : 1 calcul par bougie
+        # PATCH 23 (refonte) : signaux de la série de DÉCISION, recalculés seulement quand elle change (nouvelle bougie)
+        self._signaux: dict[tuple[str, str], tuple[tuple[int, int, float], Any]] = {}
+
+    def signaux(self, marche: str, s: Strategy, df: pd.DataFrame) -> Any:
+        """Signaux de `s` sur `df`, mis en cache tant que la série ne change pas (même dernière bougie, même longueur,
+        même clôture) : la décision à la minute ne recalcule rien entre deux bougies courtes."""
+        cle = (int(df.index[-1]) if len(df.index) else 0, len(df), float(df["close"].iloc[-1]) if len(df) else 0.0)
+        c = self._signaux.get((marche, s.name))
+        if c is not None and c[0] == cle:
+            return c[1]
+        sig = s.signals(df)
+        self._signaux[(marche, s.name)] = (cle, sig)
+        return sig
 
     def evaluate_entry(self, m: MarketInfo, st: MarketState, df: pd.DataFrame, equity: Decimal,
                        available: Decimal, exposure: Decimal, held: HeldPosition | None,
                        depth_quote: Decimal, held_returns: dict[str, Any] | None = None,
                        profil: Profil | None = None, filtres: set[str] | None = None,
-                       seuil_t: float | None = None, dernier_achat: dict[str, Any] | None = None) -> list[Proposal]:
+                       seuil_t: float | None = None, dernier_achat: dict[str, Any] | None = None,
+                       df_signal: pd.DataFrame | None = None) -> list[Proposal]:
         """`profil` (simulation seulement) : sélectivité et taille des NOUVELLES entrées (backend/portfolio/profils.py).
         None = paramètres d'origine (identiques au profil « equilibre »). Les sorties ne dépendent jamais du profil.
         `filtres` (simulation seulement) : filtres des piliers VALIDÉS par le laboratoire et activés par le propriétaire ;
@@ -256,7 +273,12 @@ class DecisionEngine:
         PATCH 15 : espérance estimée sur le CYCLE COMPLET réellement exécuté (backend/strategies/cycle.py : entrée,
         stop, invalidation, durée maximale, renouvellement, coûts) ; seuil statistique = max(profil, `seuil_t` corrigé
         des tests multiples du cycle de décision). Aucun profil ne peut abaisser ce seuil : le profil ne règle que la
-        taille et la prise de risque dans les bornes."""
+        taille et la prise de risque dans les bornes.
+        PATCH 23 (refonte) — `df_signal` : série horaire GLISSANTE se terminant à la dernière bougie courte clôturée
+        (backend/market_data/glissantes.py). Le SIGNAL, le prix, l'ATR, le stop et le régime y sont lus : la décision
+        ne dépend plus de la clôture de l'heure pleine. La GARDE statistique (cycles complets passés, espérance, t ≥
+        seuil corrigé) reste estimée sur l'historique horaire clôturé (`df`, 3000 bougies), inchangée. None = ancien
+        comportement (tout sur `df`)."""
         from ..strategies.cycle import Regles, estimer, simuler
         from ..strategies.cycle import horizon as horizon_de
 
@@ -264,8 +286,12 @@ class DecisionEngine:
         k = max(profil.incertitude_k if profil is not None else self.k, seuil_t or 0.0)
         if len(df) < 250:
             return [Proposal(m.market, "attendre", "-", reasons=["historique insuffisant (<250 bougies)"])]
-        c = df["close"].to_numpy(dtype=float)
-        reg = classify_regime(df)[-1]
+        # PATCH 23 (refonte) : signal lu sur les BARRES_SIGNAL dernières bougies de la série glissante (fenêtres les plus
+        # longues des stratégies actives : moyenne exponentielle 200, quantiles glissants 1000 -> valeur de la dernière
+        # bougie identique à celle calculée sur 3000 bougies, pour 2 fois moins de calcul)
+        dfs = df_signal.iloc[-BARRES_SIGNAL:] if df_signal is not None and len(df_signal) >= 250 else df
+        c = dfs["close"].to_numpy(dtype=float)
+        reg = classify_regime(dfs)[-1]
         daily_vol = float(np.nanstd(np.diff(np.log(c[-24 * 14:]))) * np.sqrt(24))
         rets = df["close"].pct_change()
         corr_factor, corr_max = correlation_haircut(rets, held_returns)
@@ -276,14 +302,16 @@ class DecisionEngine:
         # l'achat et à la vente, demi-écart ET glissement à CHAQUE ordre (avant : un seul demi-écart, aucun glissement)
         rt_cost = cout_aller_retour(regles)
         for s in self.strategies:
-            sig = s.signals(df)
+            sig = self.signaux(m.market, s, dfs)
             if not sig.entry[-1]:
                 continue
+            sig_h = sig if dfs is df else None   # signaux de l'historique horaire, calculés seulement si nécessaires
             cle = (m.market, s.name, int(df.index[-1]) if len(df.index) else 0, round(float(spread_frac), 5))
             cycles = self._cycles.get(cle)
             if cycles is None:
                 # cycles TERMINÉS du passé (le signal en cours est exclu : son issue est inconnue)
-                cycles = simuler(df, sig, regles, fin=len(df) - 1)
+                sig_h = sig_h if sig_h is not None else s.signals(df)
+                cycles = simuler(df, sig_h, regles, fin=len(df) - 1)
                 self._cycles = {kk: vv for kk, vv in self._cycles.items() if kk[:2] != cle[:2]}
                 self._cycles[cle] = cycles
             net = np.asarray([x["net"] for x in cycles], dtype=float)   # coûts complets déjà déduits
@@ -318,11 +346,11 @@ class DecisionEngine:
             ts_achat = ((dernier_achat or {}).get("par_strategie") or {}).get(s.name)
             if ts_achat is None and dernier_achat and dernier_achat.get("strategie") == s.name:
                 ts_achat = dernier_achat.get("ts")        # format PATCH 15 (une seule stratégie mémorisée)
-            if ts_achat is not None and len(df.index):
+            if ts_achat is not None and len(dfs.index):
                 # PATCH 15 — renouvellement : la persistance du signal qui a déclenché le dernier achat ne suffit pas ;
                 # il faut que la configuration soit redevenue FAUSSE sur une bougie clôturée après cet achat (aucun délai
                 # arbitraire : un nouveau signal indépendant peut être pris immédiatement)
-                apres = np.asarray(df.index, dtype="int64") + 3_600_000 > int(ts_achat or 0)
+                apres = np.asarray(dfs.index, dtype="int64") + 3_600_000 > int(ts_achat or 0)
                 if not bool((~sig.entry[apres]).any()):
                     p.reasons.append("configuration non renouvelée depuis le dernier achat de cette stratégie : rachat refusé")
                     out.append(p)
@@ -357,7 +385,7 @@ class DecisionEngine:
             if filtres:
                 from ..analyse.filtres import refus
 
-                bloques = refus(filtres, df, sig, regles)
+                bloques = refus(filtres, dfs, sig, regles)
                 if bloques:
                     p.reasons.append(f"filtre validé {', '.join(bloques)} : entrée refusée")
                     out.append(p)
@@ -388,7 +416,7 @@ class DecisionEngine:
                 p.reasons.append("l'objectif log-croissance/CVaR préfère rester en euros (J(f) <= 0)")
                 out.append(p)
                 continue
-            atr_v = float(ind.atr(df["high"].to_numpy(float), df["low"].to_numpy(float), c)[-1])
+            atr_v = float(ind.atr(dfs["high"].to_numpy(float), dfs["low"].to_numpy(float), c)[-1])
             stress = D(str(min(0.5, 3 * atr_v / c[-1] + 0.1)))
             # PATCH 6 : le stop visé est connu AVANT le dimensionnement -> montant minimal permettant de le poser
             stop_vise = float(c[-1] - 2.5 * atr_v)
@@ -440,7 +468,8 @@ class DecisionEngine:
                 out.append(p)
                 continue
             # Comparaison systématique : marché / limité / attendre / rester en euros (espérances nettes historiques)
-            acts = compare_entry(df, sig, replace(regles, frais_maker=float(self.fee_maker)), fin=len(df) - 1)
+            sig_h = sig_h if sig_h is not None else s.signals(df)
+            acts = compare_entry(df, sig_h, replace(regles, frais_maker=float(self.fee_maker)), fin=len(df) - 1)
             # PATCH 4 : coefficient de prudence du comparateur = celui du profil (taille pleine : k ; taille réduite :
             # seuil t_min_reduit) ; profil None (réel) : 2, inchangé
             k_cmp = k   # PATCH 15 : même exigence que l'entrée
@@ -476,7 +505,9 @@ class DecisionEngine:
         return out
 
     def evaluate_exit(self, m: MarketInfo, st: MarketState, df: pd.DataFrame, pos: HeldPosition,
-                      min_hold_bars: int = 3) -> Proposal:
+                      min_hold_bars: int = 3, df_signal: pd.DataFrame | None = None) -> Proposal:
+        """PATCH 23 (refonte) : `df_signal` (série glissante) permet de lire l'invalidation de la thèse dès la clôture
+        d'une bougie courte, sans attendre l'heure pleine. Stops et durée maximale inchangés."""
         strat = next((s for s in self.strategies if s.name == pos.strategy), None)
         price = st.best_bid or st.last_price
         if price is None:
@@ -488,7 +519,8 @@ class DecisionEngine:
             return Proposal(m.market, "vendre", pos.strategy, amount_base=m.round_amount(pos.qty),
                             reasons=[f"stop atteint ({pos.stop})"])
         if strat is not None and pos.bars_held >= min_hold_bars:
-            sig = strat.signals(df)
+            dfs = df_signal.iloc[-BARRES_SIGNAL:] if df_signal is not None and len(df_signal) >= 250 else df
+            sig = self.signaux(m.market, strat, dfs)
             if sig.exit[-1]:
                 return Proposal(m.market, "vendre", pos.strategy, amount_base=m.round_amount(pos.qty),
                                 reasons=["invalidation de la thèse"])

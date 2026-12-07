@@ -42,6 +42,7 @@ from .execution.protection import ProtectionManager
 from .execution.simulator import SimulatedExchange
 from .features import indicators as ind
 from .guardian.guardian import Guardian, IntentCheck, State
+from .market_data import glissantes as GL
 from .market_data.bitvavo_rest import BitvavoError, BitvavoREST
 from .market_data.models import Candle, MarketInfo
 from .market_data.universe import (
@@ -118,6 +119,9 @@ def selection_rafraichissement(stale: list[str], deja: set[str]) -> list[str]:
     garde = set(charges) | set(nouveaux)
     return [m for m in stale if m in garde]
 BACKFILL_LIMIT = 1440
+# PATCH 23 (refonte) : requêtes de bougies 5 min au plus par cycle de décision (171 marchés suivis -> toutes relues en
+# deux cycles au pire ; une requête Bitvavo de bougies pèse 1 sur 1000 par minute)
+RAFRAICHIR_COURTES_MAX = 120
 COMMAND_TTL_MS = 10 * 60_000  # une commande non traitée en 10 min expire (sauf pause / arrêt d'urgence)
 ALWAYS_VALID_COMMANDS = {"pause", "emergency_stop"}
 COALESCED_COMMANDS = {"set_profile", "set_filters"}  # réglages : seule la dernière demande en attente est appliquée
@@ -232,6 +236,12 @@ class Engine:
         self.markets: dict[str, MarketInfo] = {}
         self.states: dict[str, MarketState] = {}
         self.candles: dict[str, pd.DataFrame] = {}
+        # PATCH 23 (refonte) : bougies courtes CLÔTURÉES par marché (mémoire seule) -> séries horaires glissantes
+        self.cadence = settings.cadence_decision if settings.cadence_decision in ("glissante", "horaire") else "glissante"
+        self.courts: dict[str, GL.TamponCourt] = {}
+        self._series: dict[str, tuple[tuple[int, int, int], pd.DataFrame | None, dict[str, Any]]] = {}
+        self.requetes_courtes = 0
+        self.erreurs_courtes = 0
         sim = self.params["simulation"]
         self.fee_taker, self.fee_maker = D(sim["fee_taker"]), D(sim["fee_maker"])
         self.strategies = build_strategies(self.params)
@@ -688,6 +698,67 @@ class Engine:
             # erreur serveur, limite de requêtes) sur TOUS les marchés demandés fait encore échouer le cycle, comme avant.
             if derniere is not None and len(echecs) == len(markets) and erreur_generale(derniere):
                 raise derniere
+
+    async def refresh_courtes(self, markets: list[str], maximum: int = RAFRAICHIR_COURTES_MAX) -> None:
+        """PATCH 23 (refonte) — bougies 5 min CLÔTURÉES des marchés suivis : 1 requête complète au premier chargement
+        (1440 bougies, 120 h), puis seulement les bougies manquantes (+ 2 pour une éventuelle révision par la source).
+        Au plus `maximum` requêtes par cycle (positions détenues d'abord, puis volume). Un échec ne bloque rien : le
+        marché garde sa série précédente et, si elle devient trop ancienne, la décision revient aux bougies horaires."""
+        now = self.clock.now_ms()
+        n = 0
+        for m in markets:
+            if n >= maximum:
+                break
+            t = self.courts.get(m)
+            if t is not None and not t.a_relire(now):
+                continue
+            if self.clock.now_ms() - getattr(self, "_cmd_last_ms", 0) >= COMMANDS_DURING_LONG_WORK_MS:
+                await self._safe_commands()
+            await self._prix_pendant_long_travail()
+            limite = GL.CAPACITE if t is None else min(GL.CAPACITE, t.manquantes(now) + 2)
+            n += 1
+            self.requetes_courtes += 1
+            try:
+                rows = await self.rest.candles(m, GL.INTERVALLE, limit=limite)
+            except Exception as e:  # noqa: BLE001
+                self.erreurs_courtes += 1
+                log.warning("bougies 5 min non relues (décision sur la série précédente ou horaire)",
+                            extra={"data": {"market": m, "err": type(e).__name__}})
+                continue
+            if t is None:
+                t = self.courts[m] = GL.TamponCourt()
+            t.integrer(rows, self.clock.now_ms())
+
+    def _serie_decision(self, mk: str, df: pd.DataFrame, now: int) -> tuple[pd.DataFrame | None, dict[str, Any]]:
+        """Série de DÉCISION du marché : série horaire glissante à jour, ou None (bougies horaires seules) avec la
+        raison. Jamais de bougie en formation ; une série courte en retard de plus de 2 pas n'est pas utilisée."""
+        info: dict[str, Any] = {"cadence": self.cadence, "bougie_horaire_fin_ms": int(df.index[-1]) + INTERVAL_MS}
+        if self.cadence != "glissante":
+            info["serie"] = "horaire"
+            return None, info
+        t = self.courts.get(mk)
+        fin = t.fin_ms() if t is not None else None
+        if t is None or fin is None:
+            info.update(serie="horaire", repli="bougies 5 min pas encore chargées")
+            return None, info
+        info["ancrage_ms"] = fin
+        if fin + 2 * GL.PAS_MS <= now:
+            info.update(serie="horaire", repli=f"bougies 5 min en retard ({(now - fin) // 1000} s)")
+            return None, info
+        # série et horizons recalculés seulement quand une bougie (5 min ou horaire) change : entre deux, la décision à
+        # la minute relit la même série en mémoire (aucun recalcul, aucune requête)
+        cle = (fin, int(df.index[-1]), len(df))
+        cache = self._series.get(mk)
+        if cache is None or cache[0] != cle:
+            court = t.frame()
+            cache = (cle, GL.serie_glissante(df, court), GL.horizons(court))
+            self._series[mk] = cache
+        dfs = cache[1]
+        if dfs is None:
+            info.update(serie="horaire", repli="historique 5 min trop court")
+            return None, info
+        info.update(serie="glissante", horizons=cache[2])
+        return dfs, info
 
     async def refresh_fees(self) -> None:
         """Frais réels du compte (palier) : remplacent les hypothèses de configuration pour le RÉEL."""
@@ -2062,7 +2133,8 @@ class Engine:
         st, df = self.states.get(mk), self.candles.get(mk)
         pm = self.protect[mode]
         if st is not None:
-            p = self.decider.evaluate_exit(st.info, st, df, h) if df is not None else None
+            dfs, _ = self._serie_decision(mk, df, self.clock.now_ms()) if df is not None else (None, {})
+            p = self.decider.evaluate_exit(st.info, st, df, h, df_signal=dfs) if df is not None else None
             hz = self._horizon_de(meta.get(mk, {}), h.strategy)
             if hz is not None and p is not None and p.action != "vendre":
                 # PATCH 15 : position ouverte par une stratégie d'horizon -> invalidation et durée maximale comptées
@@ -2219,6 +2291,9 @@ class Engine:
         candidats: list[dict[str, Any]] = []
         analyse_echec: dict[str, str] = {}
         for mk, st in self.states.items():
+            # PATCH 23 (refonte) : la boucle asyncio reprend la main entre deux marchés (flux WebSocket, surveillance à la
+            # seconde, vigie) : à chaque bougie 5 min, tous les marchés sont réévalués sans bloquer plusieurs secondes
+            await asyncio.sleep(0)
             el = check_eligibility(st, self.limits, now, self.s.quote_currency, self.clock_skew_ms)
             ws = self.ws_feed.status(mk, st.best_bid, st.best_ask, now) if self.ws_feed is not None else None
             if ws in WS_BLOCKING:  # carnet WS désynchronisé, incohérent avec le REST, ou échange en retard (phase 8)
@@ -2246,9 +2321,15 @@ class Engine:
                     # exposition ENGAGÉE pour le dimensionnement : positions du journal + achats encore en attente
                     # (phase 6 ; l'exécuteur refait ce calcul de façon atomique au contrôle)
                     committed = self._exposure(mode, px) + ex.pending_buy_quote()
+                    t_mk = time.perf_counter()
+                    dfs, serie = self._serie_decision(mk, df, now)   # PATCH 23 (refonte) : série de décision
                     props = self.decider.evaluate_entry(st.info, st, df, equity, cash, committed, held.get(mk), depth,
                                                         held_returns=held_rets, profil=profil, filtres=filtres,
-                                                        seuil_t=seuil_t, dernier_achat=derniers_achats.get(mk))
+                                                        seuil_t=seuil_t, dernier_achat=derniers_achats.get(mk),
+                                                        df_signal=dfs)
+                    serie["duree_calcul_ms"] = round((time.perf_counter() - t_mk) * 1000, 2)
+                    dfd = dfs if dfs is not None else df
+                    row["serie_decision"] = serie.get("serie")
                     pil = self._piliers(mk, df, rt_cost)
                     if pil.get("disponible"):
                         row["piliers"] = {k: pil[k]["lecture"] for k in ("technique", "statistique", "historique")}
@@ -2262,10 +2343,16 @@ class Engine:
                                "reasons": list(p.reasons), "risk": p.risk, "edge": p.edge, "confidence": p.confidence,
                                "objectifs": p.details.get("objectifs"),
                                # PATCH 23 : contexte CONNU à la décision, pour le suivi expérimental des refus
-                               "bougie_ms": int(df.index[-1]), "prix_achat": float(st.best_ask or 0) or None,
+                               "bougie_ms": int(dfd.index[-1]), "prix_achat": float(st.best_ask or 0) or None,
                                "prix_vente": float(st.best_bid or 0) or None,
                                "indicateurs": {k: v for k, v in p.details.items()
-                                               if isinstance(v, (int, float, str)) or v is None}}
+                                               if isinstance(v, (int, float, str)) or v is None},
+                               # PATCH 23 (refonte) : journal de décision (heure exacte, horizons, âge des données)
+                               "decision_ms": now, "serie": serie,
+                               "age_donnees_s": round((now - int(serie.get("ancrage_ms") or
+                                                                 serie["bougie_horaire_fin_ms"])) / 1000, 1)}
+                        p.details["serie_decision"] = {k: v for k, v in serie.items() if k != "horizons"}
+                        p.details["horizons_courts"] = serie.get("horizons")
                         entrees.append(ent)
                         if p.action != "acheter":
                             if p.strategy != "-":
@@ -2276,7 +2363,7 @@ class Engine:
                         # PATCH 16 (P0) : aucun ordre ici. Toutes les opportunités du cycle sont d'abord évaluées, puis
                         # CLASSÉES (ci-dessous) : la trésorerie va aux meilleures, plus à l'ordre alphabétique de la cote.
                         candidats.append({"market": mk, "st": st, "p": p, "ent": ent, "cash_eval": cash,
-                                          "args": (st.info, st, df, depth, held_rets)})
+                                          "args": (st.info, st, df, depth, held_rets, dfs)})
                 except Exception as e:  # noqa: BLE001
                     # PATCH 18 (P0) : une analyse en échec sur UN marché (donnée dégénérée, calcul impossible) annulait tout
                     # le cycle de décision : aucun achat sur aucun marché. Ce marché est refusé, motif publié ; les autres
@@ -2318,11 +2405,12 @@ class Engine:
             ent["rang"] = rang
             if cash < c["cash_eval"]:
                 # trésorerie déjà engagée par une opportunité mieux classée : montant RECALCULÉ sur ce qui reste
-                info, st_, df_, depth_, held_rets_ = c["args"]
+                info, st_, df_, depth_, held_rets_, dfs_ = c["args"]
                 committed = self._exposure(mode, px) + ex.pending_buy_quote()
                 nouv = [q for q in self.decider.evaluate_entry(
                     info, st_, df_, equity, cash, committed, held.get(mk), depth_, held_returns=held_rets_, profil=profil,
-                    filtres=filtres, seuil_t=seuil_t, dernier_achat=derniers_achats.get(mk)) if q.strategy == p.strategy]
+                    filtres=filtres, seuil_t=seuil_t, dernier_achat=derniers_achats.get(mk), df_signal=dfs_)
+                    if q.strategy == p.strategy]
                 if not nouv or nouv[0].action != "acheter":
                     motifs = (nouv[0].reasons if nouv else []) + [f"classée {rang}e : trésorerie engagée par de meilleures "
                                                               "opportunités de ce cycle"]
@@ -2378,6 +2466,7 @@ class Engine:
                 cash -= p.amount_quote
                 auth_spent += p.amount_quote
         self._kv_set(f"position_meta_{mode}", meta, mode)
+        self._journal_cadence(mode, now, entrees, scanner)
         self.db.kv_set("scanner", {"ts": now, "rows": scanner}, now)
         self.erreurs_isolees["analyse"] = analyse_echec
         self.cycles_decision += 1
@@ -2385,6 +2474,40 @@ class Engine:
         self.duree_decide_ms = int((time.monotonic() - t_decide) * 1000)
         self.last_decision_ms = now
         self._publish_explanation(mode, now, scanner, entrees, equity, px)
+
+    def _journal_cadence(self, mode: str, now: int, entrees: list[dict[str, Any]], scanner: list[dict[str, Any]]) -> None:
+        """PATCH 23 (refonte) — PREUVE de la cadence : à chaque cycle, minute de la décision, série utilisée (glissante
+        ou horaire), signaux évalués, achats acceptés, avec répartition par minute de l'heure (0 à 59). Un moteur
+        synchronisé sur l'heure pleine n'aurait de signaux nouveaux et d'achats qu'à la minute 0–2 ; ici chaque minute
+        où une bougie 5 min se clôture peut porter une décision. Borné (200 dernières décisions détaillées)."""
+        cle = f"journal_cadence_{mode}"
+        j = self.db.kv_get(cle) or {}
+        j.setdefault("debut_ms", now)
+        minute = int(now // 60_000 % 60)
+        par_min = j.setdefault("cycles_par_minute", [0] * 60)
+        par_min[minute] += 1
+        signaux = [e for e in entrees if e.get("strategy") not in (None, "-")]
+        sig_min = j.setdefault("signaux_par_minute", [0] * 60)
+        sig_min[minute] += len(signaux)
+        ach_min = j.setdefault("achats_par_minute", [0] * 60)
+        achats = [e for e in entrees if e.get("accepted")]
+        ach_min[minute] += len(achats)
+        series = [r.get("serie_decision") for r in scanner if r.get("serie_decision")]
+        j["dernier_cycle"] = {"ts": now, "minute": minute, "cadence": self.cadence,
+                              "marches_series_glissantes": series.count("glissante"),
+                              "marches_series_horaires": series.count("horaire"),
+                              "signaux": len(signaux), "achats": len(achats),
+                              "requetes_5m_cumul": self.requetes_courtes, "erreurs_5m_cumul": self.erreurs_courtes}
+        det = j.setdefault("decisions", [])
+        for e in signaux:
+            sr = e.get("serie") or {}
+            det.append({"ts": now, "marche": e["market"], "strategie": e["strategy"], "action": e["action"],
+                        "acceptee": bool(e.get("accepted")), "prix_achat": e.get("prix_achat"),
+                        "serie": sr.get("serie"), "ancrage_ms": sr.get("ancrage_ms"), "repli": sr.get("repli"),
+                        "horizons": sr.get("horizons"), "age_donnees_s": e.get("age_donnees_s"),
+                        "duree_calcul_ms": sr.get("duree_calcul_ms"), "raisons": list(e.get("reasons") or [])[-3:]})
+        j["decisions"] = det[-200:]
+        self.db.kv_set(cle, j, now)
 
     # ------------------------------------------------------------ PATCH 15 : horizons intégrés (observation)
     def _obs(self) -> Any:
@@ -2521,7 +2644,8 @@ class Engine:
                         sorties=self._exits.get(mode, []), equity=float(equity),
                         exposition=float(self._exposure(mode, px)), n_positions=len(self.held_positions(mode)),
                         filtres=sorted(self.db.kv_get("filtres_actifs_simulation", []) or []) if mode == "simulation"
-                        else [], decision_every_ms=60_000, suspendu=self.writes_suspended)
+                        else [], decision_every_ms=60_000, suspendu=self.writes_suspended,
+                        cadence=self.cadence, pas_ms=GL.PAS_MS)
             # PATCH 23 : seuil statistique EFFECTIF = max(k du profil, seuil corrigé des tests multiples). Le k du profil
             # (1 en agressif) ne l'abaisse jamais : avec des centaines de marchés, c'est le seuil corrigé qui s'applique.
             from .strategies.cycle import seuil_tests_multiples
@@ -3057,6 +3181,10 @@ class Engine:
                      int(self.candles[m].index[-1]) + 2 * INTERVAL_MS <= now]
             if stale:
                 await self.refresh_candles(selection_rafraichissement(stale, self._backfilled))
+            if self.cadence == "glissante":
+                # PATCH 23 (refonte) : bougies 5 min clôturées des marchés dont l'historique horaire est chargé ; la
+                # décision qui suit lit la série glissante la plus récente (plus d'attente de l'heure pleine)
+                await self.refresh_courtes([m for m in wanted if m in self.candles])
             for ex in self.execs():
                 await self.manage_positions(ex)
             self._achats_du_cycle = 0

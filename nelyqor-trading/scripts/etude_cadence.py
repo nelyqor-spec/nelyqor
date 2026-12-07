@@ -301,7 +301,8 @@ def etudier(donnees: dict[str, pd.DataFrame], strategies: list[Any]) -> dict[str
     return {"configurations": out, "multi_horizons_retenue_sur_la_periode_de_choix": retenue,
             "multi_horizons_retenue_positive_au_choix": bool(retenue and bb(out[retenue]["periode_choix"]) > 0),
             "couverture": couverture, "cout_evaluation_marche_ms": round(cout_ms, 2),
-            "jours": {"choix": round(jours_c, 1), "jugement": round(jours_j, 1)}}
+            # jours-marché CUMULÉS (somme sur les marchés) : base de « par_jour » (transactions par marché et par jour)
+            "jours_marche": {"choix": round(float(jours_c), 1), "jugement": round(float(jours_j), 1)}}
 
 
 def _heures(trades: list[dict[str, Any]]) -> dict[str, Any]:
@@ -359,7 +360,7 @@ def main() -> int:
                       "variantes_multi_horizons": VARIANTES_MH, "activation": "AUCUNE : laboratoire uniquement"}
     r["duree_s"] = round(time.time() - t0, 1)
     Path(a.out).write_text(json.dumps(r, indent=1, default=str))
-    print(f"Source : {r['source']} ; {len(donnees)} marchés ; {r['duree_s']} s ; jours {r['jours']}")
+    print(f"Source : {r['source']} ; {len(donnees)} marchés ; {r['duree_s']} s ; jours-marché cumulés {r['jours_marche']}")
     print(f"Coût mesuré d'une évaluation (6 stratégies, 1 marché) : {r['cout_evaluation_marche_ms']} ms")
 
     def pc(x: Any) -> str:

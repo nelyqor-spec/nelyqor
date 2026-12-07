@@ -104,7 +104,8 @@ def niveau(x: float | None, bas: float, haut: float) -> str:
 
 def build(*, now_ms: int, mode: str, etat: str, profil: dict[str, Any] | None, scanner: list[dict[str, Any]],
           entrees: list[dict[str, Any]], sorties: list[dict[str, Any]], equity: float, exposition: float,
-          n_positions: int, filtres: list[str], decision_every_ms: int, suspendu: bool) -> dict[str, Any]:
+          n_positions: int, filtres: list[str], decision_every_ms: int, suspendu: bool,
+          cadence: str = "horaire", pas_ms: int = 300_000) -> dict[str, Any]:
     """`entrees` : une ligne par proposition d'entrée évaluée {market, strategy, action, accepted, reasons, risk, edge,
     confidence} ; `sorties` : une ligne par position examinée {market, strategy, action, accepted, reasons}."""
     surveilles = [r["market"] for r in scanner]
@@ -184,7 +185,11 @@ def build(*, now_ms: int, mode: str, etat: str, profil: dict[str, Any] | None, s
         "note": "score de risque expérimental (0-100), non calibré : ce n'est pas une probabilité de perte",
     }
     nxt = now_ms + decision_every_ms
-    bougie = (now_ms // HOUR_MS + 1) * HOUR_MS
+    # PATCH 23 (refonte) : en cadence glissante, la prochaine bougie qui peut changer une décision est la prochaine
+    # bougie 5 min clôturée (toutes les 5 min, pour chaque marché), plus la seule bougie horaire de HH:00
+    glissante = cadence == "glissante"
+    bougie = (now_ms // pas_ms + 1) * pas_ms if glissante else (now_ms // HOUR_MS + 1) * HOUR_MS
+    serie = [r.get("serie_decision") for r in scanner if r.get("serie_decision")]
     return {
         "ts": now_ms, "mode": mode, "etat": etat, "profil": profil, "filtres_actifs": filtres,
         "surveilles": len(surveilles), "eligibles": len(eligibles),
@@ -202,6 +207,13 @@ def build(*, now_ms: int, mode: str, etat: str, profil: dict[str, Any] | None, s
             "prochaine_analyse_note": ("suspendue (disque presque plein)" if suspendu else
                                        "cycle de décision toutes les 60 s environ, tant que le moteur tourne"),
             "prochaine_bougie_ms": bougie,
-            "prochaine_bougie_note": "les signaux des stratégies changent surtout à la clôture de chaque bougie horaire",
+            "prochaine_bougie_libelle": "Prochaine bougie 5 min" if glissante else "Prochaine bougie horaire",
+            "prochaine_bougie_note": (
+                "décision continue : à chaque bougie 5 min clôturée, chaque marché est réévalué sur une bougie d'une "
+                "heure glissante qui se termine à cette minute (plus d'attente de l'heure pleine)" if glissante else
+                "les signaux des stratégies changent surtout à la clôture de chaque bougie horaire"),
+            "cadence": cadence,
+            "marches_series_glissantes": serie.count("glissante"),
+            "marches_series_horaires": serie.count("horaire"),
         },
     }
