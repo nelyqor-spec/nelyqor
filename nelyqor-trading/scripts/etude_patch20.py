@@ -394,19 +394,38 @@ def main() -> int:  # noqa: C901,PLR0912,PLR0915 — protocole séquentiel, lisi
         "gagnants": float((nets > 0).mean()) if len(nets) else None}
     rapport["references"] = {"liquidites": {"rendement_net": 0.0, "perte_maximale": 0.0},
                              "achat_conservation": achat_conservation(d1h, D, BASE)}
-    # doublons : mean_reversion_pro contre la stratégie MeanReversion existante (bougies 1 h, ± 3 h)
-    dbl = []
-    for df in d1h.values():
-        x = pro.MeanReversionPro(choix["mean_reversion_pro"]["parametres"]).signals(df).entry
-        y = MeanReversion(load_strategy_params()["mean_reversion"]).signals(df).entry
-        c1, c2 = chevauchement(x, y, 3), chevauchement(y, x, 3)
-        if c1 is not None:
-            dbl.append((int(x.sum()), int(y.sum()), c1, c2))
+    # doublons MESURÉS : part des signaux d'une nouvelle stratégie déjà émis (± tolérance) par une stratégie existante
+    from backend.strategies.court_terme import CassureVolume, FausseCassure, RepliHaussier
+    from backend.strategies.horizons import moyen_retour_moyenne_range
+
+    def doublon(data: dict[str, pd.DataFrame], nouvelle: Any, existante: Any, tol: int) -> dict[str, Any]:
+        z = []
+        for df in data.values():
+            x, y = nouvelle(df), existante(df)
+            c1, c2 = chevauchement(x, y, tol), chevauchement(y, x, tol)
+            if c1 is not None:
+                z.append((int(x.sum()), int(y.sum()), c1, c2))
+        n = sum(q[0] for q in z)
+        return {"signaux_nouveaux": n, "signaux_existants": sum(q[1] for q in z),
+                "part_nouveaux_deja_emis": float(np.average([q[2] for q in z], weights=[q[0] for q in z])) if n else None,
+                "part_existants_repris": float(np.nanmean([q[3] for q in z if q[3] is not None])) if z else None}
+
+    def p_(nom: str) -> Any:
+        prm = {k: v for k, v in choix[nom]["parametres"].items() if not k.startswith("_")}
+        return lambda df: pro.STRATEGIES_PRO[nom](prm).signals(df).entry
+
     rapport["doublons"] = {
-        "mean_reversion_pro_vs_mean_reversion_existante_1h": {
-            "signaux_pro": sum(z[0] for z in dbl), "signaux_existants": sum(z[1] for z in dbl),
-            "part_pro_deja_signalee": float(np.average([z[2] for z in dbl], weights=[z[0] for z in dbl])) if dbl else None,
-            "part_existants_repris": float(np.nanmean([z[3] for z in dbl if z[3] is not None])) if dbl else None},
+        "liquidity_sweep_vs_fausse_cassure_15m": doublon(d15, p_("liquidity_sweep"),
+                                                         lambda df: FausseCassure().signals(df).entry, 4),
+        "break_retest_vs_cassure_volume_15m": doublon(d15, p_("break_retest"),
+                                                      lambda df: CassureVolume().signals(df).entry, 16),
+        "vwap_pullback_vs_repli_haussier_15m": doublon(d15, p_("vwap_pullback"),
+                                                       lambda df: RepliHaussier().signals(df).entry, 4),
+        "mean_reversion_pro_vs_mean_reversion_moteur_1h": doublon(
+            d1h, p_("mean_reversion_pro"),
+            lambda df: MeanReversion(load_strategy_params()["mean_reversion"]).signals(df).entry, 3),
+        "mean_reversion_pro_vs_horizon_retour_moyenne_range_1h": doublon(
+            d1h, p_("mean_reversion_pro"), lambda df: moyen_retour_moyenne_range(df).entry, 3),
         "bollinger_patch19": "stratégie OPPOSÉE (achat de la cassure de la bande HAUTE) : pas de doublon de signal"}
     rapport["limites"] = [
         "VWAP calculé sur les bougies (prix typique × volume), pas sur les transactions (non disponibles sur deux ans)",
