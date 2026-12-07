@@ -55,7 +55,7 @@ def main() -> None:
     a = ap.parse_args()
     noms = a.scenarios or list(SCENARIOS)
     travaux = [(n, v) for n in noms for v in ("ancien", "nouveau")]
-    with ProcessPoolExecutor(max_workers=a.paralleles) as pool:
+    with ProcessPoolExecutor(max_workers=a.paralleles, max_tasks_per_child=1) as pool:
         rows = list(pool.map(_un, travaux))
     sortie = Path(a.sortie)
     sortie.mkdir(parents=True, exist_ok=True)
