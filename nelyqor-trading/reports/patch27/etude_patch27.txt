@@ -1,0 +1,36 @@
+PATCH 27 — étude laboratoire (aucune configuration ne présente d'avantage démontré après frais : rien n'est proposé au moteur)
+t requis (Bonferroni, 20 configurations) : 3.02
+
+RSI                          DEV n=5721 net=-0.0099 t=-4.26 | TEST_A n=8010 net=-0.0103 t=-5.41 | TEST_B n=9428 net=-0.0093 t=-4.9
+RSI|aligné                   DEV n=229 net=-0.0122 t=-2.38 | TEST_A n=461 net=-0.0084 t=-1.99 | TEST_B n=349 net=-0.0056 t=-0.67
+MACD                         DEV n=12381 net=-0.0101 t=-7.01 | TEST_A n=18853 net=-0.0068 t=-5.98 | TEST_B n=22416 net=-0.0099 t=-8.84
+MACD|aligné                  DEV n=3923 net=-0.0105 t=-5.51 | TEST_A n=7917 net=-0.0061 t=-4.26 | TEST_B n=7586 net=-0.0083 t=-5.59
+MFI                          DEV n=7589 net=-0.0103 t=-6.83 | TEST_A n=10262 net=-0.0082 t=-6.54 | TEST_B n=14051 net=-0.0106 t=-8.56
+MFI|aligné                   DEV n=1591 net=-0.0118 t=-4.97 | TEST_A n=2709 net=-0.0078 t=-4.77 | TEST_B n=3219 net=-0.0094 t=-4.23
+OBV                          DEV n=8470 net=-0.0102 t=-7.22 | TEST_A n=13229 net=-0.0070 t=-6.45 | TEST_B n=14615 net=-0.0094 t=-7.72
+OBV|aligné                   DEV n=3338 net=-0.0113 t=-6.38 | TEST_A n=6637 net=-0.0060 t=-4.36 | TEST_B n=6070 net=-0.0075 t=-4.8
+STOCH                        DEV n=9473 net=-0.0105 t=-7.03 | TEST_A n=12209 net=-0.0079 t=-6.42 | TEST_B n=18110 net=-0.0111 t=-9.15
+STOCH|aligné                 DEV n=2121 net=-0.0121 t=-5.23 | TEST_A n=3365 net=-0.0056 t=-3.48 | TEST_B n=4189 net=-0.0102 t=-5.07
+BOLLINGER                    DEV n=7043 net=-0.0092 t=-5.31 | TEST_A n=11838 net=-0.0074 t=-6.08 | TEST_B n=13449 net=-0.0102 t=-7.55
+BOLLINGER|aligné             DEV n=3061 net=-0.0088 t=-3.92 | TEST_A n=6312 net=-0.0059 t=-4.16 | TEST_B n=5975 net=-0.0076 t=-4.16
+sortie:stop_2atr             DEV n=5910 net=-0.0102 t=-6.96 | TEST_A n=11452 net=-0.0070 t=-6.6 | TEST_B n=11296 net=-0.0089 t=-7.08
+sortie:stop_2.5atr (actuel)  DEV n=5310 net=-0.0109 t=-6.59 | TEST_A n=10275 net=-0.0065 t=-5.42 | TEST_B n=10080 net=-0.0085 t=-5.95
+sortie:stop_3atr             DEV n=4884 net=-0.0112 t=-6.13 | TEST_A n=9544 net=-0.0064 t=-4.94 | TEST_B n=9297 net=-0.0087 t=-5.6
+sortie:suiveur_active        DEV n=6465 net=-0.0101 t=-7.7 | TEST_A n=12249 net=-0.0082 t=-8.97 | TEST_B n=12662 net=-0.0097 t=-9.32
+sortie:securise_frais        DEV n=6921 net=-0.0098 t=-8.35 | TEST_A n=13013 net=-0.0079 t=-9.12 | TEST_B n=13024 net=-0.0094 t=-9.27
+sortie:essoufflement         DEV n=7565 net=-0.0100 t=-9.49 | TEST_A n=14447 net=-0.0085 t=-11.3 | TEST_B n=14696 net=-0.0106 t=-12.5
+sortie:heikin_ashi           DEV n=12709 net=-0.0090 t=-16.96 | TEST_A n=25733 net=-0.0089 t=-24.48 | TEST_B n=25157 net=-0.0104 t=-25.8
+sortie:invalidation_tendance DEV n=9688 net=-0.0092 t=-10.81 | TEST_A n=18514 net=-0.0079 t=-12.63 | TEST_B n=19220 net=-0.0096 t=-14.1
+
+DEV budget 0.25% : 900 positions, résultat -170.14 € (perte max -34.68%, 4410 refusées)
+DEV budget 0.50% : 582 positions, résultat -182.12 € (perte max -38.07%, 4728 refusées)
+DEV budget 0.75% : 471 positions, résultat -186.51 € (perte max -39.15%, 4839 refusées)
+DEV budget 1.00% : 469 positions, résultat -184.47 € (perte max -38.98%, 4841 refusées)
+TEST_A budget 0.25% : 2276 positions, résultat -214.44 € (perte max -48.86%, 7999 refusées)
+TEST_A budget 0.50% : 1486 positions, résultat -220.84 € (perte max -51.40%, 8789 refusées)
+TEST_A budget 0.75% : 1163 positions, résultat -231.20 € (perte max -54.46%, 9112 refusées)
+TEST_A budget 1.00% : 1081 positions, résultat -241.10 € (perte max -56.29%, 9194 refusées)
+TEST_B budget 0.25% : 2823 positions, résultat -301.53 € (perte max -61.76%, 7257 refusées)
+TEST_B budget 0.50% : 2112 positions, résultat -307.35 € (perte max -66.79%, 7968 refusées)
+TEST_B budget 0.75% : 1670 positions, résultat -307.07 € (perte max -67.89%, 8410 refusées)
+TEST_B budget 1.00% : 1465 positions, résultat -323.20 € (perte max -71.50%, 8615 refusées)

@@ -271,3 +271,45 @@ async def test_candidat_experimental_suit_le_chemin_ordinaire(tmp_path, monkeypa
     cand.clear()
     await eng._candidats_strategies_exp("real", clock.now_ms(), {}, {}, D(500), D(500), ctx, cand, [])
     assert cand == []
+
+
+# ---------------------------------------------------------------- étude de laboratoire (outils)
+def _etude27():
+    import importlib.util
+    from pathlib import Path
+    spec = importlib.util.spec_from_file_location("etude_patch27", Path(__file__).resolve().parents[1] / "scripts"
+                                                  / "etude_patch27.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_etude_indicateurs_causaux_et_heikin_ashi_signal_seulement():
+    E = _etude27()
+    df = _bougies(800, graine=5, bruit=0.01)
+    complet = E.entrees(df)
+    coupe = 600
+    futur = df.copy()
+    futur.iloc[coupe + 1:, :4] *= 1.7
+    futur.iloc[coupe + 1:, 4] *= 9
+    tronque = E.entrees(futur)
+    for k, x in complet.items():
+        assert (x[:coupe + 1] == tronque[k][:coupe + 1]).all(), k
+    assert set(complet) == {n for i in E.INDICATEURS for n in (i, i + "|aligné")}
+    ha = E.heikin_ashi_rouge(df)
+    assert (ha[:coupe + 1] == E.heikin_ashi_rouge(futur)[:coupe + 1]).all()
+    # sortie Heikin Ashi : exécution au prix RÉEL (le moteur commun n'utilise que open/high/low/close réels)
+    tr = E.simuler_marche(df, complet["RSI"], "heikin_ashi", 250)
+    assert all(np.isfinite(t["net"]) for t in tr)
+
+
+def test_etude_portefeuille_respecte_plafond_et_minimum():
+    E = _etude27()
+    tr = [{"ts": k * H, "ts_sortie": k * H + 500 * H, "net": -0.02, "perte_stop": 0.04} for k in range(20)]
+    r = E.portefeuille(tr, 0.005)
+    # 0,5 % de 500 € / 4 % = 62,5 € > plafond 10 % (50 €) : une position, puis plafond atteint
+    assert r["positions"] == 1 and r["refusees_minimum_ou_plafond"] == 19
+    assert r["final_eur"] == 499.0
+    r = E.portefeuille(tr, 0.0025, plafond=1.0)
+    assert r["positions"] == 16 and r["final_eur"] < 500     # 31,25 € chacune ; trésorerie épuisée ensuite

@@ -1,14 +1,14 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261210-24";
-import { ICON, LOGO } from "./icons.js?v=20261210-24";
-import { signCommand } from "./sig.js?v=20261210-24";
-import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261210-24";
-import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261210-24";
-import { DUREE_PERIODE, PERIODES_COURBE, courbe as courbePrix, fenetre, fusionBougies, fusionTransactions } from "./courbe.js?v=20261210-24";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios, objectifPrix } from "./position.js?v=20261210-24";
-import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261210-24";
-import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261210-24";
+import { DEMO } from "./demo.js?v=20261207-27";
+import { ICON, LOGO } from "./icons.js?v=20261207-27";
+import { signCommand } from "./sig.js?v=20261207-27";
+import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261207-27";
+import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261207-27";
+import { DUREE_PERIODE, PERIODES_COURBE, courbe as courbePrix, fenetre, fusionBougies, fusionTransactions } from "./courbe.js?v=20261207-27";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios, objectifPrix } from "./position.js?v=20261207-27";
+import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261207-27";
+import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261207-27";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1431,8 +1431,9 @@ const views = {
     const [r, l, pf, mk, sr] = await Promise.all([api("/api/robot"), api("/api/laboratoire").catch(() => ({})), api("/api/portfolio").catch(() => ({})),
       api("/api/markets").catch(() => ({ rows: [] })), api("/api/robot/refus").catch(() => ({})), noms()]);
     ui.robot = r; ui.mData = mk;
-    const [activiteStrat, appr, manq] = await Promise.all([api("/api/strategies/activite").catch(() => null),
-      api("/api/strategies/apprentissage").catch(() => null), api("/api/opportunites_manquees").catch(() => null)]);
+    const [activiteStrat, appr, manq, xp] = await Promise.all([api("/api/strategies/activite").catch(() => null),
+      api("/api/strategies/apprentissage").catch(() => null), api("/api/opportunites_manquees").catch(() => null),
+      api("/api/experimental").catch(() => null)]);
     const e = r.explication || null;
     const prof = r.profil || {};
     const ra = prof.description || {};
@@ -1499,6 +1500,26 @@ const views = {
         <details><summary class="mute">Derniers signaux refusés suivis</summary>${(sr.signaux || []).slice(0, 15).map((x) => `<p class="reason"><b>${esc(baseOf(x.marche))} · ${esc(x.strategie)}</b> ${esc(new Date(x.ts).toLocaleString("fr-FR"))} à ${esc(x.prix_achat)} € — ${esc(x.raison)}<br>${hz.map((h) => { const v = (x.horizons || {})[String(h)]; return `${h} min ${v ? spct(v.net) : "…"}`; }).join(" · ")} — <i>${esc(x.statut)}</i></p>`).join("")}</details>
         <p class="mute">${esc(rs.methode || "")}. ${esc(rs.avertissement || "")}</p>`;
       })() : `<p class="mute">${esc((sr && sr.raison) || "Suivi en attente du prochain cycle.")}</p>`}</div>
+
+    ${(() => {
+      // PATCH 27 : mode expérimental (simulation seulement) et registre par stratégie expérimentale
+      if (!xp) return "";
+      const x = xp.strategies_patch27 || {};
+      const rg = x.regles || {};
+      const reg = x.registre || {};
+      const refs = x.references_laboratoire_eur || {};
+      const actifProp = xp.actif && (xp.reglage || {}).autorisation === "proprietaire";
+      const ligne = (nom) => { const m = reg[nom] || {}; return `<div class="row" style="border:0;padding-bottom:0"><span><b>${esc(nom)}</b> · <i>${esc(m.statut || "expérimental (non validé)")}</i></span><span>${esc(m.achats ?? 0)} achats</span></div>
+        <div class="row sub"><span>Ventes · gagnantes / perdantes · réussite</span><span>${esc(m.ventes ?? 0)} · ${esc(m.gagnantes ?? 0)} / ${esc(m.perdantes ?? 0)} · ${m.taux_reussite !== null && m.taux_reussite !== undefined ? pct(m.taux_reussite) : "—"}</span></div>
+        <div class="row sub"><span>Net après frais · frais · perte max cumulée</span><span>${esc(m.resultat_net_eur ?? 0)} € · ${esc(m.frais_eur ?? 0)} € · ${esc(m.perte_max_cumulee_eur ?? 0)} €</span></div>
+        <div class="row sub"><span>Référence laboratoire (déficit)</span><span class="bad">${esc(m.reference_laboratoire_eur ?? refs[nom] ?? "—")} €</span></div>
+        <p class="mute">${esc(m.conclusion || "")}</p>`; };
+      return `<div class="card" id="experimental-p27"><div class="card-t">${ICON.flask}<span class="grow">Mode expérimental (simulation)</span><b class="${xp.actif ? "warn" : "mute"}">${xp.actif ? (actifProp ? "actif · autorisé par vous" : "actif") : "désactivé"}</b></div>
+        <p class="reason">Stratégies ${esc((x.strategies || []).join(", "))} : achats FICTIFS sans rentabilité démontrée (déficitaires au laboratoire). Exposition expérimentale ≤ ${pct(Number(rg.budget_fraction || 0.1))} du portefeuille, ${esc(rg.positions_max ?? 3)} positions au plus, risque ${pct(rg.risque_par_position || 0.005)} du capital par position (${pct(rg.risque_position_correlee || 0.0025)} si corrélée), stop posé à chaque achat. La garde du moteur principal est inchangée. Trading réel : désactivé.</p>
+        ${(x.strategies || []).map(ligne).join("")}
+        <p class="mute">Références du laboratoire (pertes) : ${Object.entries(refs).map(([k, v]) => `${esc(k)} ${esc(v)} €`).join(" · ")}. V1 à V4 : définitions non retrouvées, non intégrées.</p>
+        ${xp.actif ? `<button class="btn ghost" id="btn-exp-off">Désactiver le mode expérimental</button>` : `<button class="btn" id="btn-exp-on">Autoriser le mode expérimental (simulation)</button>`}</div>`;
+    })()}
 
     <div class="card" id="risque-estime"><div class="card-t">${ICON.alert}<span class="grow">Niveau de risque estimé</span></div>
       <div class="row"><span>Exposition du portefeuille</span><b>${pct(rk.exposition_part)} · ${esc(rk.exposition_niveau || "—")}</b></div>
@@ -2026,6 +2047,12 @@ function bind() {
       <button class="btn primary" id="apport-go">Confirmer l'apport fictif</button>`, "Annuler");
     $("#apport-go").onclick = () => run(() => cmd("/api/control/capital_fictif", { montant: v, confirmation: true }));
   });
+  on("btn-exp-on", async () => {
+    sheet(`<h2>Autoriser le mode expérimental ?</h2><p>SIMULATION seulement : les stratégies expérimentales pourront faire des achats fictifs <b>sans rentabilité démontrée</b> (elles perdent au laboratoire).</p><p class="reason">Exposition expérimentale ≤ 10 % du portefeuille fictif, 3 positions au plus, stop à chaque achat. Garde principale inchangée. Aucun argent réel, aucun ordre réel.</p>
+      <button class="btn primary" id="exp-go">Je confirme : simulation seulement</button>`, "Annuler");
+    $("#exp-go").onclick = () => run(() => cmd("/api/control/experimental", { actif: true, confirmation: true, autorisation_proprietaire: true }));
+  });
+  on("btn-exp-off", () => cmd("/api/control/experimental", { actif: false }));
   on("btn-pause", () => cmd("/api/control/pause"));
   on("btn-resume", async () => {
     const r = await post("/api/control/resume"); const res = demo ? r : await waitCommand(r.command_id);
