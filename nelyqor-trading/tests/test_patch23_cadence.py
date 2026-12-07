@@ -423,3 +423,15 @@ async def test_position_detenue_vendue_des_la_chute_sous_le_stop(tmp_path):
     v = eng.db.one("SELECT MIN(ts) t FROM fills WHERE side='sell' AND market=?", (mk,))
     assert v["t"] is not None and v["t"] - t_chute < 1000                     # vendue dans la seconde
     assert any(x["resultat"] == "vente acceptée" for x in eng._journal_reactif)
+
+
+def test_compose_transmet_les_interrupteurs_de_retour_au_moteur() -> None:
+    """Le retour à l'ancien comportement par .env doit atteindre le conteneur du moteur (défauts = nouveau moteur)."""
+    from pathlib import Path
+
+    import yaml
+    c = yaml.safe_load((Path(__file__).resolve().parents[1] / "compose.yaml").read_text())
+    env = c["services"]["engine"]["environment"]
+    assert env["NELYQOR_CADENCE_DECISION"] == "${NELYQOR_CADENCE_DECISION:-glissante}"
+    assert env["NELYQOR_REACTIVITE"] == "${NELYQOR_REACTIVITE:-evenementielle}"
+    assert env["NELYQOR_REAL_TRADING_ALLOWED"] == "${NELYQOR_REAL_TRADING_ALLOWED:-false}"

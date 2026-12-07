@@ -39,8 +39,9 @@ de tous les marchés basculaient donc ensemble à l'heure ronde, et un mouvement
 | Horizons | 1 h | 1, 5, 10, 15, 30 min et 1 h (clôturées et en formation séparées) |
 | Quotas d'achat | — | aucun ; chaque marché est évalué indépendamment |
 
-Retour à l'ancien comportement sans redéploiement de code : `NELYQOR_CADENCE_DECISION=horaire` et
-`NELYQOR_REACTIVITE=arret`.
+Retour à l'ancien comportement sans redéploiement de code : ajouter `NELYQOR_CADENCE_DECISION=horaire` et
+`NELYQOR_REACTIVITE=arret` dans `.env`, puis `sudo docker compose up -d engine` (variables transmises au moteur par
+`compose.yaml`).
 
 ## 4. Modifications (résumé technique)
 
@@ -200,6 +201,30 @@ méthodes de sortie sont faibles (< 0,05 point) et **aucune** ne rend une strat�
    non-régression (échoue avec l'ancien tri, passe avec le nouveau).
 5. **Régression de tests CI** : deux tests anciens simulaient `evaluate_exit` sans l'argument `df_signal` ; simulations
    mises à jour (le code de production n'est pas affaibli).
+
+## 9 bis. Stabilité, CPU, mémoire et réactivité (vérification avant déploiement)
+
+| Mesure | Ancien moteur (horaire) | Nouveau moteur (glissante + événementielle) |
+|---|---|---|
+| Cycle de décision, 250 marchés (`scripts/mesure_moteur.py`) | 1,31 – 1,58 s | 1,43 – 2,17 s |
+| Blocage maximal de la boucle | 0,13 s | 0,13 s |
+| Données périmées détectées par la vigie | 0 | 0 |
+| Mémoire (RSS), 250 marchés | 140,5 Mo | 144,2 Mo |
+| Requêtes de bougies par passage complet | 124 | 154 (+30 pour les bougies 5 min) |
+
+Endurance de 6 h simulées, à la seconde, en volatilité extrême (scénario le plus chargé ; 3 marchés) :
+- mémoire 196,8 Mo, **croissance nulle** ;
+- 0 erreur de boucle, 0 doublon ;
+- latence interne p50 / p95 / p99 = 1,3 / 5,8 / 7,9 ms ; durée d'une réévaluation p95 = 4,2 ms ;
+- CPU 179 s pour 21 600 s, soit ≈ 0,8 % d'un cœur.
+
+Corrections faites à cette occasion :
+- **Journal des opportunités manquées.** Il était perdu à chaque redémarrage, donc à chaque mise à jour. Son état
+  complet est désormais enregistré et relu au démarrage.
+- **Interrupteurs de retour à l'ancien moteur.** `NELYQOR_CADENCE_DECISION` et `NELYQOR_REACTIVITE` n'étaient pas
+  transmis au conteneur du moteur. Ils le sont maintenant par `compose.yaml` (défauts inchangés).
+
+Procédure d'installation : `docs/DEPLOIEMENT_PATCH23.md`.
 
 ## 10. Simulation Monte-Carlo (informative)
 

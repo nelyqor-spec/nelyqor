@@ -278,6 +278,10 @@ class Engine:
         self.evaluations_reactives = 0
         self._journal_reactif: deque[dict[str, Any]] = deque(maxlen=100)
         self.manquees = JournalManquees()          # PATCH 23 : opportunités manquées (observation seule)
+        try:                                       # repris après un redémarrage ou une mise à jour (rien n'est perdu)
+            self.manquees.restaurer(self.db.kv_get("opportunites_manquees_etat"))
+        except Exception:  # noqa: BLE001 — un journal illisible n'empêche jamais le démarrage
+            log.warning("journal des opportunités manquées non relu (repart vide)", exc_info=True)
         self.requetes_courtes = 0
         self.erreurs_courtes = 0
         sim = self.params["simulation"]
@@ -2735,6 +2739,7 @@ class Engine:
         now = self.clock.now_ms()
         self.manquees.mettre_a_jour({mk: e.px for mk, e in self.reacteur.marches.items() if e.px}, now)
         self.db.kv_set("opportunites_manquees", {"ts": now, **self.manquees.resume()}, now)
+        self.db.kv_set("opportunites_manquees_etat", self.manquees.etat(), now)
         self.db.kv_set("reactivite", {
             "ts": self.clock.now_ms(), "mode": self.reactivite, "transactions_recues": self.reacteur.transactions,
             "declenchements": self.reacteur.declenchements, "evaluations": self.evaluations_reactives,
