@@ -100,6 +100,10 @@ sudo scripts/mise_a_jour.sh --verifier
 sudo scripts/mise_a_jour.sh --appliquer --nouveau-depart
 ```
 
+Option avec **deux tirets ASCII** (`--`). Depuis le patch 24, si la version de `main` est déjà en service, le
+départ se fait **sur place** (aucune construction), avec les mêmes contrôles, sauvegarde et retours automatiques
+(`docs/PATCH24_NOUVEAU_DEPART_SUR_PLACE.md`).
+
 Comptez 5 à 20 minutes. Le script enchaîne :
 1. Les contrôles : code local intact, version issue de `main`, trading réel désactivé.
 2. La lecture du départ `depart-500-2026-12`, refusé s'il a déjà été appliqué.

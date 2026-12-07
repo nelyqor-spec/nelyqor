@@ -14,6 +14,9 @@
 #        Jamais sans cette option ; un identifiant déjà appliqué est TOUJOURS refusé (marqueur $STATE/nouveau_depart.json
 #        ET historique dans la base). En cas d'échec du contrôle de santé : retour automatique ET restauration de la
 #        sauvegarde faite juste avant (l'ancienne version ne connaît pas le nouveau départ).
+#        PATCH 24 : si la version cible est DÉJÀ en service, le départ se fait SUR PLACE (aucune construction, même
+#        image) avec exactement les mêmes garanties : drapeau du réel, sauvegarde vérifiée, image conservée, refus
+#        d'un second départ, retour et restauration automatiques. Sans --nouveau-depart : « déjà à jour », rien fait.
 #
 # Ce que fait --appliquer, dans cet ordre (le moindre échec arrête tout, la version en service reste en place) :
 #  1. refuse s'il y a des modifications locales du code suivi (elles seraient perdues ; secrets/ et .env ne sont pas
@@ -154,8 +157,13 @@ case "$MODE" in
     TARGET=$(git rev-parse "${REF:-FETCH_HEAD}^{commit}" 2>/dev/null) || die "version inconnue : ${REF:-}"
     git merge-base --is-ancestor "$TARGET" FETCH_HEAD || die "$TARGET ne fait pas partie de origin/$BRANCH : refusé"
     CUR=$(git rev-parse HEAD)
-    [ "$TARGET" != "$CUR" ] || { [ "$DEPART" = 1 ] && die "déjà à jour ($(short "$CUR")) : nouveau départ NON appliqué"
-                                 log "déjà à jour ($(short "$CUR"))"; exit 0; }
+    SURPLACE=0
+    if [ "$TARGET" = "$CUR" ]; then
+      [ "$DEPART" = 1 ] || { log "déjà à jour ($(short "$CUR"))"; exit 0; }
+      # PATCH 24 : version déjà en service + --nouveau-depart : départ SUR PLACE (même code, même image, aucune
+      # construction) ; tous les autres contrôles, la sauvegarde vérifiée et les retours automatiques sont identiques
+      SURPLACE=1
+    fi
     real_flag_default_ok "$TARGET" || die "la version cible modifie la valeur par défaut du drapeau du réel : refusé"
     DEPART_ID=""
     if [ "$DEPART" = 1 ]; then
@@ -168,7 +176,11 @@ case "$MODE" in
       fi
       log "NOUVEAU DÉPART demandé : « $DEPART_ID » (une seule fois)"
     fi
-    log "mise à jour $(short "$CUR") -> $(short "$TARGET")"
+    if [ "$SURPLACE" = 1 ]; then
+      log "version $(short "$CUR") déjà en service : nouveau départ SUR PLACE (aucune construction, même image)"
+    else
+      log "mise à jour $(short "$CUR") -> $(short "$TARGET")"
+    fi
     log "1/4 sauvegarde vérifiée"
     out=$($BACKUP_CMD 2>&1); brc=$?
     SAVE=$(printf '%s\n' "$out" | sed -n 's/^VÉRIFIÉE \([^ ]*\).*/\1/p' | tail -1)
@@ -181,8 +193,12 @@ case "$MODE" in
     log "   $SAVE"
     log "2/4 image en service conservée : $KEEP_IMG:version-$(short "$CUR")"
     $DOCKER tag "$IMG" "$KEEP_IMG:version-$(short "$CUR")" || die "image en service introuvable ($IMG)"
-    log "3/4 construction (copie séparée), puis redémarrage"
-    if ! build_candidate "$TARGET"; then
+    if [ "$SURPLACE" = 1 ]; then
+      log "3/4 aucune construction (version déjà en service), nouveau départ puis redémarrage"
+    else
+      log "3/4 construction (copie séparée), puis redémarrage"
+    fi
+    if [ "$SURPLACE" = 0 ] && ! build_candidate "$TARGET"; then
       hist "$(short "$CUR")" "$(short "$TARGET")" "echec-construction" "$SAVE"
       alerte "Mise a jour ANNULEE" "construction impossible ($(short "$TARGET")) ; version $(short "$CUR") toujours en service"
       die "construction impossible (journal : $STATE/derniere_construction.log) ; aucun conteneur n'a été arrêté"
@@ -198,7 +214,7 @@ case "$MODE" in
       else
         log "   ATTENTION : journaux des conteneurs non conservés (la base et la sauvegarde chiffrée le sont)"
       fi
-      git checkout -q --detach "$TARGET" && $DOCKER tag "$KEEP_IMG:candidat" "$IMG" \
+      git checkout -q --detach "$TARGET" && { [ "$SURPLACE" = 1 ] || $DOCKER tag "$KEEP_IMG:candidat" "$IMG"; } \
         && $DOCKER compose stop engine api > /dev/null 2>&1 || die "arrêt pour le nouveau départ impossible : INTERVENTION REQUISE"
       sleep "${NELYQOR_UPDATE_DEPART_PAUSE_S:-20}"   # le dernier battement du moteur arrêté doit vieillir (contrôle du script)
       dout=$($DEPART_CMD 2>&1); drc=$?
