@@ -2260,7 +2260,12 @@ class Engine:
                                                                    "label": "estimation non calibrée"})
                         ent = {"market": mk, "strategy": p.strategy, "action": p.action, "accepted": False,
                                "reasons": list(p.reasons), "risk": p.risk, "edge": p.edge, "confidence": p.confidence,
-                               "objectifs": p.details.get("objectifs")}
+                               "objectifs": p.details.get("objectifs"),
+                               # PATCH 23 : contexte CONNU à la décision, pour le suivi expérimental des refus
+                               "bougie_ms": int(df.index[-1]), "prix_achat": float(st.best_ask or 0) or None,
+                               "prix_vente": float(st.best_bid or 0) or None,
+                               "indicateurs": {k: v for k, v in p.details.items()
+                                               if isinstance(v, (int, float, str)) or v is None}}
                         entrees.append(ent)
                         if p.action != "acheter":
                             if p.strategy != "-":
@@ -2489,6 +2494,20 @@ class Engine:
             log.warning("piliers indisponibles", extra={"data": {"market": mk, "err": type(e).__name__}})
             return {"disponible": False, "raison": "analyse indisponible"}
 
+    def _suivre_refus(self, now: int, entrees: list[dict[str, Any]]) -> None:
+        """PATCH 23 — suivi EXPÉRIMENTAL des signaux refusés (observation seule : aucun effet sur les décisions)."""
+        try:
+            from .analyse import refus_suivi as RS
+
+            etat = self.db.kv_get("suivi_refus_simulation", None) or RS.nouvel_etat()
+            RS.enregistrer(etat, now, entrees, float(self.fee_taker))
+            prix = {mk: float(st.best_bid) for mk, st in self.states.items() if st.best_bid}
+            RS.observer(etat, now, prix)
+            etat["resume"] = RS.resume(etat)
+            self.db.kv_set("suivi_refus_simulation", etat, now)
+        except Exception:  # noqa: BLE001 — une observation en échec n'interrompt jamais le cycle
+            log.exception("suivi des refus en échec")
+
     def _publish_explanation(self, mode: str, now: int, scanner: list[dict[str, Any]], entrees: list[dict[str, Any]],
                              equity: Decimal, px: dict[str, Decimal]) -> None:
         """Explication du cycle (backend/analyse/explication.py) + piliers détaillés, publiés pour l'API. Ne lève jamais."""
@@ -2515,6 +2534,8 @@ class Engine:
                 "note": "seuil t effectif = max(k du profil, seuil corrigé des tests multiples sur stratégies × marchés "
                         "surveillés, α = 10 %) ; le profil règle la taille et le risque, jamais l'exigence statistique"}
             self.db.kv_set("robot_explication", exp, now)
+            if mode == "simulation":
+                self._suivre_refus(now, entrees)
             keep = {r["market"] for r in scanner}
             self.db.kv_set("piliers", {"ts": now, "marches": {m: v[1] for m, v in self._piliers_cache.items()
                                                                if m in keep}}, now)

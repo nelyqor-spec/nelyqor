@@ -644,6 +644,17 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                 "explication": database.kv_get("robot_explication"),
                 "source": "copie d'affichage publiée par le moteur (lecture seule)"}
 
+    @app.get("/api/robot/refus")
+    def refus_suivi(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 23 — suivi EXPÉRIMENTAL des signaux refusés (observation seule) : synthèse par motif et 60 derniers
+        signaux, avec le prix à 5, 15, 30, 60 et 240 min et le résultat hypothétique après frais."""
+        etat = database.kv_get("suivi_refus_simulation") or {}
+        if not isinstance(etat, dict) or not etat.get("signaux") and not etat.get("cumul"):
+            return {"disponible": False, "raison": "aucun signal refusé suivi pour l'instant (publication à chaque cycle)"}
+        derniers = list(etat.get("signaux") or [])[-60:][::-1]
+        return {"disponible": True, "resume": etat.get("resume") or {}, "signaux": derniers,
+                "source": "copie d'affichage publiée par le moteur (lecture seule, observation)"}
+
     @app.get("/api/robot/piliers/{market}")
     def piliers(market: str, _: Any = Depends(require_session)) -> dict[str, Any]:
         if not (3 <= len(market) <= 24) or not all(ch.isalnum() or ch == "-" for ch in market):

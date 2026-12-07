@@ -97,3 +97,90 @@ def test_refus_par_motif_et_non_eligibles_par_cause():
     assert causes["ecart"]["n"] == 1 and causes["donnees"]["n"] == 1
     assert sum(c["n"] for c in exp["non_eligibles_par_cause"]) == exp["n_non_eligibles"] == 4
     assert "inédit" in causes["autre"]["libelle"]
+
+
+# ------------------------------------------------------------------ suivi expérimental des signaux refusés
+from backend.analyse import refus_suivi as RS  # noqa: E402
+
+M = 60_000
+
+
+def _ent(mk="SOL-EUR", strat="momentum", bougie=1_000, ask=100.0, bid=99.9, reasons=None, accepted=False):
+    return {"market": mk, "strategy": strat, "action": "attendre", "accepted": accepted, "bougie_ms": bougie,
+            "prix_achat": ask, "prix_vente": bid, "risk": 30.0, "edge": -0.001, "confidence": 40.0,
+            "indicateurs": {"t_statistique": 1.8, "seuil_t": 3.95, "esperance_nette": 0.002, "objectifs": "x"},
+            "reasons": reasons or ["avantage net non démontré : t = 1.80 < seuil 3.95 (corrigé des tests multiples)"]}
+
+
+def test_suivi_enregistre_une_fois_par_bougie_et_ignore_achats_et_absence_de_prix():
+    et = RS.nouvel_etat()
+    assert RS.enregistrer(et, 0, [_ent(), _ent(strat="-"), _ent(ask=None),
+                                  {**_ent(mk="BTC-EUR"), "action": "acheter", "accepted": True}], 0.0025) == 1
+    assert RS.enregistrer(et, M, [_ent()], 0.0025) == 0          # même bougie réévaluée la minute suivante
+    assert RS.enregistrer(et, 60 * M, [_ent(bougie=2_000)], 0.0025) == 1
+    s = et["signaux"][0]
+    assert s["motif"] == "seuil_statistique" and s["raison"].startswith("avantage net non démontré")
+    assert s["indicateurs"]["t_statistique"] == 1.8 and "objectifs" not in s["indicateurs"]
+    assert s["prix_achat"] == 100.0 and s["strategie"] == "momentum"
+
+
+def test_suivi_releve_les_horizons_sans_donnee_future_et_classe():
+    et = RS.nouvel_etat()
+    RS.enregistrer(et, 0, [_ent(ask=100.0)], 0.0025)
+    RS.observer(et, 4 * M, {"SOL-EUR": 200.0})                  # avant 5 min : rien n'est relevé
+    assert et["signaux"][0]["horizons"] == {}
+    for minute, bid in ((5, 101.0), (15, 101.0), (30, 102.0), (60, 103.0), (240, 104.0)):
+        RS.observer(et, minute * M, {"SOL-EUR": bid})
+    s = et["signaux"][0]
+    attendu = 104.0 * 0.999 * 0.9975 / (100.0 * 1.001 * 1.0025) - 1
+    assert abs(s["horizons"]["240"]["net"] - attendu) < 1e-6 and s["horizons"]["240"]["releve_ms"] == 240 * M
+    assert s["statut"] == "opportunité potentiellement manquée"
+    r = RS.resume(et)["par_motif"][0]
+    assert r["motif"] == "seuil_statistique" and r["manquees"] == 1 and r["part_manquees"] == 1.0
+
+
+def test_suivi_frais_compris_petite_hausse_reste_un_bon_refus():
+    et = RS.nouvel_etat()
+    RS.enregistrer(et, 0, [_ent(ask=100.0)], 0.0025)
+    for minute in (5, 15, 30, 60, 240):
+        RS.observer(et, minute * M, {"SOL-EUR": 100.5})          # +0,5 % brut < coûts aller-retour (~0,7 %)
+    assert et["signaux"][0]["statut"] == "bon refus"
+
+
+def test_suivi_horizon_releve_hors_delai_reste_non_observe():
+    et = RS.nouvel_etat()
+    RS.enregistrer(et, 0, [_ent()], 0.0025)
+    RS.observer(et, 300 * M, {"SOL-EUR": 150.0})                 # moteur arrêté : tous les horizons dépassés
+    s = et["signaux"][0]
+    assert all(v["net"] is None for v in s["horizons"].values()) and s["statut"] == "non observé"
+
+
+def test_suivi_stockage_borne_et_cumul_conserve(monkeypatch):
+    monkeypatch.setattr(RS, "MAX_SIGNAUX", 5)
+    et = RS.nouvel_etat()
+    for i in range(12):
+        RS.enregistrer(et, i * M, [_ent(bougie=i)], 0.0025)
+    RS.observer(et, 11 * M + 300 * M, {"SOL-EUR": 99.0})
+    assert len(et["signaux"]) <= 5 and RS.resume(et)["n_termines_cumul"] == 12
+
+
+async def test_moteur_publie_le_seuil_effectif_et_le_suivi_sans_changer_les_decisions(tmp_path):
+    from backend.core.clock import FakeClock
+    from backend.strategies.cycle import seuil_tests_multiples
+    from tests.test_resilience import make_engine
+
+    clock = FakeClock(1_770_000_000_000)
+    eng, db = make_engine(tmp_path, clock)
+    from tests.test_maj_strategies import post_command
+    post_command(eng, "p23", clock.now_ms(), "set_profile", {"profil": "agressif"})
+    await eng.step()
+    e = db.kv_get("robot_explication")
+    s = e["seuil_statistique"]
+    attendu = seuil_tests_multiples(len(eng.decider.strategies) * len(eng.states))
+    assert s["k_profil"] == 1.0 and abs(s["seuil_corrige"] - attendu) < 1e-3
+    assert s["effectif"] == round(max(1.0, attendu), 3)
+    suivi = db.kv_get("suivi_refus_simulation")
+    assert suivi is not None and "resume" in suivi and suivi["resume"]["horizons_min"] == [5, 15, 30, 60, 240]
+    clock.advance(5 * 60_000)
+    await eng.step()                                           # second cycle : l'état du suivi est relu et prolongé
+    assert db.kv_get("suivi_refus_simulation")["debut_ms"] == suivi["debut_ms"]

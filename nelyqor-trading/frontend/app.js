@@ -1308,8 +1308,8 @@ const views = {
     ${n.regles && Object.keys(n.regles).length ? `<button class="btn ghost" id="btn-news-rules">${ICON.info} Comment l'impact et l'importance sont-ils établis ?</button>` : ""}`;
   },
   async strategies() {
-    const [r, l, pf, mk] = await Promise.all([api("/api/robot"), api("/api/laboratoire").catch(() => ({})), api("/api/portfolio").catch(() => ({})),
-      api("/api/markets").catch(() => ({ rows: [] })), noms()]);
+    const [r, l, pf, mk, sr] = await Promise.all([api("/api/robot"), api("/api/laboratoire").catch(() => ({})), api("/api/portfolio").catch(() => ({})),
+      api("/api/markets").catch(() => ({ rows: [] })), api("/api/robot/refus").catch(() => ({})), noms()]);
     ui.robot = r; ui.mData = mk;
     const e = r.explication || null;
     const prof = r.profil || { actif: "equilibre", catalogue: [] };
@@ -1368,6 +1368,19 @@ const views = {
     <div class="card" id="refus"><div class="card-t">${ICON.shield}<span class="grow">Signaux refusés et motifs</span><span class="pill neutral">${e ? e.n_refuses : 0}</span></div>
       ${motifs.length ? motifs.map((m) => `<div class="row" style="border:0;padding-bottom:0"><span>${esc(m.libelle)}</span><b>${m.n}</b></div><div class="bar"><i style="width:${(100 * m.n / maxM).toFixed(0)}%"></i></div>`).join("") : `<p class="mute">Aucun signal refusé au dernier cycle.</p>`}
       ${opps.filter((o) => o.statut !== "achetée").slice(0, 3).map((o) => `<p class="reason"><b>${esc(baseOf(o.marche))}</b> : ${esc((o.raisons || []).slice(-1)[0] || "")}</p>`).join("")}</div>
+
+    <div class="card" id="suivi-refus"><div class="card-t">${ICON.info}<span class="grow">Suivi expérimental des refus</span><span class="pill neutral">observation</span></div>
+      ${sr && sr.disponible ? (() => {
+        const rs = sr.resume || {};
+        const hz = rs.horizons_min || [5, 15, 30, 60, 240];
+        const pm = rs.par_motif || [];
+        return `<p class="reason">${esc(rs.n_termines_cumul || 0)} signaux refusés jugés à 240 min, ${esc(rs.n_en_cours || 0)} en cours de suivi.</p>
+        ${pm.length ? pm.map((m) => `<div class="row" style="border:0;padding-bottom:0"><span>${esc(m.libelle)}</span><b>${m.n}</b></div>
+          <div class="row sub"><span>Bons refus / opportunités potentiellement manquées</span><span>${m.bons_refus} / ${m.manquees}${m.part_manquees !== null && m.part_manquees !== undefined ? ` (${pct(m.part_manquees)})` : ""}</span></div>
+          <div class="row sub"><span>Résultat hypothétique moyen après frais</span><span>${hz.map((h) => `${h} min ${spct((m.net_moyen_par_horizon || {})[String(h)])}`).join(" · ")}</span></div>`).join("") : `<p class="mute">Aucun signal refusé n'a encore atteint 240 minutes de suivi.</p>`}
+        <details><summary class="mute">Derniers signaux refusés suivis</summary>${(sr.signaux || []).slice(0, 15).map((x) => `<p class="reason"><b>${esc(baseOf(x.marche))} · ${esc(x.strategie)}</b> ${esc(new Date(x.ts).toLocaleString("fr-FR"))} à ${esc(x.prix_achat)} € — ${esc(x.raison)}<br>${hz.map((h) => { const v = (x.horizons || {})[String(h)]; return `${h} min ${v ? spct(v.net) : "…"}`; }).join(" · ")} — <i>${esc(x.statut)}</i></p>`).join("")}</details>
+        <p class="mute">${esc(rs.methode || "")}. ${esc(rs.avertissement || "")}</p>`;
+      })() : `<p class="mute">${esc((sr && sr.raison) || "Suivi en attente du prochain cycle.")}</p>`}</div>
 
     <div class="card" id="risque-estime"><div class="card-t">${ICON.alert}<span class="grow">Niveau de risque estimé</span></div>
       <div class="row"><span>Exposition du portefeuille</span><b>${pct(rk.exposition_part)} · ${esc(rk.exposition_niveau || "—")}</b></div>
