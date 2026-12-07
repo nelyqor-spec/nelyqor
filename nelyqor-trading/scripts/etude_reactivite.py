@@ -93,10 +93,15 @@ async def telecharger(marche: str, jours: float, dossier: Path, pause: float, bu
     curseur, t0, requetes = fin, time.time(), 0
     try:
         while curseur > debut and time.time() - t0 < budget_s:
-            lot = await rest.public_trades(marche, limit=1000, start=debut, end=curseur)
+            # Bitvavo exige moins de 24 h entre start et end : fenêtre glissante d'au plus 23 h sous le curseur
+            debut_fenetre = max(debut, curseur - 23 * 3_600_000)
+            lot = await rest.public_trades(marche, limit=1000, start=debut_fenetre, end=curseur)
             requetes += 1
             if not lot:
-                break
+                if debut_fenetre <= debut:
+                    break
+                curseur = debut_fenetre          # aucune transaction dans cette fenêtre : fenêtre précédente
+                continue
             nouveaux = [x for x in lot if x["id"] not in vus]
             for x in nouveaux:
                 vus.add(x["id"])
