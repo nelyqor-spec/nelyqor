@@ -87,6 +87,10 @@ class RadarModeBody(BaseModel):
     mode: str = Field(pattern=r"^(observation|simulation|arret)$")  # jamais « reel »
 
 
+class BaleinesModeBody(BaseModel):
+    mode: str = Field(pattern=r"^(observation|filtre_simulation|arret)$")  # aucun mode n'agit sur le réel
+
+
 class MajBody(ReauthBody, SignedFields):
     commit: str = Field(pattern=r"^[0-9a-f]{40}$")
 
@@ -1010,6 +1014,17 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
             raise HTTPException(400, "marché invalide")
         hf = database.kv_get("haute_frequence") or {}
         return {"ts": hf.get("ts"), "analyse": (hf.get("marches") or {}).get(market)}
+
+    @app.get("/api/baleines")
+    def baleines(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 21 — surveillance des baleines : publication du moteur (données publiques Bitvavo), mode courant."""
+        pub = database.kv_get("baleines") or {}
+        mode = (database.kv_get("baleines_mode") or {}).get("mode", "observation")
+        return {**pub, "mode": mode, "publie": bool(pub), "maintenant_ms": int(time.time() * 1000)}
+
+    @app.post("/api/control/baleines_mode")
+    def baleines_mode(body: BaleinesModeBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
+        return command("set_baleines_mode", {"mode": body.mode}, request)
 
     @app.post("/api/control/radar_mode")
     def radar_mode(body: RadarModeBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:

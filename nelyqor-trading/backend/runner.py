@@ -141,6 +141,8 @@ AUTH_REFRESH_MS = 5_000  # soldes relus chez Bitvavo à chaque cycle de décisio
 KNOWN_COMMANDS = {"pause", "emergency_stop", "resume", "activate_real", "deactivate_real", "liquidation_estimate",
                   "liquidation_confirm", "ack_flow", "set_profile", "add_sim_capital", "set_filters",
                   "update_request", "set_radar_mode",
+                  # PATCH 21 : mode de la surveillance des baleines (observation, filtre en simulation, arrêt)
+                  "set_baleines_mode",
                   # PATCH 14.2 : clés d'accès (Face ID) et vérification de la phrase de signature
                   "passkey_enroll", "passkey_revoke", "passkey_test", "signature_test"}
 MAJ_DEMANDE_TTL_MS = 15 * 60_000
@@ -268,6 +270,13 @@ class Engine:
         self._derniere_intention_sortie: dict[tuple[str, str], str] = {}  # PATCH 16 : (mode, marché) -> intent_id
         from .analyse.haute_frequence import AnalyseurHF
         self.hf = AnalyseurHF()  # PATCH 14 : analyse haute fréquence (chaque seconde)
+        from .baleines.surveillance import SurveillanceBaleines
+        # PATCH 21 : surveillance des baleines (données publiques ; observation par défaut ; jamais d'effet en réel)
+        self.baleines = SurveillanceBaleines(str((self.db.kv_get("baleines_mode") or {}).get("mode") or "observation"))
+        try:
+            self.baleines.restaurer(self.db.kv_get("baleines"))
+        except Exception:  # noqa: BLE001 — journal d'affichage illisible : repris vide, rien n'est supprimé en base
+            log.warning("journal des baleines non relu au démarrage")
         self.hf_recus = 0
         self._hf_hist: set[str] = set()
         self.evenementiel: Any = None  # PATCH 14 : stratégie événementielle (désactivable, jamais en réel)
@@ -937,6 +946,8 @@ class Engine:
                     res = self.set_filters(payload.get("filtres"), actor)
                 elif c == "set_radar_mode":
                     res = self.set_radar_mode(payload.get("mode"), actor)
+                elif c == "set_baleines_mode":
+                    res = self.set_baleines_mode(payload.get("mode"), actor)
                 else:
                     res = {"ok": False, "reasons": ["commande inconnue"]}
             except Exception as e:  # noqa: BLE001
@@ -1083,6 +1094,7 @@ class Engine:
         try:
             self.hf.etat(mk).transaction(ts, px, q, cote)
             self.hf_recus += 1
+            self.baleines.transaction(mk, ts, px, q, cote)
             if self.anticipation is not None and self.evenementiel is not None and mk in self.evenementiel.surveillance:
                 self.anticipation.transaction(mk, ts, px, q, cote)
         except Exception:  # noqa: BLE001
@@ -1104,10 +1116,18 @@ class Engine:
                 bids = [(float(p), float(q)) for p, q in mf.book.levels("bids", 50)]
                 asks = [(float(p), float(q)) for p, q in mf.book.levels("asks", 50)]
                 e.carnet(bids, asks, mf.last_received_ms, mf.last_exchange_ms or None)
+                try:
+                    self.baleines.carnet(mk, bids, asks, mf.last_received_ms)
+                except Exception:  # noqa: BLE001 — observation : jamais bloquante
+                    log.warning("carnet ignoré par la surveillance des baleines", extra={"data": {"market": mk}})
             for mk in list(self.hf.marches):
                 if mk not in feed.markets:
                     self.hf.marches.pop(mk, None)
         photos = self.hf.seconde(now)
+        try:
+            self.baleines.seconde(now)
+        except Exception:  # noqa: BLE001 — observation : jamais bloquante
+            log.warning("seconde ignorée par la surveillance des baleines")
         if self.evenementiel is not None:
             self.evenementiel.seconde(photos, now)
             if self.anticipation is not None:
@@ -1268,6 +1288,21 @@ class Engine:
         self.db.exec("INSERT INTO audit(ts,actor,action,details) VALUES(?,?,?,?)",
                      (now, actor, "mode stratégie événementielle", json.dumps({"mode": mode})))
         return {"ok": True, "note": f"stratégie événementielle : mode {mode}"}
+
+    def set_baleines_mode(self, mode: Any, actor: str = "owner") -> dict[str, Any]:
+        """PATCH 21 — mode de la surveillance des baleines : observation (défaut), filtre_simulation (peut seulement REFUSER
+        un achat de la SIMULATION sur un marché en distribution) ou arrêt. Aucun mode n'agit sur le réel."""
+        from .baleines.surveillance import MODES
+        mode = str(mode or "")
+        if mode not in MODES:
+            return {"ok": False, "reasons": ["mode inconnu (observation, filtre_simulation ou arret) ; aucun effet sur le "
+                                             "réel n'est possible"]}
+        now = self.clock.now_ms()
+        self.db.kv_set("baleines_mode", {"mode": mode, "depuis_ms": now, "par": actor}, now)
+        self.baleines.mode = mode
+        self.db.exec("INSERT INTO audit(ts,actor,action,details) VALUES(?,?,?,?)",
+                     (now, actor, "mode surveillance des baleines", json.dumps({"mode": mode})))
+        return {"ok": True, "note": f"surveillance des baleines : mode {mode}"}
 
     def maj_surveillance(self) -> None:
         """Surveillance renforcée : nouvelles cotations Bitvavo détectées par le moteur lui-même via l'API Bitvavo (marché
@@ -1431,6 +1466,10 @@ class Engine:
             # PATCH 15 : arrêtés ; tant que l'archive n'est pas vérifiée, la dernière publication d'origine est conservée
             "adaptatif": self.adaptatif.etat() if self.adaptatif is not None else getattr(self, "_hf_adaptatif_conserve", None),
         }, self.clock.now_ms())
+        try:  # PATCH 21 : surveillance des baleines (publication bornée, journal repris au redémarrage)
+            self.db.kv_set("baleines", self.baleines.publication(self.clock.now_ms()), self.clock.now_ms())
+        except Exception:  # noqa: BLE001 — affichage seulement, jamais bloquant
+            log.warning("surveillance des baleines non publiée (affichage seulement)", exc_info=True)
         try:  # PATCH 14 (accueil) : historique des valeurs des portefeuilles virtuels, écrit seulement s'il a changé
             from .strategies import persistance
             self._courbes_pub = persistance.publier_courbes(self.db, self.clock.now_ms(), self.adaptatif,
@@ -2290,6 +2329,21 @@ class Engine:
                 self._record_decision(mode, p, False, p.reasons + [f"incohérence : {incoherence}"], True)
                 ent["reasons"] = list(p.reasons) + [f"incohérence : {incoherence}"]
                 continue
+            # PATCH 21 — surveillance des baleines (EXPÉRIMENTAL) : contexte enregistré dans la trace de chaque achat ; en
+            # mode « filtre_simulation » et en SIMULATION seulement, un achat sur un marché en distribution est REFUSÉ.
+            # Le module ne peut jamais déclencher, avancer ni agrandir un achat ; le réel n'est jamais filtré.
+            try:
+                avis = self.baleines.avis_achat(mk, self.clock.now_ms(), mode)
+            except Exception:  # noqa: BLE001 — une observation en échec ne bloque ni ne force aucun achat
+                avis = None
+            if avis is not None:
+                p.details["baleines"] = avis
+                if avis["refuse"] and mode == "simulation":
+                    motif = (f"filtre expérimental des baleines : distribution sur 1 h (solde {avis['solde_1h_eur']:.0f} €, "
+                             f"{avis['ordres_1h']} ordres) : achat refusé (simulation)")
+                    self._record_decision(mode, p, False, p.reasons + [motif], True)
+                    ent["reasons"] = list(p.reasons) + [motif]
+                    continue
             # exposition RECALCULÉE depuis le journal (un achat rempli dans ce cycle y figure déjà) ;
             # l'exécuteur ajoute les achats encore en attente dans sa transaction
             chk = self._check(st, "buy", p.amount_quote, True, equity, cash,

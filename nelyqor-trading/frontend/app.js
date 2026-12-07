@@ -1,14 +1,14 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261206-21";
-import { ICON, LOGO } from "./icons.js?v=20261206-21";
-import { signCommand } from "./sig.js?v=20261206-21";
-import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261206-21";
-import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261206-21";
-import { DUREE_PERIODE, PERIODES_COURBE, courbe as courbePrix, fenetre, fusionBougies, fusionTransactions } from "./courbe.js?v=20261206-21";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios, objectifPrix } from "./position.js?v=20261206-21";
-import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261206-21";
-import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261206-21";
+import { DEMO } from "./demo.js?v=20261207-22";
+import { ICON, LOGO } from "./icons.js?v=20261207-22";
+import { signCommand } from "./sig.js?v=20261207-22";
+import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261207-22";
+import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261207-22";
+import { DUREE_PERIODE, PERIODES_COURBE, courbe as courbePrix, fenetre, fusionBougies, fusionTransactions } from "./courbe.js?v=20261207-22";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios, objectifPrix } from "./position.js?v=20261207-22";
+import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261207-22";
+import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261207-22";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1035,6 +1035,47 @@ function bindInvTous() {
 
 // ---------------------------------------------------------------- vues
 const views = {
+  // PATCH 21 — surveillance des baleines : gros ordres exécutés et murs du carnet, données PUBLIQUES de Bitvavo publiées
+  // par le moteur ; aucune identité, aucune estimation inventée. Le filtre expérimental n'agit qu'en simulation.
+  async baleines() {
+    const r = await api("/api/baleines");
+    const now = r.maintenant_ms || Date.now();
+    const ETAT = { accumulation: ["ok", "accumulation"], distribution: ["bad", "distribution"], neutre: ["sim", "neutre"], insuffisant: ["inc", "données insuffisantes"] };
+    const TYPE = { ordre_baleine: "Gros ordre exécuté", mur_apparu: "Mur apparu", mur_retire: "Mur retiré avant d'être atteint", mur_consomme: "Mur atteint par le prix" };
+    const modes = [["observation", "Observation"], ["filtre_simulation", "Filtre (simulation)"], ["arret", "Arrêt"]];
+    const fen = (f) => f ? `${eur(f.achat_eur)} / ${eur(f.vente_eur)} · solde <b class="${cls(f.solde_eur)}">${eur(f.solde_eur)}</b>${f.part_volume != null ? ` · ${esc((f.part_volume * 100).toFixed(1))} % du volume` : ""}` : "—";
+    const marches = (r.marches || []).slice(0, 25);
+    const evs = (r.evenements || []).slice(0, 60);
+    const dec = (r.decisions || []).slice(0, 30);
+    const pr = r.parametres || {};
+    return `<h1>Baleines</h1>
+    <div class="card"><div class="card-t">${ICON.whale}<span class="grow">Surveillance des gros ordres</span><span class="pill inc">expérimental</span></div>
+      <div class="seg" id="baleines-mode">${modes.map(([k, l]) => `<button class="btn ${r.mode === k ? "primary" : ""}" data-baleines-mode="${k}">${l}</button>`).join("")}</div>
+      <p class="reason"><b>Observation</b> (par défaut) : le contexte des baleines est enregistré avec chaque décision d'achat, sans aucun effet. <b>Filtre (simulation)</b> : un achat de la SIMULATION est refusé si le marché est en distribution sur 1 h. Le filtre ne peut que refuser : il ne déclenche ni n'agrandit jamais un achat. <b>Le mode réel n'est jamais concerné.</b></p>
+      <div class="row"><span>Transactions publiques analysées</span><b>${esc(r.transactions_recues ?? "—")}</b></div>
+      <div class="row"><span>Ordres reconstitués</span><b>${esc(r.ordres_regroupes ?? "—")}</b></div>
+      <div class="row"><span>Marchés suivis</span><b>${esc(r.marches_suivis ?? "—")}</b></div>
+      <p class="mute">${r.publie && r.ts ? `Publié ${esc(relTime(r.ts))} par le moteur.` : "Le moteur n'a pas encore publié de surveillance (flux WebSocket en attente)."}</p></div>
+    <div class="card"><div class="card-t">${ICON.markets}<span class="grow">Pression des baleines par marché</span></div>
+      <p class="reason">Achats / ventes des gros ordres (≥ ${esc(((pr.quantile || 0.995) * 100).toFixed(1))}e centile du marché et ≥ ${eur(pr.plancher_eur || 10000)}). État sur 1 h : accumulation ou distribution si le solde dépasse ${esc(((pr.etat_part || 0.6) * 100).toFixed(0))} % du volume des baleines, avec au moins ${esc(pr.etat_min_ordres || 3)} ordres. Hypothèse non validée.</p>
+      ${marches.length ? marches.map((m) => { const h = (m.fenetres || {})["1h"] || {}; const e = ETAT[h.etat] || ["inc", h.etat || "—"];
+        return `<div class="radar-item"><div class="row"><span><b>${esc(m.marche)}</b></span><span class="pill ${e[0]}">${esc(e[1])}</span></div>
+        <div class="row mute"><span>15 min</span><span>${fen((m.fenetres || {})["15min"])}</span></div>
+        <div class="row mute"><span>1 h</span><span>${fen(h)}</span></div>
+        <div class="row mute"><span>24 h</span><span>${fen((m.fenetres || {})["24h"])}</span></div>
+        <div class="row mute"><span>Seuil baleine</span><span>${eur(m.seuil_eur)} ${m.seuil_calibre ? "(calibré)" : "(en apprentissage)"} · plus gros ordre ${eur(m.plus_gros_ordre_eur)}</span></div>
+        ${(m.murs || []).length ? `<ul class="why">${m.murs.map((w) => `<li>Mur ${w.cote === "achat" ? "acheteur" : "vendeur"} ${eur(w.eur)} à ${esc(w.prix)} (${w.distance != null ? esc((w.distance * 100).toFixed(2)) + " %" : "—"}), depuis ${esc(w.duree_s)} s</li>`).join("")}</ul>` : ""}</div>`; }).join("")
+        : `<p class="mute">Aucun gros ordre ni mur détecté pour l'instant.</p>`}</div>
+    <div class="card"><div class="card-t">${ICON.swap}<span class="grow">Journal des baleines</span></div>
+      ${evs.length ? evs.map((x) => `<div class="row"><span><b>${esc(x.marche)}</b> · ${esc(TYPE[x.type] || x.type)} · ${x.cote === "achat" ? "achat" : "vente"}<br><span class="mute">${paris(x.ts)}${x.transactions ? ` · ${esc(x.transactions)} transactions` : ""}${x.duree_s ? ` · présent ${esc(x.duree_s)} s` : ""}</span></span><b class="${x.cote === "achat" ? "good" : "bad"}">${eur(x.eur)}</b></div>`).join("")
+        : `<p class="mute">Journal vide : aucun événement depuis la mise en service.</p>`}</div>
+    <div class="card"><div class="card-t">${ICON.robot}<span class="grow">Décisions du robot comparées</span></div>
+      <p class="reason">Achats proposés par le robot sur un marché en distribution : en observation, ils ne sont PAS refusés (le fait est seulement noté pour comparer ensuite) ; en filtre, seuls ceux de la simulation sont refusés.</p>
+      ${dec.length ? dec.map((d) => `<div class="row"><span><b>${esc(d.marche)}</b> · ${esc(d.mode_decision === "real" ? "réel" : "simulation")}<br><span class="mute">${paris(d.ts)} · solde 1 h ${eur(d.solde_1h_eur)} · ${esc(d.ordres_1h)} ordres</span></span><span class="pill ${d.refuse ? "bad" : "inc"}">${d.refuse ? "refusé" : "noté seulement"}</span></div>`).join("")
+        : `<p class="mute">Aucun achat proposé sur un marché en distribution pour l'instant.</p>`}</div>
+    <div class="card"><div class="card-t">${ICON.info}<span class="grow">Limites</span></div>
+      <ul class="why">${(r.limites || ["Données publiques de Bitvavo seulement : aucune identité ni portefeuille."]).map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>`;
+  },
   // PATCH 14 — Opportunity Radar : données RÉELLES du service radar (API publiques des plateformes, actualités) et journal
   // de la stratégie événementielle ; aucune estimation inventée (« non disponible » / « indéterminé » sinon).
   async radar() {
@@ -1806,6 +1847,7 @@ function bind() {
   bindGraphiqueMarche();
   if (!$("#g-chart") && !$("#pos-chart") && !$("#p-chart")) { arreterFlux(); if (ui.courbe) { ui.courbe.h.detruire(); ui.courbe = null; } }   // plus aucun graphique affiché : flux fermé
   document.querySelectorAll("[data-radar-mode]").forEach((b) => { b.onclick = () => run(() => cmd("/api/control/radar_mode", { mode: b.dataset.radarMode })); });
+  document.querySelectorAll("[data-baleines-mode]").forEach((b) => { b.onclick = () => run(() => cmd("/api/control/baleines_mode", { mode: b.dataset.baleinesMode })); });
   bindMaj(cmd);
   bindFaceId(cmd);
   bindSecurity();
