@@ -190,6 +190,14 @@ case "$MODE" in
     DEPART_OK=0
     if [ "$DEPART" = 1 ]; then
       log "   nouveau départ : arrêt du moteur et de l'API, archive, remise à zéro de la simulation"
+      # PATCH 23 : journaux des conteneurs conservés AVANT leur recréation (Docker les efface avec le conteneur)
+      JLOG="$STATE/journaux-avant-$DEPART_ID-$(date -u +%Y%m%dT%H%M%SZ).log.gz"
+      if (umask 077; $DOCKER compose logs --no-color --timestamps engine api 2>/dev/null | gzip -c > "$JLOG") \
+           && [ -s "$JLOG" ]; then
+        log "   journaux du moteur et de l'API conservés : $JLOG"
+      else
+        log "   ATTENTION : journaux des conteneurs non conservés (la base et la sauvegarde chiffrée le sont)"
+      fi
       git checkout -q --detach "$TARGET" && $DOCKER tag "$KEEP_IMG:candidat" "$IMG" \
         && $DOCKER compose stop engine api > /dev/null 2>&1 || die "arrêt pour le nouveau départ impossible : INTERVENTION REQUISE"
       sleep "${NELYQOR_UPDATE_DEPART_PAUSE_S:-20}"   # le dernier battement du moteur arrêté doit vieillir (contrôle du script)

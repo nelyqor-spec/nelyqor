@@ -413,6 +413,9 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         meta = {k: v for k, v in (database.kv_get(f"position_meta_{mode}", {}) or {}).items() if k in garder}
         return {**split, "mode": mode, "equity_eur": None if perimee else str(last), "capital_initial_eur": str(initial),
                 "apports_nets_eur": str(net), "nouveau_depart": _depart_public(database) if mode == "simulation" else None,
+                # PATCH 23 : performance de la période AVANT le nouveau départ, séparée (jamais additionnée)
+                "performances_avant_depart": database.kv_get("performances_avant_depart") if mode == "simulation"
+                else None,
                 "pnl_trading_eur": None if perimee else str(pnl), "twr": str(twr(series)) if len(series) > 1 else "0",
                 "twr_depuis_ms": series[0][0] if series else None,
                 "capital_engage_eur": str(engage),

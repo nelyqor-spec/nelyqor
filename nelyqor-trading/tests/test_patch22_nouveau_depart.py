@@ -272,6 +272,9 @@ def test_maj_avec_depart_une_seule_fois(env):  # noqa: F811
     assert head(env) == v3 and "NOUVEAU DÉPART « depart-500-2026-12 » enregistré" in r.stdout
     log = (env["tmp"] / "docker.log").read_text()
     assert "compose stop engine api" in log and "down" not in log
+    # PATCH 23 : journaux des conteneurs conservés AVANT leur arrêt et leur recréation
+    assert log.index("compose logs --no-color --timestamps engine api") < log.index("compose stop engine api")
+    assert list(env["state"].glob("journaux-avant-depart-500-2026-12-*.log.gz"))
     mark = json.loads((env["state"] / "nouveau_depart.json").read_text())
     assert mark["id"] == "depart-500-2026-12" and mark["commit"] == v3 and mark["sauvegarde_avant"] == str(env["save"])
     assert "\tok-nouveau-depart\t" in (env["state"] / "versions.log").read_text()

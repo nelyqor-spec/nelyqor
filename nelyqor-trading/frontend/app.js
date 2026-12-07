@@ -1470,6 +1470,12 @@ const views = {
       ${pnlRows(pf, "cap-")}
       <div class="row"><span>Frais cumulés ${q("frais")}</span><span>${eur(pf.frais_eur)}</span></div>
       ${rendementRows(pf, "cap-")}</div>
+    ${pf.performances_avant_depart ? (() => { const a = pf.performances_avant_depart; const p0 = a.periode || {}; return `<div class="card" id="anciennes-performances"><div class="card-t">${ICON.info}<span class="grow">Période précédente (avant le nouveau départ)</span></div>
+      <p class="reason">Du ${esc(jourFr(p0.debut_ms))} au ${esc(jourFr(p0.fin_ms))}. Ces résultats sont archivés à part : ils ne sont jamais additionnés à la période actuelle.</p>
+      <div class="row"><span>Capital engagé</span><span>${eur(a.capital_engage_eur)}</span></div>
+      <div class="row"><span>Capital final</span><span>${eur(a.capital_final_eur)}</span></div>
+      <div class="row"><span>Résultat</span><b class="${cls(a.resultat_eur)}">${varTxt(a.resultat_eur, a.rendement_simple)}</b></div>
+      <div class="row sub"><span>Frais · exécutions</span><span>${eur(a.frais_eur)} · ${esc(a.executions)} (${esc(a.achats)} achats, ${esc(a.ventes)} ventes)</span></div></div>`; })() : ""}
     <div class="card" id="rubrique-financiere"><div class="card-t">${ICON.server}<span class="grow">Rubrique financière secondaire</span></div>
       <div class="row"><span>Hébergement estimé ${q("hebergement")}</span><span>${eur(pf.cout_hebergement_estime_eur)}</span></div>
       <div class="row"><span>Résultat économique (après hébergement)</span><b class="${cls(pf.resultat_economique_eur)}">${eur(pf.resultat_economique_eur)}</b></div>

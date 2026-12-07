@@ -49,6 +49,42 @@ TABLES_CONSERVEES = ("markets", "candles", "book_snapshots", "predictions", "exp
                      "opportunites", "apprentissage")
 
 
+CLE_ANCIENNES = "performances_avant_depart"
+# capital initial de la simulation AVANT tout nouveau départ (= Settings.initial_capital_eur, vérifié par les tests)
+CAPITAL_AVANT_DEFAUT = "100"
+
+
+def performances(c: sqlite3.Connection) -> dict[str, Any]:
+    """PATCH 23 — bilan de la période de simulation qui s'achève, calculé AVANT la suppression et conservé à part
+    (clé `performances_avant_depart`) : l'ancienne performance reste consultable, séparée de la nouvelle."""
+    prec = _kv(c, CLE) or {}
+    initial = Decimal(str(prec.get("capital_eur") or CAPITAL_AVANT_DEFAUT))
+    apports = Decimal(0)
+    for kind, v in c.execute("SELECT kind, value_eur FROM external_flows WHERE mode=? AND identified=1", (MODE,)):
+        apports += Decimal(str(v)) * (1 if kind == "deposit" else -1)
+    prem = c.execute("SELECT MIN(ts) FROM equity_snapshots WHERE mode=?", (MODE,)).fetchone()[0]
+    dern = c.execute("SELECT ts, equity_eur FROM equity_snapshots WHERE mode=? ORDER BY ts DESC LIMIT 1",
+                     (MODE,)).fetchone()
+    frais, n_fills, achats, ventes = c.execute(
+        "SELECT COALESCE(SUM(CAST(fee_eur AS REAL)),0), COUNT(*), SUM(side='buy'), SUM(side='sell') FROM fills "
+        "WHERE mode=?", (MODE,)).fetchone()
+    final = Decimal(str(dern[1])) if dern else None
+    engage = initial + apports
+    res = None if final is None else final - engage
+    retour = _kv(c, "retour_experience") or {}
+    return {"periode": {"debut_ms": prem, "fin_ms": dern[0] if dern else None,
+                        "depart_precedent": prec.get("id")},
+            "capital_initial_eur": str(initial), "apports_nets_eur": str(apports), "capital_engage_eur": str(engage),
+            "capital_final_eur": None if final is None else str(final),
+            "resultat_eur": None if res is None else str(res.quantize(Decimal("0.01"))),
+            "rendement_simple": None if res is None or engage <= 0 else str((res / engage).quantize(Decimal("0.000001"))),
+            "frais_eur": f"{float(frais or 0):.4f}", "executions": int(n_fills or 0), "achats": int(achats or 0),
+            "ventes": int(ventes or 0),
+            "valorisation": "dernier instantané du moteur avant le départ",
+            "retour_experience": {k: retour.get(k) for k in ("n", "par_categorie", "lecons", "reevaluation")
+                                  if k in retour}}
+
+
 class DepartRefuse(RuntimeError):
     """Le nouveau départ n'est pas appliqué ; rien n'a été modifié."""
 
@@ -169,6 +205,7 @@ def appliquer(db_path: Path | str, cfg: dict[str, Any], version_moteur: str, now
     c = sqlite3.connect(db_path, isolation_level=None, timeout=5)
     try:
         c.execute("BEGIN EXCLUSIVE")
+        anciennes = performances(c)          # PATCH 23 : avant toute suppression, dans la même transaction
         supprime: dict[str, int] = {}
         for t in TABLES_PORTEFEUILLE + TABLES_DECISIONS:
             supprime[t] = c.execute(f"DELETE FROM {t} WHERE mode=?", (MODE,)).rowcount  # noqa: S608
@@ -188,9 +225,14 @@ def appliquer(db_path: Path | str, cfg: dict[str, Any], version_moteur: str, now
                "version_moteur": version_moteur or "inconnue", "archive": man["archive"], "archive_sha256": man["sha256"],
                "lignes_supprimees": supprime, "cles_retirees": cles, "acteur": acteur}
         hist = (_kv(c, CLE_HISTORIQUE) or []) + [rec]
-        for k, v in ((CLE, rec), (CLE_HISTORIQUE, hist)):
+        anciennes["depart"] = {"id": ident, "ts_ms": now_ms, "date_utc": rec["date_utc"]}
+        prec_anc = _kv(c, CLE_ANCIENNES)
+        hist_anc = (prec_anc.get("historique", []) if isinstance(prec_anc, dict) else []) + \
+            ([{k: v for k, v in prec_anc.items() if k != "historique"}] if isinstance(prec_anc, dict) else [])
+        anciennes["historique"] = hist_anc[-10:]
+        for k, v in ((CLE, rec), (CLE_HISTORIQUE, hist), (CLE_ANCIENNES, anciennes)):
             c.execute("INSERT INTO kv(k,v,updated_ms) VALUES(?,?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v, "
-                      "updated_ms=excluded.updated_ms", (k, json.dumps(rec if k == CLE else v), now_ms))
+                      "updated_ms=excluded.updated_ms", (k, json.dumps(v), now_ms))
         c.execute("INSERT INTO audit(ts,actor,action,ip,ok,details) VALUES(?,?,?,?,?,?)",
                   (now_ms, acteur, "nouveau départ de la simulation", "moteur", 1,
                    json.dumps({"id": ident, "capital_eur": capital, "version_moteur": rec["version_moteur"],
