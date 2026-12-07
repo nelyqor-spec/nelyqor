@@ -276,6 +276,8 @@ class Engine:
         self.lat_reseau_ms: deque[float] = deque(maxlen=2000)      # horodatage échange -> réception (réseau + échange)
         self.lat_ordre_ms: deque[float] = deque(maxlen=500)        # soumission -> réponse de l'exécuteur
         self.evaluations_reactives = 0
+        self._etapes: dict[str, Any] = {}                          # PATCH 25 : étapes de la réévaluation en cours
+        self.lat_etapes_ms: dict[str, deque[float]] = {}
         self._journal_reactif: deque[dict[str, Any]] = deque(maxlen=100)
         self.manquees = JournalManquees()          # PATCH 23 : opportunités manquées (observation seule)
         try:                                       # repris après un redémarrage ou une mise à jour (rien n'est perdu)
@@ -2431,11 +2433,16 @@ class Engine:
                     committed = self._exposure(mode, px) + ex.pending_buy_quote()
                     t_mk = time.perf_counter()
                     dfs, serie = self._serie_decision(mk, df, now)   # PATCH 23 (refonte) : série de décision
+                    t_sig = time.perf_counter()
+                    if reactif:                                       # PATCH 25 : étapes mesurées séparément
+                        self._etapes["indicateurs"] = round((t_sig - t_mk) * 1000, 3)
                     props = self.decider.evaluate_entry(st.info, st, df, equity, cash, committed, held.get(mk), depth,
                                                         held_returns=held_rets, profil=profil, filtres=filtres,
                                                         seuil_t=seuil_t, dernier_achat=derniers_achats.get(mk),
                                                         df_signal=dfs, risque_auto=risque_auto)
                     serie["duree_calcul_ms"] = round((time.perf_counter() - t_mk) * 1000, 2)
+                    if reactif:
+                        self._etapes["signal_et_decision"] = round((time.perf_counter() - t_sig) * 1000, 3)
                     dfd = dfs if dfs is not None else df
                     row["serie_decision"] = serie.get("serie")
                     pil = self._piliers(mk, df, rt_cost)
@@ -2553,8 +2560,11 @@ class Engine:
                     continue
             # exposition RECALCULÉE depuis le journal (un achat rempli dans ce cycle y figure déjà) ;
             # l'exécuteur ajoute les achats encore en attente dans sa transaction
+            t_chk = time.perf_counter()
             chk = self._check(st, "buy", p.amount_quote, True, equity, cash,
                               self._exposure(mode, px) + p.amount_quote, mode)
+            if reactif:
+                self._etapes["controles_prealables"] = round((time.perf_counter() - t_chk) * 1000, 3)
             if mode == "real":
                 self._apply_auth(chk, auth)
                 if chk.authenticated_cash is not None:
@@ -2568,6 +2578,8 @@ class Engine:
             t_ordre = time.perf_counter()
             r = await ex.submit(req, cash)
             self.lat_ordre_ms.append((time.perf_counter() - t_ordre) * 1000)   # latence d'exécution (hors réseau marché)
+            if reactif:   # PATCH 25 : contrôle indépendant du Guardian + journal + exécution fictive
+                self._etapes["guardian_et_execution"] = round((time.perf_counter() - t_ordre) * 1000, 3)
             if reactif:
                 p.details["reevaluation_immediate"] = True
             self._record_decision(mode, p, r.accepted, p.reasons + r.reasons, False, r.intent_id)
@@ -2648,16 +2660,30 @@ class Engine:
             if ev.get("priorite", 1) >= 2 and (time.perf_counter() - t_debut) * 1000 >= budget:
                 break                                       # changements simples : budget atteint, suite à la seconde
             self._file_reactive.pop(mk, None)
+            t_demande = time.perf_counter()
             async with self._verrou_decision:
                 t0 = time.perf_counter()
                 if ev.get("_t0"):
                     self.lat_interne_ms.append((t0 - ev["_t0"]) * 1000)
+                # PATCH 25 : décomposition de la latence (réception, file d'attente, attente du cycle de décision,
+                # indicateurs, signal et décision, contrôles, Guardian et exécution fictive)
+                self._etapes = {"file_attente": round((t_demande - ev["_t0"]) * 1000, 3) if ev.get("_t0") else None,
+                                "attente_cycle_decision": round((t0 - t_demande) * 1000, 3)}
+                if ev.get("ts_echange_ms") and ev.get("recu_ms"):
+                    self._etapes["reception"] = max(0, int(ev["recu_ms"]) - int(ev["ts_echange_ms"]))
                 try:
                     res = await self._reevaluer(mk, ev)
                 except Exception as e:  # noqa: BLE001 — une réévaluation en échec n'arrête rien (cycle normal intact)
                     log.warning("réévaluation immédiate en échec", extra={"data": {"market": mk, "err": type(e).__name__}})
                     res = {"resultat": f"échec ({type(e).__name__})"}
                 duree = (time.perf_counter() - t0) * 1000
+                etapes = dict(self._etapes)
+                self._etapes = {}
+                if isinstance(res, dict):
+                    res["etapes_ms"] = etapes
+                for k_, v_ in etapes.items():
+                    if isinstance(v_, (int, float)):
+                        self.lat_etapes_ms.setdefault(k_, deque(maxlen=2000)).append(float(v_))
             self.lat_evaluation_ms.append(duree)
             self.evaluations_reactives += 1
             st = self.reacteur.marches.get(mk)
@@ -2752,7 +2778,9 @@ class Engine:
                     "p99": round(p99, 2) if p99 is not None else None, "max": round(max(v), 2) if v else None}
         now = self.clock.now_ms()
         self.manquees.mettre_a_jour({mk: e.px for mk, e in self.reacteur.marches.items() if e.px}, now)
-        self.db.kv_set("opportunites_manquees", {"ts": now, **self.manquees.resume()}, now)
+        dep = self.db.kv_get("nouveau_depart") or {}
+        depart_ms = int(dep["ts_ms"]) if isinstance(dep, dict) and dep.get("ts_ms") else None
+        self.db.kv_set("opportunites_manquees", {"ts": now, **self.manquees.resume(depart_ms)}, now)
         self.db.kv_set("opportunites_manquees_etat", self.manquees.etat(), now)
         self.db.kv_set("reactivite", {
             "ts": self.clock.now_ms(), "mode": self.reactivite, "transactions_recues": self.reacteur.transactions,
@@ -2760,6 +2788,7 @@ class Engine:
             "en_attente": len(self._file_reactive),
             "latence_interne_ms": stats(self.lat_interne_ms), "duree_evaluation_ms": stats(self.lat_evaluation_ms),
             "latence_reseau_ms": stats(self.lat_reseau_ms), "latence_ordre_ms": stats(self.lat_ordre_ms),
+            "etapes_ms": {k: stats(v) for k, v in self.lat_etapes_ms.items()},
             "objectifs": {"latence_interne_mediane_ms": 250, "latence_interne_p95_ms": 1000},
             "journal": list(self._journal_reactif)[-50:]}, self.clock.now_ms())
 
