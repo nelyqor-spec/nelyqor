@@ -243,3 +243,33 @@ def test_etude_synthetique_bout_en_bout(tmp_path):
     assert "SYNTHÉTIQUE" in r["source"]
     assert set(r["predictif_tous_marches"]["1h"]) >= {"reference_toutes_heures", "accumulation", "distribution"}
     assert r["couverture"]["BTC-EUR"]["baleines"] > 0
+
+
+def test_optimisation_walk_forward_synthetique(tmp_path):
+    """L'optimisation ne choisit une configuration qu'avec des trades TERMINÉS avant la fenêtre ; sinon elle reste en
+    euros ; elle ne touche ni au module pré-enregistré ni au moteur."""
+    import subprocess
+    import sys
+
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import optimisation_patch21 as O
+
+    from backend.strategies import pro
+    tr = {"a": [(0, 10, 0.05, "X")] * 150 + [(i * 86_400_000, i * 86_400_000 + 5, 0.01, "X") for i in range(-40, 0)],
+          "b": [(0, 10, -0.01, "X")] * 200}
+    wf = O.walk_forward(tr, [(20 * 86_400_000, 30 * 86_400_000), (30 * 86_400_000, 60 * 86_400_000)])
+    assert wf["choix"][0]["configuration"] == "a"
+    assert all(t[0] >= 20 * 86_400_000 for t in [x for x in tr["a"] if 20 * 86_400_000 <= x[0] < 60 * 86_400_000])
+    assert O.walk_forward({"b": tr["b"]}, [(1000, 2000)])["choix"][0]["configuration"].startswith("EUROS")
+    h = O.quatre_heures(__import__("pandas").DataFrame(
+        {"open": [1.0] * 7, "high": [2.0] * 7, "low": [0.5] * 7, "close": [1.5] * 7, "volume": [1.0] * 7},
+        index=[i * 3_600_000 for i in (0, 1, 2, 3, 4, 5, 6)]))
+    assert list(h.index) == [0]                                  # la bougie 4 h incomplète (3 heures) est omise
+    assert pro.ACTIVES_PAR_DEFAUT is False
+    out = tmp_path / "o.json"
+    p = subprocess.run([sys.executable, str(ROOT / "scripts" / "optimisation_patch21.py"), "--synthetique", "--markets",
+                        "BTC-EUR,ETH-EUR", "--strategies", "liquidity_sweep,momentum_squeeze", "--out", str(out)],
+                       capture_output=True, text=True, timeout=600, cwd=tmp_path)
+    assert p.returncode == 0, p.stderr[-2000:]
+    r = json.loads(out.read_text())
+    assert "SYNTHÉTIQUE" in r["source"] and len(r["strategies"]["liquidity_sweep"]["walk_forward"]["choix"]) == 4

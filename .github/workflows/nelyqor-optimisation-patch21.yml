@@ -1,0 +1,54 @@
+# Nelyqor Trading — PATCH 21 : poursuite de l'optimisation des 8 stratégies EXPÉRIMENTALES (désactivées), en
+# walk-forward sur données RÉELLES publiques de Bitvavo (bougies 15 min et 1 h, 730 jours, 24 marchés EUR).
+# Laboratoire uniquement : aucune clé, aucun ordre, aucune base de production, aucune activation.
+name: nelyqor-optimisation-patch21
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - "nelyqor-trading/scripts/optimisation_patch21.py"
+      - ".github/workflows/nelyqor-optimisation-patch21.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nelyqor-optimisation-patch21-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: nelyqor-trading
+
+env:
+  NELYQOR_REAL_TRADING_ALLOWED: "false"
+  NELYQOR_ROLE: lab
+  TZ: UTC
+  MARCHES: BTC-EUR,ETH-EUR,SOL-EUR,XRP-EUR,ADA-EUR,DOGE-EUR,LTC-EUR,DOT-EUR,LINK-EUR,AVAX-EUR,NEAR-EUR,BCH-EUR,TRX-EUR,XLM-EUR,ATOM-EUR,UNI-EUR,AAVE-EUR,SHIB-EUR,ETC-EUR,HBAR-EUR,ALGO-EUR,FIL-EUR,INJ-EUR,TAO-EUR
+
+jobs:
+  optimisation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13", cache: pip, cache-dependency-path: nelyqor-trading/requirements.lock}
+      - run: pip install -r requirements.lock
+      - name: Bougies 1 h et 15 min publiques (730 jours, 24 marchés EUR)
+        run: |
+          python scripts/download_candles.py --interval 1h --days 730 --pause 0.05 --time-budget 1800 --markets "$MARCHES"
+          python scripts/download_candles.py --interval 15m --days 730 --pause 0.05 --time-budget 3000 --markets "$MARCHES"
+      - name: Optimisation walk-forward (performance de la procédure, hors échantillon)
+        run: python scripts/optimisation_patch21.py --markets "$MARCHES" --out ../optimisation_patch21.json | tee ../optimisation_patch21.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nelyqor-optimisation-patch21
+          path: |
+            optimisation_patch21.json
+            optimisation_patch21.txt
+          retention-days: 90
