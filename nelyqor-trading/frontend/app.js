@@ -1,14 +1,14 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261206-20";
-import { ICON, LOGO } from "./icons.js?v=20261206-20";
-import { signCommand } from "./sig.js?v=20261206-20";
-import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261206-20";
-import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261206-20";
-import { DUREE_PERIODE, PERIODES_COURBE, courbe as courbePrix, fenetre, fusionBougies, fusionTransactions } from "./courbe.js?v=20261206-20";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios } from "./position.js?v=20261206-20";
-import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261206-20";
-import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261206-20";
+import { DEMO } from "./demo.js?v=20261208-23";
+import { ICON, LOGO } from "./icons.js?v=20261208-23";
+import { signCommand } from "./sig.js?v=20261208-23";
+import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261208-23";
+import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261208-23";
+import { DUREE_PERIODE, PERIODES_COURBE, courbe as courbePrix, fenetre, fusionBougies, fusionTransactions } from "./courbe.js?v=20261208-23";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios, objectifPrix } from "./position.js?v=20261208-23";
+import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261208-23";
+import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261208-23";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1035,6 +1035,48 @@ function bindInvTous() {
 
 // ---------------------------------------------------------------- vues
 const views = {
+  // PATCH 21 — surveillance des baleines : gros ordres exécutés et murs du carnet, données PUBLIQUES de Bitvavo publiées
+  // par le moteur ; aucune identité, aucune estimation inventée. Le filtre expérimental n'agit qu'en simulation.
+  async baleines() {
+    const r = await api("/api/baleines");
+    const now = r.maintenant_ms || Date.now();
+    const ETAT = { accumulation: ["ok", "accumulation"], distribution: ["bad", "distribution"], neutre: ["sim", "neutre"], insuffisant: ["inc", "données insuffisantes"] };
+    const TYPE = { ordre_baleine: "Gros ordre exécuté", mur_apparu: "Mur apparu", mur_retire: "Mur retiré avant d'être atteint", mur_consomme: "Mur atteint par le prix" };
+    const modes = [["observation", "Observation"], ["filtre_simulation", "Filtre (simulation)"], ["arret", "Arrêt"]];
+    const fen = (f) => f ? `${eur(f.achat_eur)} / ${eur(f.vente_eur)} · solde <b class="${cls(f.solde_eur)}">${eur(f.solde_eur)}</b>${f.part_volume != null ? ` · ${esc(pc(f.part_volume))} du volume` : ""}` : "—";
+    const marches = (r.marches || []).slice(0, 25);
+    const evs = (r.evenements || []).slice(0, 60);
+    const dec = (r.decisions || []).slice(0, 30);
+    const pr = r.parametres || {};
+    const pc = (x, d = 1) => `${(x * 100).toLocaleString("fr-FR", { minimumFractionDigits: d, maximumFractionDigits: d })} %`;
+    return `<h1>Baleines</h1>
+    <div class="card"><div class="card-t">${ICON.whale}<span class="grow">Surveillance des gros ordres</span><span class="pill inc">expérimental</span></div>
+      <div class="seg" id="baleines-mode">${modes.map(([k, l]) => `<button class="btn ${r.mode === k ? "primary" : ""}" data-baleines-mode="${k}">${l}</button>`).join("")}</div>
+      <p class="reason"><b>Observation</b> (par défaut) : le contexte des baleines est enregistré avec chaque décision d'achat, sans aucun effet. <b>Filtre (simulation)</b> : un achat de la SIMULATION est refusé si le marché est en distribution sur 1 h. Le filtre ne peut que refuser : il ne déclenche ni n'agrandit jamais un achat. <b>Le mode réel n'est jamais concerné.</b></p>
+      <div class="row"><span>Transactions publiques analysées</span><b>${esc(r.transactions_recues ?? "—")}</b></div>
+      <div class="row"><span>Ordres reconstitués</span><b>${esc(r.ordres_regroupes ?? "—")}</b></div>
+      <div class="row"><span>Marchés suivis</span><b>${esc(r.marches_suivis ?? "—")}</b></div>
+      <p class="mute">${r.publie && r.ts ? `Publié ${esc(relTime(r.ts))} par le moteur.` : "Le moteur n'a pas encore publié de surveillance (flux WebSocket en attente)."}</p></div>
+    <div class="card"><div class="card-t">${ICON.markets}<span class="grow">Pression des baleines par marché</span></div>
+      <p class="reason">Achats / ventes des gros ordres (≥ ${esc(pc(pr.quantile || 0.995).replace(" %", ""))}e centile du marché et ≥ ${eur(pr.plancher_eur || 10000)}). État sur 1 h : accumulation ou distribution si le solde dépasse ${esc(pc(pr.etat_part || 0.6, 0))} du volume des baleines, avec au moins ${esc(pr.etat_min_ordres || 3)} ordres. Hypothèse non validée.</p>
+      ${marches.length ? marches.map((m) => { const h = (m.fenetres || {})["1h"] || {}; const e = ETAT[h.etat] || ["inc", h.etat || "—"];
+        return `<div class="radar-item"><div class="row"><span><b>${esc(m.marche)}</b></span><span class="pill ${e[0]}">${esc(e[1])}</span></div>
+        <div class="bal-f"><span>15 min</span><span>${fen((m.fenetres || {})["15min"])}</span></div>
+        <div class="bal-f"><span>1 h</span><span>${fen(h)}</span></div>
+        <div class="bal-f"><span>24 h</span><span>${fen((m.fenetres || {})["24h"])}</span></div>
+        <div class="bal-f"><span>Seuil</span><span>${eur(m.seuil_eur)} ${m.seuil_calibre ? "(calibré)" : "(en apprentissage)"} · plus gros ordre ${eur(m.plus_gros_ordre_eur)}</span></div>
+        ${(m.murs || []).length ? `<ul class="why">${m.murs.map((w) => `<li>Mur ${w.cote === "achat" ? "acheteur" : "vendeur"} ${eur(w.eur)} à ${esc(Number(w.prix).toLocaleString("fr-FR", { maximumFractionDigits: 8 }))} (${w.distance != null ? esc(pc(w.distance, 2)) : "—"}), depuis ${esc(w.duree_s)} s</li>`).join("")}</ul>` : ""}</div>`; }).join("")
+        : `<p class="mute">Aucun gros ordre ni mur détecté pour l'instant.</p>`}</div>
+    <div class="card"><div class="card-t">${ICON.swap}<span class="grow">Journal des baleines</span></div>
+      ${evs.length ? evs.map((x) => `<div class="row"><span><b>${esc(x.marche)}</b> · ${esc(TYPE[x.type] || x.type)} · ${x.cote === "achat" ? "achat" : "vente"}<br><span class="mute">${paris(x.ts)}${x.transactions ? ` · ${esc(x.transactions)} transactions` : ""}${x.duree_s ? ` · présent ${esc(x.duree_s)} s` : ""}</span></span><b class="${x.cote === "achat" ? "good" : "bad"}">${eur(x.eur)}</b></div>`).join("")
+        : `<p class="mute">Journal vide : aucun événement depuis la mise en service.</p>`}</div>
+    <div class="card"><div class="card-t">${ICON.robot}<span class="grow">Décisions du robot comparées</span></div>
+      <p class="reason">Achats proposés par le robot sur un marché en distribution : en observation, ils ne sont PAS refusés (le fait est seulement noté pour comparer ensuite) ; en filtre, seuls ceux de la simulation sont refusés.</p>
+      ${dec.length ? dec.map((d) => `<div class="row"><span><b>${esc(d.marche)}</b> · ${esc(d.mode_decision === "real" ? "réel" : "simulation")}<br><span class="mute">${paris(d.ts)} · solde 1 h ${eur(d.solde_1h_eur)} · ${esc(d.ordres_1h)} ordres</span></span><span class="pill ${d.refuse ? "bad" : "inc"}">${d.refuse ? "refusé" : "noté seulement"}</span></div>`).join("")
+        : `<p class="mute">Aucun achat proposé sur un marché en distribution pour l'instant.</p>`}</div>
+    <div class="card"><div class="card-t">${ICON.info}<span class="grow">Limites</span></div>
+      <ul class="why">${(r.limites || ["Données publiques de Bitvavo seulement : aucune identité ni portefeuille."]).map((x) => `<li>${esc(x)}</li>`).join("")}</ul></div>`;
+  },
   // PATCH 14 — Opportunity Radar : données RÉELLES du service radar (API publiques des plateformes, actualités) et journal
   // de la stratégie événementielle ; aucune estimation inventée (« non disponible » / « indéterminé » sinon).
   async radar() {
@@ -1105,14 +1147,19 @@ const views = {
     const cur = (ui.posDirect && ui.posDirect.prix) || g.prix || pxOf(ui.mkCache, m), avg = Number(det.cout_moyen_eur || 0), qte = Number(det.quantite || 0);
     const actif = !!(row && row.statut === "actif");
     const stopPx = actif ? Number(row.declencheur) : Number((d.meta || {}).stop || od.stop || 0);
-    const objectif = od.objectifs && od.objectifs.prix_favorable ? Number(od.objectifs.prix_favorable) : null;
+    // PATCH 19 : l'objectif statistique est un rendement NET (frais, écart, glissement déduits). Avant la formule 2,
+    // le prix enregistré valait dernier × (1 + net) : il est corrigé ici du coût aller-retour enregistré À L'ACHAT
+    // (sinon les frais étaient déduits deux fois). Valeur enregistrée à l'achat, jamais recalculée pendant la détention.
+    const objectif = objectifPrix(od);
     const sc = scenarios({ qte, cout: det.cout_eur || (qte && avg ? qte * avg : null), frais: d.frais_taux, stop: stopPx, stopActif: actif, tp: null, objectif });
     const lat = cur && avg ? cur / avg - 1 : null, latEur = cur && qte ? qte * cur - Number(det.cout_eur || 0) : null;
     const tabs = [["graphique", "Graphique"], ["details", "Détails"], ["analyse", "Analyse"], ["historique", "Historique"]];
     const t = ui.posTab || "graphique";
     const age = o ? Math.max(0, Date.now() - o.ts) : null;
     const duree = age === null ? "—" : age < 3600e3 ? `${Math.round(age / 60e3)} min` : age < 86400e3 ? `${(age / 3600e3).toFixed(1).replace(".", ",")} h` : `${(age / 86400e3).toFixed(1).replace(".", ",")} j`;
-    const ln = (ic, k, v) => `<div class="drow">${ic}<span>${k}</span><b>${v}</b></div>`;
+    // PATCH 19 : une ligne sans icône plaçait son LIBELLÉ dans la colonne de 22 px réservée à l'icône (texte affiché
+    // verticalement, une lettre par ligne, sur iPhone) : la colonne reçoit désormais toujours un élément
+    const ln = (ic, k, v) => `<div class="drow">${ic || `<i aria-hidden="true"></i>`}<span>${k}</span><b>${v}</b></div>`;
     let body = "";
     if (t === "graphique") {
       // PATCH 18 : courbe du marché (mêmes 11 périodes que la page graphique), niveaux de la position superposés
@@ -1126,7 +1173,7 @@ const views = {
       body = `<div class="card dl">
         ${ln(ICON.markets, "Prix d'entrée (moyen)", prixFmt(avg))}${ln(ICON.coins, "Prix actuel", prixFmt(cur))}
         ${ln(ICON.target, "Sortie prévue (Take Profit)", "aucune · sortie dynamique")}
-        ${objectif ? ln(ICON.target, "Objectif statistique (non actif)", prixFmt(objectif)) : ""}
+        ${objectif ? ln(ICON.target, "Objectif statistique indicatif (à l'achat, non actif)", prixFmt(objectif)) : ""}
         ${ln(ICON.shield, `Sortie de sécurité (Stop Loss)`, stopPx ? `${prixFmt(stopPx)} ${actif ? "· actif" : "· NON actif"}` : "—")}
         ${ln(ICON.wallet, "Montant engagé (frais inclus)", eur(det.cout_eur))}${ln(ICON.layers, "Quantité", det.quantite ? Number(det.quantite).toLocaleString("fr-FR", { maximumFractionDigits: 8 }) : "—")}
         ${ln(ICON.scale, "Gain / perte latent", latEur !== null ? `<span class="${cls(latEur)}">${eur(latEur)} (${spct(lat)})</span>` : "—")}
@@ -1141,6 +1188,10 @@ const views = {
         <div class="card dl"><h3>Indicateurs enregistrés à l'achat</h3>
           ${ln("", "Espérance nette par signal (après frais)", od.esperance_nette !== undefined ? spct(od.esperance_nette) : "—")}
           ${ln("", "Signaux passés indépendants", esc(od.n_signaux_independants ?? "—"))}${ln("", "Solidité statistique (t)", esc(od.t_statistique ?? "—"))}
+          ${ln("", "Seuil t exigé à l'achat", od.seuil_t !== undefined ? esc(od.seuil_t) : "non enregistré")}
+          ${od.perte_estimee_au_stop !== undefined ? ln("", "Perte estimée au stop (à l'achat, frais compris)", `${spct(-od.perte_estimee_au_stop)} · budget ${eur(od.budget_perte_eur)}`) : ""}
+          ${od.contrainte_liante ? ln("", "Contrainte de taille", esc(od.contrainte_liante)) : ""}
+          ${o.version_regles ? ln("", "Règles de décision", `${esc(o.version_regles)} · ${paris(o.instantane_ms || o.ts)}`) : ln("", "Règles de décision", "version non enregistrée (achat antérieur au patch 19)")}
           ${ln("", "Régime du marché", esc(od.regime ?? "—"))}${ln("", "Coût aller-retour estimé", od.cout_aller_retour !== undefined ? pct(od.cout_aller_retour) : "—")}
           ${ln("", "Niveau de risque (expérimental)", o.risque !== null && o.risque !== undefined ? `${Math.round(o.risque)}/100` : "—")}
           ${ln("", "Confiance (expérimentale)", o.confiance !== null && o.confiance !== undefined ? `${Math.round(o.confiance)}/100` : "—")}
@@ -1163,9 +1214,10 @@ const views = {
       ${!actif && row ? `<p class="reason bad">⚠ NON PROTÉGÉE : ${esc(row.raison || "raison non publiée")}</p>` : ""}
       <div class="ptabs">${tabs.map(([k, l]) => `<button type="button" class="${k === t ? "on" : ""}" data-ptab="${k}">${l}</button>`).join("")}</div>
       ${body}
-      ${sc ? `<div class="scens">${scard("sc-fav", "Meilleur scénario", sc.fav ? `<b class="good">${spct(sc.fav.pct)}</b>` : "<b>—</b>", sc.fav ? `(${sc.fav.eur >= 0 ? "+" : ""}${eur(sc.fav.eur)})` : "", sc.fav ? "objectif statistique, pas un ordre" : "aucun objectif fixe")}
-        ${scard("sc-def", "Pire scénario", sc.def ? `<b class="bad">${spct(sc.def.pct)}</b>` : "<b>—</b>", sc.def ? `(${eur(sc.def.eur)})` : "", sc.def ? (sc.def.actif ? "au stop actif ; non garanti (glissement)" : "au stop visé NON actif ; non garanti") : "stop inconnu")}
-        ${scard("sc-rat", "Ratio Risque / Gain", `<b>${sc.ratio ? "1 : " + sc.ratio.toFixed(2).replace(".", ",") : "—"}</b>`, "", "frais de vente inclus")}</div>` : ""}`;
+      ${sc ? `<div class="scens">${scard("sc-fav", "Objectif statistique indicatif", sc.fav ? `<b class="${sc.fav.pct >= 0 ? "good" : "bad"}">${spct(sc.fav.pct)}</b>` : "<b>—</b>", sc.fav ? `(${sc.fav.eur >= 0 ? "+" : ""}${eur(sc.fav.eur)})` : "", sc.fav ? "75e centile des cycles passés, à l'achat ; pas un ordre" : "aucun objectif fixe")}
+        ${scard("sc-def", "Perte estimée au stop", sc.def ? `<b class="bad">${spct(sc.def.pct)}</b>` : "<b>—</b>", sc.def ? `(${eur(sc.def.eur)})` : "", sc.def ? (sc.def.actif ? "stop actuel, actif ; non garanti (glissement)" : "stop actuel, NON actif ; non garanti") : "stop inconnu")}
+        ${scard("sc-rat", "Rapport objectif / perte", `<b>${sc.ratio ? "1 : " + sc.ratio.toFixed(2).replace(".", ",") : "—"}</b>`, "", "indicatif ; frais de vente inclus")}</div>
+        <p class="reason">Position entière (${esc(qte ? Number(qte).toLocaleString("fr-FR", { maximumFractionDigits: 8 }) : "—")} unités, coût frais d'achat inclus), comparée à l'objectif enregistré à l'achat et au stop ACTUEL. Ce rapport n'est pas le critère d'achat : l'achat exige une espérance nette positive et démontrée sur TOUS les cycles passés (espérance et t enregistrés dans l'onglet Analyse).</p>` : ""}`;
   },
   async accueil() {
     // PATCH 14 (accueil) : /api/portefeuilles fournit AUSSI le portefeuille principal complet (aucune requête en double)
@@ -1336,6 +1388,7 @@ const views = {
     <div class="card capital sim" id="capital-fictif"><div class="card-t">${ICON.coins}<span class="grow">Capital de simulation</span>${q("apport")}</div>
       <div class="row"><span>Capital fictif actuel</span><b>${eur(pf.equity_eur)}</b></div>
       <div class="row"><span>Capital de départ</span><span>${eur(pf.capital_initial_eur)}</span></div>
+      ${pf.nouveau_depart ? `<div class="row" id="nouveau-depart"><span>Nouveau départ</span><span>${esc(new Date(pf.nouveau_depart.ts_ms).toLocaleDateString("fr-FR"))} · version ${esc(String(pf.nouveau_depart.version_moteur || "?").slice(0, 7))}</span></div>` : ""}
       <div class="row"><span>Apports fictifs</span><span id="apports">${eur(pf.apports_nets_eur)}</span></div>
       <div class="row"><span>Bénéfice de trading (hors apports)</span><b class="${cls(pf.pnl_trading_eur)}">${eur(pf.pnl_trading_eur)}</b></div>
       ${pf.mode === "real" ? `<p class="reason bad">Mode réel actif : l'apport fictif ne concerne que la simulation.</p>` : ""}
@@ -1796,6 +1849,7 @@ function bind() {
   bindGraphiqueMarche();
   if (!$("#g-chart") && !$("#pos-chart") && !$("#p-chart")) { arreterFlux(); if (ui.courbe) { ui.courbe.h.detruire(); ui.courbe = null; } }   // plus aucun graphique affiché : flux fermé
   document.querySelectorAll("[data-radar-mode]").forEach((b) => { b.onclick = () => run(() => cmd("/api/control/radar_mode", { mode: b.dataset.radarMode })); });
+  document.querySelectorAll("[data-baleines-mode]").forEach((b) => { b.onclick = () => run(() => cmd("/api/control/baleines_mode", { mode: b.dataset.baleinesMode })); });
   bindMaj(cmd);
   bindFaceId(cmd);
   bindSecurity();

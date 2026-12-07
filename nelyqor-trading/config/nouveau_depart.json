@@ -1,0 +1,5 @@
+{
+  "id": "depart-500-2026-12",
+  "capital_eur": "500",
+  "note": "Nouveau départ UNIQUE de la simulation, demandé par le propriétaire le 07/12/2026. Appliqué seulement par « scripts/mise_a_jour.sh --appliquer --nouveau-depart » ; un identifiant déjà appliqué est toujours refusé."
+}

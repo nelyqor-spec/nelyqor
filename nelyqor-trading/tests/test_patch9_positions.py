@@ -120,8 +120,10 @@ async def test_moteur_publie_les_bougies_des_positions_et_archive_la_decision(tm
 
 def test_frontend_maquette_positions_cliquables_et_onglets():
     js = (ROOT / "frontend" / "app.js").read_text()
-    for x in ('data-pos="', '"Graphique"', '"Détails"', '"Analyse"', '"Historique"', "Non protégée", "Meilleur scénario",
-              "Pire scénario", "Ratio Risque / Gain", "objectif statistique, pas un ordre", "NON actif", " l4"):
+    for x in ('data-pos="', '"Graphique"', '"Détails"', '"Analyse"', '"Historique"', "Non protégée",
+              # PATCH 19 : intitulés trompeurs remplacés (demande du propriétaire)
+              "Objectif statistique indicatif", "Perte estimée au stop", "Rapport objectif / perte", "pas un ordre",
+              "NON actif", " l4"):
         assert x in js, x
     css = (ROOT / "frontend" / "app.css").read_text()
     assert ".coin.badge.l4" in css and ".pos-chart-wrap.fs" in css

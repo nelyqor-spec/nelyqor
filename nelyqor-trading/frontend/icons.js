@@ -13,6 +13,8 @@ export const ICON = {
   star: S('<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/>'),
   starFull: S('<path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z" fill="currentColor"/>'),
   shield: S('<path d="M12 3 4 6v6c0 5 3.4 8.4 8 9 4.6-.6 8-4 8-9V6z"/><path d="m9 12 2 2 4-4"/>'),
+  // PATCH 21 : baleine (onglet de surveillance des gros ordres)
+  whale: S('<path d="M3 13c0 4 3.6 6 8 6 5 0 8.5-3 9-7 .2-1.5 1.2-2.5 2-3-1.4-.2-2.6.2-3.4 1-1-2-3.6-3-6.6-3C7 7 3 9 3 13z"/><path d="M8 12h.01M3 13c2 .5 4 .5 6 0"/>'),
   layers: S('<path d="m12 3 9 5-9 5-9-5z"/><path d="m3 13 9 5 9-5"/>'),
   robot: S('<rect x="5" y="8" width="14" height="11" rx="3"/><path d="M12 4v4M9 13h.01M15 13h.01M9 17h6M3 13v2M21 13v2"/>'),
   flask: S('<path d="M9 3h6M10 3v6L4.5 18.5A1.7 1.7 0 0 0 6 21h12a1.7 1.7 0 0 0 1.5-2.5L14 9V3"/><path d="M7 15h10"/>'),

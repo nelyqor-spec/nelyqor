@@ -30,6 +30,16 @@ export function scenarios({ qte, cout, frais, stop, stopActif, tp, objectif }) {
   return { fav, def, ratio };
 }
 
+// PATCH 19 — prix de l'objectif statistique enregistré à l'achat (formule 2 : déjà corrigée ; avant : correction du coût
+// aller-retour enregistré à l'achat ; sans ce coût enregistré, la valeur est affichée telle quelle)
+export function objectifPrix(od) {
+  const o = (od || {}).objectifs;
+  if (!o || !Number(o.prix_favorable)) return null;
+  if (o.formule === 2) return Number(o.prix_favorable);
+  const rt = Number(od.cout_aller_retour);
+  return Number(o.prix_favorable) * (Number.isFinite(rt) && rt > 0 ? 1 + rt : 1);
+}
+
 // ---------------------------------------------------------------- graphique en chandeliers (PATCH 10)
 export const DUREES = { "1m": 6e4, "5m": 3e5, "15m": 9e5, "1h": 36e5, "4h": 144e5, "1d": 864e5 };
 

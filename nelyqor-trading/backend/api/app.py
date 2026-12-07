@@ -30,6 +30,7 @@ from ..accounting.fiscal import Acquisition, Cession, compute_2086, rows_to_csv
 from ..accounting.ledger import twr
 from ..core.clock import PARIS, new_id, paris_str, utc_iso
 from ..core.config import ROOT, Settings
+from ..core.depart import capital_initial, depart_enregistre
 from ..core.logging import get_logger
 from ..core.num import D
 from ..guardian.guardian import REAL_CONFIRMATION_PHRASE
@@ -85,6 +86,10 @@ class LiquidationBody(ReauthBody, SignedFields):
 
 class RadarModeBody(BaseModel):
     mode: str = Field(pattern=r"^(observation|simulation|arret)$")  # jamais « reel »
+
+
+class BaleinesModeBody(BaseModel):
+    mode: str = Field(pattern=r"^(observation|filtre_simulation|arret)$")  # aucun mode n'agit sur le réel
 
 
 class MajBody(ReauthBody, SignedFields):
@@ -373,7 +378,7 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
             (mode,))][::-1]
         flows = database.q("SELECT ts, kind, value_eur FROM external_flows WHERE mode=? AND identified=1 ORDER BY ts", (mode,))
         net = sum((D(f["value_eur"]) * (1 if f["kind"] == "deposit" else -1) for f in flows), D(0))
-        initial = s.initial_capital_eur if mode == "simulation" else D(0)
+        initial = capital_initial(database, s.initial_capital_eur) if mode == "simulation" else D(0)
         last = D(snaps[-1]["equity_eur"]) if snaps else initial
         series = _twr_series(snaps, flows)
         fees = database.one("SELECT COALESCE(SUM(CAST(fee_eur AS REAL)),0) f FROM fills WHERE mode=?", (mode,))
@@ -393,7 +398,7 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         garder = set(split.get("positions_detail") or {}) | set(prot) | actifs
         meta = {k: v for k, v in (database.kv_get(f"position_meta_{mode}", {}) or {}).items() if k in garder}
         return {**split, "mode": mode, "equity_eur": None if perimee else str(last), "capital_initial_eur": str(initial),
-                "apports_nets_eur": str(net),
+                "apports_nets_eur": str(net), "nouveau_depart": _depart_public(database) if mode == "simulation" else None,
                 "pnl_trading_eur": None if perimee else str(pnl), "twr": str(twr(series)) if len(series) > 1 else "0",
                 "frais_eur": f"{fees['f'] if fees else 0:.4f}", "cout_hebergement_estime_eur": str(hosting.quantize(D('0.01'))),
                 "resultat_economique_eur": None if perimee else str((pnl - hosting).quantize(D("0.01"))),
@@ -428,7 +433,7 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                           "equity_snapshots WHERE mode=? AND ts>=? GROUP BY ts / ?) ORDER BY ts",
                           (mode, mode, start, bucket))
         flows = database.q("SELECT ts, kind, value_eur FROM external_flows WHERE mode=? AND identified=1 ORDER BY ts", (mode,))
-        initial = s.initial_capital_eur if mode == "simulation" else D(0)
+        initial = capital_initial(database, s.initial_capital_eur) if mode == "simulation" else D(0)
         pts, net, i = [], D(0), 0
         for r in rows:
             while i < len(flows) and int(flows[i]["ts"]) <= int(r["ts"]):
@@ -1011,6 +1016,17 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         hf = database.kv_get("haute_frequence") or {}
         return {"ts": hf.get("ts"), "analyse": (hf.get("marches") or {}).get(market)}
 
+    @app.get("/api/baleines")
+    def baleines(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 21 — surveillance des baleines : publication du moteur (données publiques Bitvavo), mode courant."""
+        pub = database.kv_get("baleines") or {}
+        mode = (database.kv_get("baleines_mode") or {}).get("mode", "observation")
+        return {**pub, "mode": mode, "publie": bool(pub), "maintenant_ms": int(time.time() * 1000)}
+
+    @app.post("/api/control/baleines_mode")
+    def baleines_mode(body: BaleinesModeBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
+        return command("set_baleines_mode", {"mode": body.mode}, request)
+
     @app.post("/api/control/radar_mode")
     def radar_mode(body: RadarModeBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
         return command("set_radar_mode", {"mode": body.mode}, request)
@@ -1574,3 +1590,11 @@ def read_news(path: Path) -> dict[str, Any]:
             "filtrage": {k: v for k, v in filt.items() if isinstance(k, str) and isinstance(v, int)},
             "traduction": {"disponible": bool(trad.get("disponible")), "moteur": txt(trad.get("moteur"), 80) or None},
             "note": "Actualités publiques collectées automatiquement ; aucune n'influence les décisions de trading."}
+
+
+def _depart_public(database: Any) -> dict[str, Any] | None:
+    """PATCH 22 : date, capital et version du moteur du nouveau départ de la simulation (sans chemin d'archive)."""
+    d = depart_enregistre(database)
+    if not d:
+        return None
+    return {k: d.get(k) for k in ("id", "date_utc", "ts_ms", "capital_eur", "version_moteur")}

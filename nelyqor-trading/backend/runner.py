@@ -33,6 +33,7 @@ from .accounting.ledger import ExternalFlow, Fill, Ledger
 from .accounting.reconcile import reconcile
 from .core.clock import Clock, new_id
 from .core.config import HardLimits, Settings, load_strategy_params
+from .core.depart import capital_initial as capital_depart
 from .core.disk import CRITIQUE, OK, DiskThresholds, free_mb, inodes_exhausted, is_disk_full_error, next_level
 from .core.logging import get_logger, register_secret, setup_logging
 from .core.num import ZERO, D, fmt
@@ -72,6 +73,28 @@ INTERVAL_MS = 3_600_000
 # achat. L'historique de décision est porté à 3000 bougies (≈ 125 jours), relu depuis la base du moteur et complété une
 # fois par marché auprès de Bitvavo (bougies publiques, fenêtres de 1440).
 HISTORY_BARS = 3000
+def invariants_achat(p: Any) -> str | None:
+    """PATCH 19 (P0) — invariants d'une proposition d'achat du moteur principal, revérifiés juste avant la soumission.
+    Renvoie le motif de l'incohérence, ou None."""
+    d = p.details or {}
+    if d.get("methode") != "cycle complet (PATCH 15)":
+        return None
+    t, k, m = d.get("t_statistique"), d.get("seuil_t"), d.get("esperance_nette")
+    if m is None or float(m) <= 0:
+        return "espérance nette non positive"
+    if t is None or k is None or float(t) < float(k):
+        return f"t = {t} sous le seuil {k}"
+    pe, bp = d.get("perte_estimee_au_stop_eur"), d.get("budget_perte_eur")
+    if pe is not None and bp is not None and float(pe) > float(bp) + 1e-9:
+        return f"perte au stop {pe} € > budget {bp} €"
+    stop, ref = d.get("stop"), d.get("prix_reference_achat")
+    if stop is not None and ref is not None and not 0 < float(stop) < float(ref):
+        return "stop non situé sous le prix d'entrée"
+    return None
+
+
+# PATCH 19 : version des règles de décision enregistrée dans chaque instantané d'achat (traçabilité)
+VERSION_REGLES_DECISION = "patch19-1"
 # PATCH 16 (P0) : rafraîchissement horaire borné en REQUÊTES (limite publique Bitvavo : 1000 points de poids par minute,
 # une bougie = 1 point) : jusqu'à 60 marchés déjà chargés (1 requête chacun) + 10 premiers chargements (≈ 3 requêtes)
 RAFRAICHIR_MAX_CHARGES = 60
@@ -119,6 +142,8 @@ AUTH_REFRESH_MS = 5_000  # soldes relus chez Bitvavo à chaque cycle de décisio
 KNOWN_COMMANDS = {"pause", "emergency_stop", "resume", "activate_real", "deactivate_real", "liquidation_estimate",
                   "liquidation_confirm", "ack_flow", "set_profile", "add_sim_capital", "set_filters",
                   "update_request", "set_radar_mode",
+                  # PATCH 21 : mode de la surveillance des baleines (observation, filtre en simulation, arrêt)
+                  "set_baleines_mode",
                   # PATCH 14.2 : clés d'accès (Face ID) et vérification de la phrase de signature
                   "passkey_enroll", "passkey_revoke", "passkey_test", "signature_test"}
 MAJ_DEMANDE_TTL_MS = 15 * 60_000
@@ -246,6 +271,13 @@ class Engine:
         self._derniere_intention_sortie: dict[tuple[str, str], str] = {}  # PATCH 16 : (mode, marché) -> intent_id
         from .analyse.haute_frequence import AnalyseurHF
         self.hf = AnalyseurHF()  # PATCH 14 : analyse haute fréquence (chaque seconde)
+        from .baleines.surveillance import SurveillanceBaleines
+        # PATCH 21 : surveillance des baleines (données publiques ; observation par défaut ; jamais d'effet en réel)
+        self.baleines = SurveillanceBaleines(str((self.db.kv_get("baleines_mode") or {}).get("mode") or "observation"))
+        try:
+            self.baleines.restaurer(self.db.kv_get("baleines"))
+        except Exception:  # noqa: BLE001 — journal d'affichage illisible : repris vide, rien n'est supprimé en base
+            log.warning("journal des baleines non relu au démarrage")
         self.hf_recus = 0
         self._hf_hist: set[str] = set()
         self.evenementiel: Any = None  # PATCH 14 : stratégie événementielle (désactivable, jamais en réel)
@@ -464,7 +496,7 @@ class Engine:
         self.last_markets_ms = now
 
     def _init_paper(self) -> None:
-        self.paper = SimulatedExchange(list(self.markets.values()), {"EUR": self.s.initial_capital_eur},
+        self.paper = SimulatedExchange(list(self.markets.values()), {"EUR": self.capital_initial()},
                                        self.fee_maker, self.fee_taker, self.clock.now_ms)
         self.paper_exec = ExecutionEngine(self.db, self.paper, self.guardian, self.markets, "simulation",
                                           self.s.bitvavo_operator_id, self.clock.now_ms, taker_fee=self.fee_taker)
@@ -705,7 +737,7 @@ class Engine:
         return led
 
     def _build_ledger(self, mode: str) -> Ledger:
-        led = Ledger(self.s.initial_capital_eur if mode == "simulation" else ZERO)
+        led = Ledger(self.capital_initial() if mode == "simulation" else ZERO)
         events: list[tuple[int, int, Any]] = []
         for f in self.db.q("SELECT * FROM fills WHERE mode=?", (mode,)):
             events.append((int(f["ts"]), 1, Fill(f["ts"], f["market"], f["side"], D(f["amount"]), D(f["price"]),
@@ -734,6 +766,10 @@ class Engine:
     def _first_fill_ts(self, mode: str, market: str) -> int:
         r = self.db.one("SELECT MIN(ts) t FROM fills WHERE mode=? AND market=? AND side='buy'", (mode, market))
         return int(r["t"]) if r and r["t"] else self.clock.now_ms()
+
+    def capital_initial(self) -> Decimal:
+        """Capital fictif initial de la simulation : celui du nouveau départ enregistré (PATCH 22), sinon le réglage."""
+        return capital_depart(self.db, self.s.initial_capital_eur)
 
     def held_positions(self, mode: str) -> dict[str, HeldPosition]:
         led = self._ledger(mode)
@@ -915,6 +951,8 @@ class Engine:
                     res = self.set_filters(payload.get("filtres"), actor)
                 elif c == "set_radar_mode":
                     res = self.set_radar_mode(payload.get("mode"), actor)
+                elif c == "set_baleines_mode":
+                    res = self.set_baleines_mode(payload.get("mode"), actor)
                 else:
                     res = {"ok": False, "reasons": ["commande inconnue"]}
             except Exception as e:  # noqa: BLE001
@@ -1061,6 +1099,7 @@ class Engine:
         try:
             self.hf.etat(mk).transaction(ts, px, q, cote)
             self.hf_recus += 1
+            self.baleines.transaction(mk, ts, px, q, cote)
             if self.anticipation is not None and self.evenementiel is not None and mk in self.evenementiel.surveillance:
                 self.anticipation.transaction(mk, ts, px, q, cote)
         except Exception:  # noqa: BLE001
@@ -1082,10 +1121,18 @@ class Engine:
                 bids = [(float(p), float(q)) for p, q in mf.book.levels("bids", 50)]
                 asks = [(float(p), float(q)) for p, q in mf.book.levels("asks", 50)]
                 e.carnet(bids, asks, mf.last_received_ms, mf.last_exchange_ms or None)
+                try:
+                    self.baleines.carnet(mk, bids, asks, mf.last_received_ms)
+                except Exception:  # noqa: BLE001 — observation : jamais bloquante
+                    log.warning("carnet ignoré par la surveillance des baleines", extra={"data": {"market": mk}})
             for mk in list(self.hf.marches):
                 if mk not in feed.markets:
                     self.hf.marches.pop(mk, None)
         photos = self.hf.seconde(now)
+        try:
+            self.baleines.seconde(now)
+        except Exception:  # noqa: BLE001 — observation : jamais bloquante
+            log.warning("seconde ignorée par la surveillance des baleines")
         if self.evenementiel is not None:
             self.evenementiel.seconde(photos, now)
             if self.anticipation is not None:
@@ -1246,6 +1293,21 @@ class Engine:
         self.db.exec("INSERT INTO audit(ts,actor,action,details) VALUES(?,?,?,?)",
                      (now, actor, "mode stratégie événementielle", json.dumps({"mode": mode})))
         return {"ok": True, "note": f"stratégie événementielle : mode {mode}"}
+
+    def set_baleines_mode(self, mode: Any, actor: str = "owner") -> dict[str, Any]:
+        """PATCH 21 — mode de la surveillance des baleines : observation (défaut), filtre_simulation (peut seulement REFUSER
+        un achat de la SIMULATION sur un marché en distribution) ou arrêt. Aucun mode n'agit sur le réel."""
+        from .baleines.surveillance import MODES
+        mode = str(mode or "")
+        if mode not in MODES:
+            return {"ok": False, "reasons": ["mode inconnu (observation, filtre_simulation ou arret) ; aucun effet sur le "
+                                             "réel n'est possible"]}
+        now = self.clock.now_ms()
+        self.db.kv_set("baleines_mode", {"mode": mode, "depuis_ms": now, "par": actor}, now)
+        self.baleines.mode = mode
+        self.db.exec("INSERT INTO audit(ts,actor,action,details) VALUES(?,?,?,?)",
+                     (now, actor, "mode surveillance des baleines", json.dumps({"mode": mode})))
+        return {"ok": True, "note": f"surveillance des baleines : mode {mode}"}
 
     def maj_surveillance(self) -> None:
         """Surveillance renforcée : nouvelles cotations Bitvavo détectées par le moteur lui-même via l'API Bitvavo (marché
@@ -1409,6 +1471,10 @@ class Engine:
             # PATCH 15 : arrêtés ; tant que l'archive n'est pas vérifiée, la dernière publication d'origine est conservée
             "adaptatif": self.adaptatif.etat() if self.adaptatif is not None else getattr(self, "_hf_adaptatif_conserve", None),
         }, self.clock.now_ms())
+        try:  # PATCH 21 : surveillance des baleines (publication bornée, journal repris au redémarrage)
+            self.db.kv_set("baleines", self.baleines.publication(self.clock.now_ms()), self.clock.now_ms())
+        except Exception:  # noqa: BLE001 — affichage seulement, jamais bloquant
+            log.warning("surveillance des baleines non publiée (affichage seulement)", exc_info=True)
         try:  # PATCH 14 (accueil) : historique des valeurs des portefeuilles virtuels, écrit seulement s'il a changé
             from .strategies import persistance
             self._courbes_pub = persistance.publier_courbes(self.db, self.clock.now_ms(), self.adaptatif,
@@ -1437,8 +1503,12 @@ class Engine:
             params = dict(getattr(strat, "p", {}) or {})
             garder = ("regime", "esperance_nette", "ecart_type", "n_signaux_independants", "cout_aller_retour",
                       "spread_bps", "t_statistique", "taille_reduite", "objectifs", "stop", "minimum_protegeable",
-                      "contrainte_liante", "profil", "fraction_retenue", "these", "horizon", "seuil_t", "methode")
+                      "contrainte_liante", "profil", "fraction_retenue", "these", "horizon", "seuil_t", "methode",
+                      "budget_risque_arrondi", "montant_optimiseur", "prix_reference_achat", "perte_estimee_au_stop",
+                      "perte_estimee_au_stop_eur", "budget_perte_eur", "rang_classement")
             rec = {"mode": mode, "marche": mk, "ts": now, "strategie": p.strategy, "action": p.action,
+                   # PATCH 19 : instantané TRAÇABLE de la décision d'achat (jamais réécrit ensuite)
+                   "version_regles": VERSION_REGLES_DECISION, "instantane_ms": now,
                    "intent_id": intent_id, "statut": "intention_acceptee (exécution à confirmer par le journal)",
                    "montant_eur": str(p.amount_quote), "type_ordre": p.order_type, "raisons": list(p.reasons)[-8:],
                    "risque": p.risk, "confiance": p.confidence, "avantage_prudent": p.edge,
@@ -2040,7 +2110,9 @@ class Engine:
         statuses[mk] = {"protege": ps.protected, "etat": ps.state, "declencheur": fmt(ps.trigger) if ps.trigger
                         else None, "quantite_couverte": fmt(ps.covered_qty),
                         "raison": ps.reason if h.stop > 0 or ps.protected else
-                        f"niveau de stop inconnu (méta ou bougies absentes) ; {ps.reason}"}
+                        f"niveau de stop inconnu (méta ou bougies absentes) ; {ps.reason}",
+                        # PATCH 19 : correspondance stop SOUHAITÉ (moteur) / stop ACCEPTÉ (échange) / quantité détenue
+                        "stop_souhaite": fmt(h.stop) if h.stop > 0 else None, "quantite_detenue": fmt(h.qty)}
         if not ps.protected:
             statuses[mk].update(etat_petite_position(st, h.qty, ps))
             # PATCH 13 — RÉCUPÉRATION d'une position non protégeable (ex. TIA-EUR) : aucune protection valide n'a pu être
@@ -2254,6 +2326,29 @@ class Engine:
                     continue
                 nouv[0].details["rang_classement"] = rang
                 p = nouv[0]
+            incoherence = invariants_achat(p)
+            if incoherence:
+                # PATCH 19 (P0) : garde-fou final — une proposition qui ne respecte pas les invariants de décision
+                # (espérance > 0, t ≥ seuil, perte au stop dans le budget) n'est JAMAIS soumise, quelle qu'en soit la cause
+                log.error("achat incohérent refusé", extra={"data": {"market": mk, "motif": incoherence}})
+                self._record_decision(mode, p, False, p.reasons + [f"incohérence : {incoherence}"], True)
+                ent["reasons"] = list(p.reasons) + [f"incohérence : {incoherence}"]
+                continue
+            # PATCH 21 — surveillance des baleines (EXPÉRIMENTAL) : contexte enregistré dans la trace de chaque achat ; en
+            # mode « filtre_simulation » et en SIMULATION seulement, un achat sur un marché en distribution est REFUSÉ.
+            # Le module ne peut jamais déclencher, avancer ni agrandir un achat ; le réel n'est jamais filtré.
+            try:
+                avis = self.baleines.avis_achat(mk, self.clock.now_ms(), mode)
+            except Exception:  # noqa: BLE001 — une observation en échec ne bloque ni ne force aucun achat
+                avis = None
+            if avis is not None:
+                p.details["baleines"] = avis
+                if avis["refuse"] and mode == "simulation":
+                    motif = (f"filtre expérimental des baleines : distribution sur 1 h (solde {avis['solde_1h_eur']:.0f} €, "
+                             f"{avis['ordres_1h']} ordres) : achat refusé (simulation)")
+                    self._record_decision(mode, p, False, p.reasons + [motif], True)
+                    ent["reasons"] = list(p.reasons) + [motif]
+                    continue
             # exposition RECALCULÉE depuis le journal (un achat rempli dans ce cycle y figure déjà) ;
             # l'exécuteur ajoute les achats encore en attente dans sa transaction
             chk = self._check(st, "buy", p.amount_quote, True, equity, cash,
@@ -2601,7 +2696,7 @@ class Engine:
         if self.writes_suspended:  # disque plein : reprise au cycle suivant, rien n'est perdu (curseur inchangé)
             return
         try:
-            for n in collect_trade_notices(self.db, self.s.initial_capital_eur, self.clock.now_ms()):
+            for n in collect_trade_notices(self.db, self.capital_initial(), self.clock.now_ms()):
                 self.notifier.notify_trade(n)
         except Exception as e:  # noqa: BLE001
             log.warning("notifications de transactions indisponibles", extra={"data": {"err": type(e).__name__}})
@@ -2726,11 +2821,11 @@ class Engine:
             self.db.kv_set("retour_experience", {"genere_ms": now, **retour_experience(self.db, trades)}, now)
             stored = self.db.kv_get("apprentissage_propositions", [])
             policies, judged = A.cycle(trades, stored, Registry(self.db, self.clock.now_ms, role="lab"),
-                                       float(self.s.initial_capital_eur), now)
+                                       float(self.capital_initial()), now)
             if len(policies) != len(stored):
                 self.db.kv_set("apprentissage_propositions", policies, now)
             self.db.kv_set("bilan_simulation", {
-                "genere_ms": now, "bilan": bilan(self.db, self.s.initial_capital_eur, self.s.monthly_hosting_eur, now,
+                "genere_ms": now, "bilan": bilan(self.db, self.capital_initial(), self.s.monthly_hosting_eur, now,
                                                  flows=self._sim_flows()),
                 "apprentissage": {"propositions": judged[-5:],
                                   "note": "en ombre : jamais appliqué au compte simulé ; activation par le propriétaire"},

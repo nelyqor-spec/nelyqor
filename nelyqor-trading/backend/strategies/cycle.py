@@ -47,10 +47,24 @@ class Regles:
     traverse: float = 0.0002        # rempli seulement si le plus bas passe SOUS le prix d'au moins 0,02 %
     # PATCH 15 (contre-expertise) : méthode de REVENTE. « standard » = règle actuelle du moteur. Les autres sont des
     # variantes de RECHERCHE (laboratoire) : elles ne sont appliquées par le moteur qu'après validation et autorisation.
-    sortie: str = "standard"        # standard | suiveur | partiel | sans_invalidation
+    sortie: str = "standard"        # standard | suiveur | partiel | sans_invalidation | suiveur_active | securise
+    #                                 | securise_suiveur
     suiveur_atr: float = 3.0        # stop suiveur : plus haute clôture depuis l'entrée − k × ATR (relevé à la clôture)
     objectif_r: float = 2.0         # partiel : moitié vendue à entrée + 2 R, stop du reste remonté au prix d'entrée
     rejeter_stop_franchi: bool = False  # variante labo : pas d'achat à une ouverture déjà sous son stop
+    # PATCH 19 — variantes de RECHERCHE de la sécurisation des bénéfices (aucune n'est appliquée par le moteur sans
+    # validation et autorisation) ; toutes relèvent le stop à la CLÔTURE (appliqué dès la bougie suivante), jamais baissé :
+    #  - « suiveur_active » : stop suiveur (plus haute clôture − suiveur_atr × ATR d'entrée) seulement après un gain
+    #    latent d'au moins activation_atr × ATR (évite les sorties sur simples corrections au début de la position) ;
+    #  - « securise » : stop porté au prix de revient frais et coûts de sortie compris (résultat net ≈ 0) dès que la
+    #    plus haute clôture dépasse l'entrée de securisation_atr × ATR ;
+    #  - « securise_suiveur » : les deux.
+    activation_atr: float = 1.5
+    securisation_atr: float = 1.5
+    # PATCH 19 — stop INITIAL (recherche) : « atr » = clôture du signal − stop_atr × ATR (règle du moteur) ; « structure »
+    # = plus bas des `structure_n` dernières bougies − 0,5 ATR, borné entre 1 et 4 ATR sous la clôture du signal
+    stop_mode: str = "atr"           # | "structure" | "signal" (PATCH 20 : niveau fourni par la stratégie)
+    structure_n: int = 10
 
     def degradees(self) -> Regles:
         """Conditions d'exécution DÉGRADÉES (robustesse) : frais ×1,6, écart ×3, glissement ×3, latence +1."""
@@ -117,7 +131,8 @@ def simuler(df: pd.DataFrame, sig: Signals, r: Regles, debut: int = 0, fin: int 
             break
         if compteurs is not None:
             compteurs["signaux"] = compteurs.get("signaux", 0) + 1
-        stop = stop_initial = c[i] - r.stop_atr * a[i]
+        niv = getattr(sig, "stop", None)               # PATCH 20 : stop STRUCTUREL fourni par la stratégie
+        stop = stop_initial = stop_depart(c, lo, a, i, r, None if niv is None else float(niv[i]))
         frais_e = r.frais
         entree_ouverture = True
         debut_attente = e
@@ -209,6 +224,9 @@ def simuler(df: pd.DataFrame, sig: Signals, r: Regles, debut: int = 0, fin: int 
             if r.sortie == "suiveur" and c[j] == c[j]:
                 plus_haut = max(plus_haut, c[j])
                 stop = max(stop, plus_haut - r.suiveur_atr * a[i])
+            elif r.sortie in ("suiveur_active", "securise", "securise_suiveur") and c[j] == c[j]:
+                plus_haut = max(plus_haut, c[j])
+                stop = stop_securise(stop, px_e, frais_e, plus_haut, float(a[i]), r)
             j += 1
         if sortie is None:                                   # position encore ouverte en fin de données : non comptée
             if ouvertes is not None:
@@ -234,6 +252,36 @@ def simuler(df: pd.DataFrame, sig: Signals, r: Regles, debut: int = 0, fin: int 
         arme = (not r.renouvellement) or bool((~sig.entry[i + 1:min(j, n - 1) + 1]).any())
         i = j
     return out
+
+
+def stop_depart(c: np.ndarray, lo: np.ndarray, a: np.ndarray, i: int, r: Regles, niveau: float | None = None) -> float:
+    """Stop initial connu à la clôture du signal i (aucune donnée future).
+    PATCH 20 — « signal » : niveau STRUCTUREL calculé par la stratégie à la clôture de i (sous le niveau retesté, sous
+    le balayage…), borné entre 0,5 et 5 ATR sous la clôture ; à défaut (niveau absent ou invalide), stop ATR."""
+    if r.stop_mode == "signal" and niveau is not None and niveau == niveau and 0 < niveau < c[i]:
+        return float(min(c[i] - 0.5 * a[i], max(c[i] - 5 * a[i], niveau)))
+    if r.stop_mode == "structure":
+        bas = float(np.nanmin(lo[max(0, i - r.structure_n + 1): i + 1])) - 0.5 * float(a[i])
+        return float(min(c[i] - a[i], max(c[i] - 4 * a[i], bas)))
+    return float(c[i] - r.stop_atr * a[i])
+
+
+def prix_de_revient(px_e: float, frais_e: float, r: Regles) -> float:
+    """Prix de déclenchement auquel la sortie donne un résultat NET nul : frais d'entrée et de sortie, demi-écart et
+    glissement de la vente compris (même formule de résultat que `simuler`)."""
+    return px_e * (1 + frais_e) / ((1 - r.frais) * (1 - r.demi_ecart - r.glissement))
+
+
+def stop_securise(stop: float, px_e: float, frais_e: float, plus_haut: float, atr_entree: float, r: Regles) -> float:
+    """PATCH 19 — nouveau stop après la clôture d'une bougie, pour les variantes de sécurisation. Ne baisse JAMAIS."""
+    if not (atr_entree > 0):
+        return stop
+    gain = plus_haut - px_e
+    if r.sortie in ("securise", "securise_suiveur") and gain >= r.securisation_atr * atr_entree:
+        stop = max(stop, prix_de_revient(px_e, frais_e, r))
+    if r.sortie in ("suiveur_active", "securise_suiveur") and gain >= r.activation_atr * atr_entree:
+        stop = max(stop, plus_haut - r.suiveur_atr * atr_entree)
+    return stop
 
 
 def estimer(nets: list[float] | np.ndarray, k: float = 2.0) -> dict[str, Any]:

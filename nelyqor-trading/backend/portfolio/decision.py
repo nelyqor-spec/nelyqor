@@ -105,46 +105,103 @@ def choose_fraction(outcomes_net: np.ndarray, cap_frac: float, lam: float = 0.1,
 
     n = len(outcomes_net)
     if n < 20 or cap_frac <= 0:
-        return {"f": 0.0, "f_J": 0.0, "f_kelly": 0.0, "J": 0.0, "n": float(n), "mean_shrunk": 0.0}
-    mu = float(np.mean(outcomes_net))
-    shrink = n / (n + shrink_k)
-    hist = (outcomes_net - mu) + mu * shrink  # même dispersion, espérance rétrécie
-    extra = [(r, max(0.0, p - float(np.mean(outcomes_net <= r)))) for r, p in STRESS_SCENARIOS]
-    p_stress = sum(p for _, p in extra)
-    scen = np.concatenate([hist, [r for r, _ in extra]])
-    w = np.concatenate([np.full(n, (1 - p_stress) / n), [p for _, p in extra]])
+        return {"f": 0.0, "f_J": 0.0, "f_kelly": 0.0, "J": 0.0, "n": float(n), "mean_shrunk": 0.0,
+                "kelly_plein": 0.0}
+    scen, w, mu = _scenarios_ponderes(outcomes_net, shrink_k)
     best_f, best_j = 0.0, 0.0
     for g in grid:
         f = g * cap_frac
         if f <= 0:
             continue
-        rp = f * scen
-        if np.any(1 + rp <= 0):
-            continue
-        # PATCH 2 — unités : `uncertainty` est RELATIVE (erreur type / |moyenne|, dans [0, 1]) ; la pénalité doit être
-        # un rendement : gamma × erreur type × f = gamma × incertitude × |moyenne| × f (avant : gamma × incertitude × f,
-        # soit 8,5 % de rendement « facturé » par transaction pour 17 % d'incertitude relative — défaut démontré)
-        j = float(np.sum(w * np.log1p(rp)) - lam * weighted_cvar(-rp, w) - gamma * uncertainty * abs(mu) * f)
+        j = _j_fraction(scen, w, mu, f, lam, gamma, uncertainty)
         if j > best_j:
             best_f, best_j = f, j
     m_w = float(np.sum(w * scen))
     v_w = float(np.sum(w * (scen - m_w) ** 2)) * n / max(1, n - 1)
     f_k = fractional_kelly(m_w, v_w, kelly_fraction, cap_frac)
     return {"f": float(min(best_f, f_k)), "f_J": best_f, "f_kelly": f_k, "J": best_j, "n": float(n),
-            "mean_shrunk": m_w}
+            "mean_shrunk": m_w, "kelly_plein": (m_w / v_w) if v_w > 0 and m_w > 0 else 0.0}
 
 
-def objectifs_prix(net: np.ndarray, last: float) -> dict[str, Any] | None:
+def _scenarios_ponderes(outcomes_net: np.ndarray, shrink_k: float = 30.0) -> tuple[np.ndarray, np.ndarray, float]:
+    """Scénarios de `choose_fraction` : issues passées (espérance rétrécie n/(n+k)) + krachs pondérés."""
+    n = len(outcomes_net)
+    mu = float(np.mean(outcomes_net))
+    hist = (outcomes_net - mu) + mu * (n / (n + shrink_k))  # même dispersion, espérance rétrécie
+    extra = [(r, max(0.0, p - float(np.mean(outcomes_net <= r)))) for r, p in STRESS_SCENARIOS]
+    p_stress = sum(p for _, p in extra)
+    scen = np.concatenate([hist, [r for r, _ in extra]])
+    w = np.concatenate([np.full(n, (1 - p_stress) / n), [p for _, p in extra]])
+    return scen, w, mu
+
+
+def _j_fraction(scen: np.ndarray, w: np.ndarray, mu: float, f: float, lam: float, gamma: float,
+                uncertainty: float) -> float:
+    """J(f) = E_w[log(1 + f r)] − λ CVaR95_w(−f r) − γ × incertitude × |moyenne| × f ; −inf si ruine possible.
+    PATCH 2 — unités : `uncertainty` est RELATIVE (erreur type / |moyenne|) ; la pénalité est un rendement."""
+    rp = f * scen
+    if np.any(1 + rp <= 0):
+        return float("-inf")
+    return float(np.sum(w * np.log1p(rp)) - lam * weighted_cvar(-rp, w) - gamma * uncertainty * abs(mu) * f)
+
+
+def budget_risque_arrondi(outcomes_net: np.ndarray, equity: Decimal, plafond_eur: Decimal, lam: float = 0.1,
+                          gamma: float = 0.5, uncertainty: float = 0.0, shrink_k: float = 30.0) -> Decimal:
+    """PATCH 19 (P0) — BUDGET DE RISQUE d'un arrondi au minimum (Bitvavo ou protégeable) : montant maximal tel que
+    1. le montant reste sous le plafond de risque (score de risque, règle des 45/100, confiance) ;
+    2. la fraction engagée reste au plus la MOITIÉ du Kelly plein (au-delà : sur-pari, croissance attendue dégradée) ;
+    3. l'objectif J (log-croissance − CVaR − incertitude) reste STRICTEMENT positif : rester en euros ne doit pas être
+       préférable au montant arrondi.
+    Un minimum au-dessus de ce budget = achat REFUSÉ (jamais porté au minimum). Renvoie 0 si aucun montant ne convient."""
+    n = len(outcomes_net)
+    if n < 20 or equity <= 0 or plafond_eur <= 0:
+        return ZERO
+    scen, w, mu = _scenarios_ponderes(np.asarray(outcomes_net, dtype=float), shrink_k)
+    m_w = float(np.sum(w * scen))
+    v_w = float(np.sum(w * (scen - m_w) ** 2)) * n / max(1, n - 1)
+    if m_w <= 0 or v_w <= 0:
+        return ZERO
+    f_max = min(float(plafond_eur / equity), 0.5 * m_w / v_w)
+    # J est concave en f : on cherche la plus grande fraction ≤ f_max où J > 0 (dichotomie)
+    if _j_fraction(scen, w, mu, f_max, lam, gamma, uncertainty) > 0:
+        f_ok = f_max
+    else:
+        lo, hi = 0.0, f_max
+        for _ in range(40):
+            mid = (lo + hi) / 2
+            if _j_fraction(scen, w, mu, mid, lam, gamma, uncertainty) > 0:
+                lo = mid
+            else:
+                hi = mid
+        f_ok = lo
+    return (equity * D(str(round(f_ok, 8)))).quantize(D("0.01"), rounding="ROUND_DOWN")
+
+
+def objectifs_prix(net: np.ndarray, last: float, cout_rt: float = 0.0) -> dict[str, Any] | None:
     """PATCH 3 — objectifs et potentiel APRÈS FRAIS tirés des issues passées de la même stratégie sur la même crypto :
     pessimiste (10e centile), médian, favorable (75e centile), en rendement net et en prix. Constat statistique, pas
-    une promesse ; n'intervient dans aucune règle d'achat."""
+    une promesse ; n'intervient dans aucune règle d'achat.
+    PATCH 19 — défaut corrigé : les rendements sont NETS (frais, écart et glissement des deux ordres déduits) ; le prix
+    correspondant était calculé comme s'ils étaient bruts (dernier × (1 + net)), puis l'application déduisait encore
+    les frais de vente : l'objectif affiché était sous-estimé d'environ un coût aller-retour (cas BCH : +0,10 % affiché).
+    Prix du marché pour lequel le résultat NET vaut q : dernier × (1 + q) × (1 + coût aller-retour)."""
     if len(net) < 10 or last <= 0:
         return None
     q10, q50, q75 = (float(np.quantile(net, q)) for q in (0.10, 0.50, 0.75))
+    k = 1 + max(0.0, cout_rt)
     return {"n": int(len(net)), "pessimiste": round(q10, 5), "median": round(q50, 5), "favorable": round(q75, 5),
-            "prix_pessimiste": round(last * (1 + q10), 8), "prix_median": round(last * (1 + q50), 8),
-            "prix_favorable": round(last * (1 + q75), 8), "part_gagnante": round(float(np.mean(net > 0)), 3),
+            "prix_pessimiste": round(last * (1 + q10) * k, 8), "prix_median": round(last * (1 + q50) * k, 8),
+            "prix_favorable": round(last * (1 + q75) * k, 8), "part_gagnante": round(float(np.mean(net > 0)), 3),
+            "formule": 2, "cout_aller_retour": round(cout_rt, 6),
             "note": "issues nettes de frais des cycles complets passés (entrée, stop, invalidation, durée)"}
+
+
+def perte_au_stop(prix_achat: float, stop: float, cout_ordre: float, frais: float) -> float:
+    """PATCH 19 — part du montant engagé perdue si le stop est exécuté : achat à prix × (1 + coût) avec frais, revente
+    au stop × (1 − coût) avec frais (pas de saut de prix supposé : estimation, pas une garantie)."""
+    if prix_achat <= 0:
+        return 1.0
+    return 1 - stop * (1 - cout_ordre) * (1 - frais) / (prix_achat * (1 + cout_ordre) * (1 + frais))
 
 
 def correlation_haircut(rets: pd.Series, held_returns: dict[str, Any] | None, window: int = 500) -> tuple[float, float]:
@@ -236,7 +293,7 @@ class DecisionEngine:
             se = sd / np.sqrt(max(n, 1))
             edge_low = mean - k * se  # borne basse prudente de l'espérance nette
             uncertainty = float(np.clip(se / max(abs(mean), 1e-4), 0, 1)) if n >= 5 else 1.0
-            objectifs = objectifs_prix(net, float(c[-1]))
+            objectifs = objectifs_prix(net, float(c[-1]), rt_cost)
             if objectifs:
                 objectifs["note"] = "issues nettes de frais des cycles complets passés (entrée, stop, invalidation, durée)"
             est = estimer(net, k)
@@ -339,6 +396,13 @@ class DecisionEngine:
             min_prot = (min_achat_protegeable(m, prix_ref, D(str(stop_vise)), glissement=spread_frac + D("0.005"))
                         if stop_vise > 0 else None)
             p.details["minimum_protegeable"] = float(min_prot) if min_prot is not None else None
+            # PATCH 16 : l'arrondi au minimum ne sert qu'à OUVRIR une position ; jamais à renforcer une position existante
+            arrondi = bool(profil is not None and profil.arrondi_minimum and held is None)
+            # PATCH 19 (P0) : l'arrondi au minimum ne peut plus dépasser le budget de risque (plafond de risque, ½ Kelly
+            # plein, objectif J > 0) ; avant, seuls les plafonds « durs » étaient vérifiés (cas BCH : 3,20 € → 5,46 €)
+            budget = (budget_risque_arrondi(net, equity, cap_eur, lam=profil.lambda_cvar, gamma=profil.gamma_incertitude,
+                                            uncertainty=uncertainty) if arrondi and profil is not None else None)
+            p.details["budget_risque_arrondi"] = float(budget) if budget is not None else None
             sz = size_buy(equity=equity, available_quote=available, current_exposure=exposure,
                           position_value=(held.qty * (st.last_price or ZERO)) if held else ZERO, risk=rs,
                           confidence=conf, limits=self.limits, market=m, fee_rate=self.fee_taker,
@@ -348,13 +412,31 @@ class DecisionEngine:
                           reserve_fraction=profil.reserve if profil is not None else None,
                           cap_base_fraction=base,
                           exposure_fraction=profil.exposition_max if profil is not None else None,
-                          # PATCH 16 : l'arrondi au minimum ne sert qu'à OUVRIR une position ; jamais à renforcer
-                          # une position existante pour atteindre 5 €
-                          round_up_to_min=bool(profil is not None and profil.arrondi_minimum and held is None),
-                          min_protegeable=min_prot)
+                          round_up_to_min=arrondi,
+                          min_protegeable=min_prot, budget_arrondi=budget)
             p.reasons += sz.reasons
             p.details["contrainte_liante"] = sz.binding
+            p.details["montant_optimiseur"] = round(float(equity) * f, 2)
             if sz.amount_quote <= 0:
+                out.append(p)
+                continue
+            # PATCH 19 (P0) — revérification FINALE après tout ajustement du montant (arrondi au minimum compris) :
+            # perte au stop visé, frais d'achat et de vente, demi-écart et glissement des deux ordres inclus, comparée au
+            # budget de perte du profil (perte de stress maximale). Aucun ajustement ne peut le dépasser silencieusement.
+            g = float(spread_frac) / 2 + regles.glissement
+            perte_frac = perte_au_stop(float(prix_ref), stop_vise, g, float(self.fee_taker))
+            perte_eur = float(sz.amount_quote) * perte_frac
+            budget_perte = float(equity * (profil.perte_stress_max if profil is not None else D("0.05")))
+            p.details.update({"prix_reference_achat": float(prix_ref), "perte_estimee_au_stop": round(perte_frac, 6),
+                              "perte_estimee_au_stop_eur": round(perte_eur, 4), "budget_perte_eur": round(budget_perte, 4)})
+            if stop_vise <= 0 or stop_vise >= float(prix_ref):
+                p.reasons.append(f"stop visé {stop_vise:.8g} non situé sous le prix d'entrée {float(prix_ref):.8g} : "
+                                 "achat refusé")
+                out.append(p)
+                continue
+            if perte_eur > budget_perte:
+                p.reasons.append(f"perte estimée au stop {perte_eur:.2f} € (frais et glissement compris) > budget de "
+                                 f"perte {budget_perte:.2f} € : achat refusé")
                 out.append(p)
                 continue
             # Comparaison systématique : marché / limité / attendre / rester en euros (espérances nettes historiques)

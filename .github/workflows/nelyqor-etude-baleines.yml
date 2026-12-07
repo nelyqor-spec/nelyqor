@@ -1,0 +1,57 @@
+# Nelyqor Trading — PATCH 21 : surveillance des baleines, étude de laboratoire sur TRANSACTIONS PUBLIQUES RÉELLES de
+# Bitvavo (aucune clé, aucun ordre, aucune base de production). Valeur prédictive des états accumulation / distribution et
+# effet du filtre expérimental sur les trades des stratégies expérimentales du Patch 20. Rien n'est activé.
+name: nelyqor-etude-baleines
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 4 * * 3"
+  push:
+    branches: ["claude/**"]
+    paths:
+      - "nelyqor-trading/backend/baleines/**"
+      - "nelyqor-trading/scripts/etude_baleines.py"
+      - ".github/workflows/nelyqor-etude-baleines.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nelyqor-etude-baleines-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: nelyqor-trading
+
+env:
+  NELYQOR_REAL_TRADING_ALLOWED: "false"
+  NELYQOR_ROLE: lab
+  TZ: UTC
+  MARCHES: BTC-EUR,ETH-EUR,SOL-EUR,XRP-EUR,BCH-EUR,DOGE-EUR,LINK-EUR,ADA-EUR
+
+jobs:
+  etude:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13", cache: pip, cache-dependency-path: nelyqor-trading/requirements.lock}
+      - run: pip install -r requirements.lock
+      - name: Transactions publiques réelles (21 jours) et bougies 15 min (60 jours)
+        run: |
+          python scripts/collect_microstructure.py history --markets "$MARCHES" --days 21 --time-budget 2400 | tail -20 || true
+          python scripts/download_candles.py --interval 15m --days 60 --pause 0.05 --time-budget 900 --markets "$MARCHES"
+      - name: Étude (règles du module en service, aucun réglage a posteriori)
+        run: python scripts/etude_baleines.py --markets "$MARCHES" --out ../etude_baleines.json | tee ../etude_baleines.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nelyqor-etude-baleines
+          path: |
+            etude_baleines.json
+            etude_baleines.txt
+          retention-days: 90
