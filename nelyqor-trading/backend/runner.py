@@ -95,6 +95,22 @@ def invariants_achat(p: Any) -> str | None:
     return None
 
 
+def stop_sous_le_marche(p: Any, best_ask: Any, last_price: Any) -> str | None:
+    """PATCH 23 (P0) — garde-fou final de TOUT achat : le stop visé doit être sous le prix VIVANT du marché (meilleure
+    offre, sinon dernier prix). La série de décision (bougies clôturées) peut être en retard sur un mouvement brutal :
+    après une chute dans la bougie en cours, un stop calculé sous la dernière clôture peut se trouver AU-DESSUS du prix
+    réel — l'achat serait revendu aussitôt par son propre stop, avec perte. Renvoie le motif du refus, ou None.
+    Renforcement seulement : n'autorise ni n'agrandit jamais un achat."""
+    stop = (p.details or {}).get("stop")
+    vivant = best_ask or last_price
+    if stop is None or not vivant:
+        return None
+    if float(stop) >= float(vivant):
+        return (f"stop visé {float(stop):.8g} non situé sous le prix actuel du marché {float(vivant):.8g} "
+                "(série de décision en retard sur le prix) : achat refusé")
+    return None
+
+
 # PATCH 19 : version des règles de décision enregistrée dans chaque instantané d'achat (traçabilité)
 VERSION_REGLES_DECISION = "patch19-1"
 # PATCH 16 (P0) : rafraîchissement horaire borné en REQUÊTES (limite publique Bitvavo : 1000 points de poids par minute,
@@ -2494,7 +2510,7 @@ class Engine:
                     continue
                 nouv[0].details["rang_classement"] = rang
                 p = nouv[0]
-            incoherence = invariants_achat(p)
+            incoherence = invariants_achat(p) or stop_sous_le_marche(p, st.best_ask, st.last_price)
             if incoherence:
                 # PATCH 19 (P0) : garde-fou final — une proposition qui ne respecte pas les invariants de décision
                 # (espérance > 0, t ≥ seuil, perte au stop dans le budget) n'est JAMAIS soumise, quelle qu'en soit la cause

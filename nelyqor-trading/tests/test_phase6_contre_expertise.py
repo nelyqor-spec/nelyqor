@@ -69,7 +69,7 @@ def lag_book(eng: Engine, clock: FakeClock, lag_ms: int) -> None:
 
 
 def want_exit(eng: Engine) -> None:
-    eng.decider.evaluate_exit = lambda m, s, df, h: Proposal(  # type: ignore[method-assign]
+    eng.decider.evaluate_exit = lambda m, s, df, h, **k: Proposal(  # type: ignore[method-assign]
         m.market, "vendre", "t", amount_base=h.qty, reasons=["sortie"])
 
 
