@@ -7,6 +7,13 @@
 #   sudo scripts/mise_a_jour.sh --revenir [COMMIT]     revient à la version précédente (ou à COMMIT)
 #   sudo scripts/mise_a_jour.sh --revenir --avec-donnees   idem + restaure la sauvegarde faite AVANT la mise à jour
 #   sudo scripts/mise_a_jour.sh --historique           versions installées (journal)
+#   sudo scripts/mise_a_jour.sh --appliquer [COMMIT] --nouveau-depart
+#        PATCH 22 : idem + NOUVEAU DÉPART UNIQUE de la simulation (config/nouveau_depart.json de la version cible) :
+#        après la sauvegarde vérifiée et la construction, moteur et API arrêtés, archive intégrale séparée de la base,
+#        portefeuille de simulation remis au capital indiqué, copie d'affichage vidée, date et version enregistrées.
+#        Jamais sans cette option ; un identifiant déjà appliqué est TOUJOURS refusé (marqueur $STATE/nouveau_depart.json
+#        ET historique dans la base). En cas d'échec du contrôle de santé : retour automatique ET restauration de la
+#        sauvegarde faite juste avant (l'ancienne version ne connaît pas le nouveau départ).
 #
 # Ce que fait --appliquer, dans cet ordre (le moindre échec arrête tout, la version en service reste en place) :
 #  1. refuse s'il y a des modifications locales du code suivi (elles seraient perdues ; secrets/ et .env ne sont pas
@@ -48,6 +55,10 @@ STATE=${NELYQOR_UPDATE_STATE:-/var/lib/nelyqor}
 HIST="$STATE/versions.log"
 BACKUP_CMD=${NELYQOR_UPDATE_BACKUP_CMD:-bash scripts/sauvegarde_auto.sh}
 ALERT_CMD=${NELYQOR_UPDATE_ALERT_CMD:-bash scripts/alerte.sh}
+RESTORE_CMD=${NELYQOR_UPDATE_RESTORE_CMD:-bash scripts/restore.sh}
+# PATCH 22 : conteneur PONCTUEL du moteur (mêmes volumes), moteur et API arrêtés
+DEPART_CMD=${NELYQOR_UPDATE_DEPART_CMD:-$DOCKER compose run --rm --no-deps -T engine python scripts/nouveau_depart.py appliquer}
+DEPART_MARK="$STATE/nouveau_depart.json"
 [ "$(id -u)" = 0 ] || [ -n "${NELYQOR_UPDATE_TEST:-}" ] || { echo "lancer avec sudo" >&2; exit 1; }
 mkdir -p "$STATE" && touch "$HIST" || { echo "journal des versions inutilisable : $HIST" >&2; exit 1; }
 
@@ -135,14 +146,28 @@ case "$MODE" in
   --historique)
     printf 'date\tde\tvers\tstatut\tsauvegarde\n'; cat "$HIST"; exit 0 ;;
   --appliquer)
+    DEPART=0; REF=""
+    for a in "$@"; do case "$a" in --nouveau-depart) DEPART=1 ;; *) REF=$a ;; esac; done
     [ -z "$(git status --porcelain --untracked-files=no)" ] \
       || die "modifications locales du code (git status) : elles seraient perdues ; les retirer d'abord"
     git fetch -q origin "$BRANCH" || die "récupération des versions impossible (réseau ?)"
-    TARGET=$(git rev-parse "${1:-FETCH_HEAD}^{commit}" 2>/dev/null) || die "version inconnue : ${1:-}"
+    TARGET=$(git rev-parse "${REF:-FETCH_HEAD}^{commit}" 2>/dev/null) || die "version inconnue : ${REF:-}"
     git merge-base --is-ancestor "$TARGET" FETCH_HEAD || die "$TARGET ne fait pas partie de origin/$BRANCH : refusé"
     CUR=$(git rev-parse HEAD)
-    [ "$TARGET" != "$CUR" ] || { log "déjà à jour ($(short "$CUR"))"; exit 0; }
+    [ "$TARGET" != "$CUR" ] || { [ "$DEPART" = 1 ] && die "déjà à jour ($(short "$CUR")) : nouveau départ NON appliqué"
+                                 log "déjà à jour ($(short "$CUR"))"; exit 0; }
     real_flag_default_ok "$TARGET" || die "la version cible modifie la valeur par défaut du drapeau du réel : refusé"
+    DEPART_ID=""
+    if [ "$DEPART" = 1 ]; then
+      DEPART_ID=$(git show "$TARGET:./config/nouveau_depart.json" 2>/dev/null | python3 -c \
+        "import json,sys; print(json.load(sys.stdin)['id'])" 2>/dev/null) \
+        || die "la version cible ne contient pas de config/nouveau_depart.json valide : refusé"
+      if [ -f "$DEPART_MARK" ] && python3 -c "import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).get('id')==sys.argv[2] else 1)" \
+           "$DEPART_MARK" "$DEPART_ID" 2>/dev/null; then
+        die "nouveau départ « $DEPART_ID » déjà appliqué ($DEPART_MARK) : jamais deux fois"
+      fi
+      log "NOUVEAU DÉPART demandé : « $DEPART_ID » (une seule fois)"
+    fi
     log "mise à jour $(short "$CUR") -> $(short "$TARGET")"
     log "1/4 sauvegarde vérifiée"
     out=$($BACKUP_CMD 2>&1); brc=$?
@@ -162,15 +187,52 @@ case "$MODE" in
       alerte "Mise a jour ANNULEE" "construction impossible ($(short "$TARGET")) ; version $(short "$CUR") toujours en service"
       die "construction impossible (journal : $STATE/derniere_construction.log) ; aucun conteneur n'a été arrêté"
     fi
-    switch_to "$TARGET"; rc=$?
+    DEPART_OK=0
+    if [ "$DEPART" = 1 ]; then
+      log "   nouveau départ : arrêt du moteur et de l'API, archive, remise à zéro de la simulation"
+      git checkout -q --detach "$TARGET" && $DOCKER tag "$KEEP_IMG:candidat" "$IMG" \
+        && $DOCKER compose stop engine api > /dev/null 2>&1 || die "arrêt pour le nouveau départ impossible : INTERVENTION REQUISE"
+      sleep "${NELYQOR_UPDATE_DEPART_PAUSE_S:-20}"   # le dernier battement du moteur arrêté doit vieillir (contrôle du script)
+      dout=$($DEPART_CMD 2>&1); drc=$?
+      printf '%s\n' "$dout" | grep -E '^(REFUS|DEPART_JSON)' | cut -c1-400
+      if [ "$drc" != 0 ] || ! printf '%s\n' "$dout" | grep -q '^DEPART_JSON '; then
+        # refus ou échec : la transaction n'a rien modifié ; la version précédente repart avec ses données
+        hist "$(short "$CUR")" "$(short "$TARGET")" "refus-nouveau-depart" "$SAVE"
+        restore_previous "$CUR" || true
+        alerte "Mise a jour ANNULEE" "nouveau départ refusé ou en échec ; version $(short "$CUR") rétablie, données inchangées"
+        die "nouveau départ non appliqué ; version $(short "$CUR") rétablie, données inchangées"
+      fi
+      DEPART_OK=1
+      $DOCKER compose up -d --force-recreate --remove-orphans > /dev/null 2>&1; rc=$?
+    else
+      switch_to "$TARGET"; rc=$?
+    fi
     log "4/4 contrôle de santé (≤ ${WAIT} s, ${STABLE} succès consécutifs)"
     if [ "$rc" = 0 ] && wait_healthy; then
-      hist "$(short "$CUR")" "$(short "$TARGET")" "ok" "$SAVE"
+      if [ "$DEPART_OK" = 1 ]; then
+        printf '%s\n' "$dout" | sed -n 's/^DEPART_JSON //p' | tail -1 | python3 -c "import json,sys; r=json.load(sys.stdin); \
+r.update(commit=sys.argv[1], sauvegarde_avant=sys.argv[2]); open(sys.argv[3],'w').write(json.dumps(r, indent=1))" \
+          "$(git rev-parse "$TARGET")" "$SAVE" "$DEPART_MARK" || log "   ATTENTION : marqueur $DEPART_MARK non écrit (l'historique de la base refuse quand même un second départ)"
+        hist "$(short "$CUR")" "$(short "$TARGET")" "ok-nouveau-depart" "$SAVE"
+        log "NOUVEAU DÉPART « $DEPART_ID » enregistré ($DEPART_MARK)"
+      else
+        hist "$(short "$CUR")" "$(short "$TARGET")" "ok" "$SAVE"
+      fi
       purge_old_images
       log "MISE À JOUR RÉUSSIE : $(short "$TARGET") en service (retour possible : --revenir)"
       exit 0
     fi
     log "ÉCHEC du contrôle de santé : retour automatique à $(short "$CUR")"
+    if [ "$DEPART_OK" = 1 ]; then
+      # l'ancienne version ne connaît pas le nouveau départ : on rétablit AUSSI les données d'avant (sauvegarde vérifiée)
+      log "   restauration des données d'avant le nouveau départ : $SAVE"
+      $DOCKER compose stop engine api > /dev/null 2>&1
+      if ! $RESTORE_CMD "$SAVE"; then
+        hist "$(short "$CUR")" "$(short "$TARGET")" "echec-restauration-ECHEC" "$SAVE"
+        alerte "Mise a jour : INTERVENTION REQUISE" "restauration d'avant nouveau départ en échec ; moteur et API ARRÊTÉS"
+        die "restauration en échec : moteur et API ARRÊTÉS, voir docs/RUNBOOKS.md"
+      fi
+    fi
     if restore_previous "$CUR"; then
       hist "$(short "$CUR")" "$(short "$TARGET")" "echec-retour-auto-ok" "$SAVE"
       alerte "Mise a jour ANNULEE" "la version $(short "$TARGET") ne démarrait pas ; retour automatique à $(short "$CUR") réussi"
@@ -193,13 +255,17 @@ case "$MODE" in
     SAVE=$(awk -F'\t' -v p="$(short "$PREV")" '$2==p && $4=="ok"' "$HIST" | tail -1 | cut -f5)
     [ -z "$(git status --porcelain --untracked-files=no)" ] || die "modifications locales du code : les retirer d'abord"
     real_flag_default_ok "$PREV" || die "la version demandée n'a pas le drapeau du réel à « false » par défaut : refusé"
+    # PATCH 22 : une version antérieure au nouveau départ ne le connaît pas (capital de 100 €) : données d'avant exigées
+    if [ -f "$DEPART_MARK" ] && [ "$DATA" = 0 ] && ! git cat-file -e "$PREV:./backend/core/depart.py" 2>/dev/null; then
+      die "version antérieure au nouveau départ : utiliser --revenir $REF --avec-donnees (sinon portefeuille incohérent)"
+    fi
     log "retour $(short "$CUR") -> $(short "$PREV")"
     $DOCKER tag "$IMG" "$KEEP_IMG:version-$(short "$CUR")" > /dev/null 2>&1 || true
     if [ "$DATA" = 1 ]; then
       [ -n "${SAVE:-}" ] && [ "$SAVE" != - ] && [ -f "$SAVE" ] || die "sauvegarde d'avant mise à jour introuvable ($SAVE)"
       log "restauration des données d'avant la mise à jour : $SAVE"
       $DOCKER compose stop engine api > /dev/null 2>&1 || die "arrêt du moteur et de l'API impossible"
-      ${NELYQOR_UPDATE_RESTORE_CMD:-bash scripts/restore.sh} "$SAVE" || die "restauration en échec : moteur et API ARRÊTÉS, voir docs/RUNBOOKS.md"
+      $RESTORE_CMD "$SAVE" || die "restauration en échec : moteur et API ARRÊTÉS, voir docs/RUNBOOKS.md"
     fi
     if restore_previous "$PREV"; then
       hist "$(short "$CUR")" "$(short "$PREV")" "retour-ok" "${SAVE:--}"
@@ -209,5 +275,5 @@ case "$MODE" in
     alerte "Retour de version : INTERVENTION REQUISE" "$(short "$PREV") ne démarre pas sainement"
     die "la version $(short "$PREV") ne démarre pas sainement : INTERVENTION REQUISE" ;;
   *)
-    sed -n '2,23p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac

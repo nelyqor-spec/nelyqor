@@ -1,14 +1,14 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261207-22";
-import { ICON, LOGO } from "./icons.js?v=20261207-22";
-import { signCommand } from "./sig.js?v=20261207-22";
-import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261207-22";
-import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261207-22";
-import { DUREE_PERIODE, PERIODES_COURBE, courbe as courbePrix, fenetre, fusionBougies, fusionTransactions } from "./courbe.js?v=20261207-22";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios, objectifPrix } from "./position.js?v=20261207-22";
-import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261207-22";
-import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261207-22";
+import { DEMO } from "./demo.js?v=20261208-23";
+import { ICON, LOGO } from "./icons.js?v=20261208-23";
+import { signCommand } from "./sig.js?v=20261208-23";
+import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261208-23";
+import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261208-23";
+import { DUREE_PERIODE, PERIODES_COURBE, courbe as courbePrix, fenetre, fusionBougies, fusionTransactions } from "./courbe.js?v=20261208-23";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios, objectifPrix } from "./position.js?v=20261208-23";
+import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261208-23";
+import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261208-23";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1388,6 +1388,7 @@ const views = {
     <div class="card capital sim" id="capital-fictif"><div class="card-t">${ICON.coins}<span class="grow">Capital de simulation</span>${q("apport")}</div>
       <div class="row"><span>Capital fictif actuel</span><b>${eur(pf.equity_eur)}</b></div>
       <div class="row"><span>Capital de départ</span><span>${eur(pf.capital_initial_eur)}</span></div>
+      ${pf.nouveau_depart ? `<div class="row" id="nouveau-depart"><span>Nouveau départ</span><span>${esc(new Date(pf.nouveau_depart.ts_ms).toLocaleDateString("fr-FR"))} · version ${esc(String(pf.nouveau_depart.version_moteur || "?").slice(0, 7))}</span></div>` : ""}
       <div class="row"><span>Apports fictifs</span><span id="apports">${eur(pf.apports_nets_eur)}</span></div>
       <div class="row"><span>Bénéfice de trading (hors apports)</span><b class="${cls(pf.pnl_trading_eur)}">${eur(pf.pnl_trading_eur)}</b></div>
       ${pf.mode === "real" ? `<p class="reason bad">Mode réel actif : l'apport fictif ne concerne que la simulation.</p>` : ""}

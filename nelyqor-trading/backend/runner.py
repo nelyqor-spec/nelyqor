@@ -33,6 +33,7 @@ from .accounting.ledger import ExternalFlow, Fill, Ledger
 from .accounting.reconcile import reconcile
 from .core.clock import Clock, new_id
 from .core.config import HardLimits, Settings, load_strategy_params
+from .core.depart import capital_initial as capital_depart
 from .core.disk import CRITIQUE, OK, DiskThresholds, free_mb, inodes_exhausted, is_disk_full_error, next_level
 from .core.logging import get_logger, register_secret, setup_logging
 from .core.num import ZERO, D, fmt
@@ -495,7 +496,7 @@ class Engine:
         self.last_markets_ms = now
 
     def _init_paper(self) -> None:
-        self.paper = SimulatedExchange(list(self.markets.values()), {"EUR": self.s.initial_capital_eur},
+        self.paper = SimulatedExchange(list(self.markets.values()), {"EUR": self.capital_initial()},
                                        self.fee_maker, self.fee_taker, self.clock.now_ms)
         self.paper_exec = ExecutionEngine(self.db, self.paper, self.guardian, self.markets, "simulation",
                                           self.s.bitvavo_operator_id, self.clock.now_ms, taker_fee=self.fee_taker)
@@ -736,7 +737,7 @@ class Engine:
         return led
 
     def _build_ledger(self, mode: str) -> Ledger:
-        led = Ledger(self.s.initial_capital_eur if mode == "simulation" else ZERO)
+        led = Ledger(self.capital_initial() if mode == "simulation" else ZERO)
         events: list[tuple[int, int, Any]] = []
         for f in self.db.q("SELECT * FROM fills WHERE mode=?", (mode,)):
             events.append((int(f["ts"]), 1, Fill(f["ts"], f["market"], f["side"], D(f["amount"]), D(f["price"]),
@@ -765,6 +766,10 @@ class Engine:
     def _first_fill_ts(self, mode: str, market: str) -> int:
         r = self.db.one("SELECT MIN(ts) t FROM fills WHERE mode=? AND market=? AND side='buy'", (mode, market))
         return int(r["t"]) if r and r["t"] else self.clock.now_ms()
+
+    def capital_initial(self) -> Decimal:
+        """Capital fictif initial de la simulation : celui du nouveau départ enregistré (PATCH 22), sinon le réglage."""
+        return capital_depart(self.db, self.s.initial_capital_eur)
 
     def held_positions(self, mode: str) -> dict[str, HeldPosition]:
         led = self._ledger(mode)
@@ -2691,7 +2696,7 @@ class Engine:
         if self.writes_suspended:  # disque plein : reprise au cycle suivant, rien n'est perdu (curseur inchangé)
             return
         try:
-            for n in collect_trade_notices(self.db, self.s.initial_capital_eur, self.clock.now_ms()):
+            for n in collect_trade_notices(self.db, self.capital_initial(), self.clock.now_ms()):
                 self.notifier.notify_trade(n)
         except Exception as e:  # noqa: BLE001
             log.warning("notifications de transactions indisponibles", extra={"data": {"err": type(e).__name__}})
@@ -2816,11 +2821,11 @@ class Engine:
             self.db.kv_set("retour_experience", {"genere_ms": now, **retour_experience(self.db, trades)}, now)
             stored = self.db.kv_get("apprentissage_propositions", [])
             policies, judged = A.cycle(trades, stored, Registry(self.db, self.clock.now_ms, role="lab"),
-                                       float(self.s.initial_capital_eur), now)
+                                       float(self.capital_initial()), now)
             if len(policies) != len(stored):
                 self.db.kv_set("apprentissage_propositions", policies, now)
             self.db.kv_set("bilan_simulation", {
-                "genere_ms": now, "bilan": bilan(self.db, self.s.initial_capital_eur, self.s.monthly_hosting_eur, now,
+                "genere_ms": now, "bilan": bilan(self.db, self.capital_initial(), self.s.monthly_hosting_eur, now,
                                                  flows=self._sim_flows()),
                 "apprentissage": {"propositions": judged[-5:],
                                   "note": "en ombre : jamais appliqué au compte simulé ; activation par le propriétaire"},
