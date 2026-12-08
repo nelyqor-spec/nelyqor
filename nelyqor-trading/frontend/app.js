@@ -1,14 +1,14 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261207-27";
-import { ICON, LOGO } from "./icons.js?v=20261207-27";
-import { signCommand } from "./sig.js?v=20261207-27";
-import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261207-27";
-import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261207-27";
-import { DUREE_PERIODE, PERIODES_COURBE, courbe as courbePrix, fenetre, fusionBougies, fusionTransactions } from "./courbe.js?v=20261207-27";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios, objectifPrix } from "./position.js?v=20261207-27";
-import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261207-27";
-import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261207-27";
+import { DEMO } from "./demo.js?v=20261208-28";
+import { ICON, LOGO } from "./icons.js?v=20261208-28";
+import { signCommand } from "./sig.js?v=20261208-28";
+import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261208-28";
+import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261208-28";
+import { DUREE_PERIODE, PERIODES_COURBE, courbe as courbePrix, fenetre, fusionBougies, fusionTransactions } from "./courbe.js?v=20261208-28";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios, objectifPrix } from "./position.js?v=20261208-28";
+import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261208-28";
+import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261208-28";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -461,20 +461,47 @@ function stratCartes(a) {
     <p class="mute">${esc(a.note || "")}</p><div class="strat-grid">${actives.map(carte).join("")}</div>
     <details><summary class="mute">Stratégies du laboratoire (${autres.length})</summary><div class="strat-grid">${autres.map(carte).join("")}</div></details></div>`;
 }
+// PATCH 28 — prochaine analyse : une heure prévisionnelle DÉPASSÉE n'est plus affichée comme à venir. Tant que le
+// moteur reste dans sa marge (3 intervalles), le cycle est « en cours » ; au-delà, le retard RÉEL est affiché.
+function prochaineAnalyse(h, maintenant = Date.now()) {
+  const hm = (t) => new Date(t).toLocaleTimeString("fr-FR", { timeZone: "Europe/Paris", hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  if (!h || !h.prochaine_analyse_ms) return `<span>non déterminable</span>`;
+  if (maintenant < h.prochaine_analyse_ms) return `<span>vers ${hm(h.prochaine_analyse_ms)}</span>`;
+  const limite = h.retard_si_apres_ms || (h.prochaine_analyse_ms + 120000);
+  if (maintenant <= limite) return `<span>en cours (prévue vers ${hm(h.prochaine_analyse_ms)})</span>`;
+  const min = Math.round((maintenant - (h.derniere_analyse_ms || h.prochaine_analyse_ms)) / 60000);
+  return `<b class="bad">en retard : dernière analyse il y a ${min} min</b>`;
+}
 // PATCH 23 — opportunités manquées (observation) et apprentissage par stratégie × condition de marché
 function manqueesCarte(j) {
   const tete = `<div class="card-t">${ICON.search}<span class="grow"><b>Opportunités manquées</b> <span class="pill sim">observation</span></span></div>`;
   if (!j || !j.disponible) return `<div class="card" id="manquees">${tete}<p class="mute">${esc((j && j.raison) || "Journal momentanément indisponible.")}</p></div>`;
   const pc = (j.par_cause || []).map((c) => `<div class="row"><span>${esc(c.libelle)}</span><b>${esc(c.total)} · <span class="good">${esc(c.hausses_reelles)} hausses</span> · <span class="mute">${esc(c.fausses_alertes)} fausses</span></b></div>`).join("");
   const der = (j.dernieres || []).slice(0, 12).map((e) => `<div class="row"><span>${esc(dateHeure(e.t))} · ${esc(e.marche)}</span><span>${esc(e.issue || "en suivi")}${e.controles && e.controles["60"] !== undefined ? ` (${spct(e.controles["60"])} à 1 h)` : ""} · ${esc((CAUSES_M[e.cause] || e.cause))}</span></div>`).join("");
+  // PATCH 28 : deux périmètres distincts, jamais mélangés (cumul depuis l'origine / 300 dernières entrées)
+  const cu = j.cumul || { classees: j.classees, manquees: j.manquees, erreurs_probables: j.erreurs_probables };
+  const fe = j.fenetre || null;
+  const cf = (j.contrefactuel || {});
+  const sj = (a) => ((a || {}).sorties || {}).horizon_240 || {};
+  const cfLigne = (lib, a) => { const x = sj(a); return x.n ? `<div class="row"><span>${esc(lib)}</span><b>${esc(x.gagnants)}/${esc(x.n)} gagnants · ${spct(x.net_moyen)} en moyenne</b></div>
+    <div class="row sub"><span>stops touchés · hasard (p)</span><span>${esc(x.stops_touches)} · ${x.p_hasard_part_gagnants ?? "—"}</span></div>` : ""; };
+  const cfPar = Object.entries(cf.par_cause || {}).map(([k, a]) => cfLigne(CAUSES_M[k] || k, a)).join("");
   return `<div class="card" id="manquees">${tete}
-    <div class="row"><span>Mouvements haussiers suivis / classés</span><b>${esc(j.en_suivi)} / ${esc(j.classees)}</b></div>
-    <div class="row"><span>Hausses réelles non achetées</span><b>${esc(j.manquees)}</b></div>
-    <div class="row"><span>dont erreurs probables (retard, données, latence)</span><b class="${j.erreurs_probables ? "bad" : ""}">${esc(j.erreurs_probables)}</b></div>
-    ${pc ? `<h3>Par cause</h3>${pc}` : ""}${der ? `<details><summary class="mute">Derniers mouvements</summary>${der}</details>` : ""}
+    <h3>Depuis l'origine (cumul)</h3>
+    <div class="row"><span>Mouvements haussiers en suivi / classés</span><b>${esc(j.en_suivi)} / ${esc(cu.classees)}</b></div>
+    <div class="row"><span>Hausses réelles non achetées</span><b>${esc(cu.manquees)}</b></div>
+    <div class="row"><span>dont erreurs probables (retard, données, latence)</span><b class="${cu.erreurs_probables ? "bad" : ""}">${esc(cu.erreurs_probables)}</b></div>
+    ${pc ? `<h3>Par cause (cumul)</h3>${pc}` : ""}
+    ${fe ? `<h3>${esc(fe.capacite || 300)} dernières entrées conservées</h3>
+    <div class="row"><span>Classées · hausses réelles non achetées</span><b>${esc(fe.classees)} · ${esc(fe.manquees)}</b></div>
+    <div class="row"><span>dont erreurs probables · latence excessive</span><b>${esc(fe.erreurs_probables)} · ${esc(fe.latence_excessive)}</b></div>` : ""}
+    ${sj(cf.garde_toutes).n ? `<h3>Refus de la garde : rentabilité contrefactuelle (240 min, stop, frais, écart, glissement)</h3>
+    ${cfLigne("Tous les refus de la garde", cf.garde_toutes)}${cfPar}<p class="mute">${esc((cf.garde_toutes || {}).conclusion || "")}</p>` : ""}
+    ${der ? `<details><summary class="mute">Derniers mouvements</summary>${der}</details>` : ""}
     <p class="reason">${esc(j.note || "")}</p></div>`;
 }
-const CAUSES_M = { capture: "acheté", tardif: "signal tardif", aucun_signal: "aucun signal", garde: "garde statistique", risque: "protection de risque",
+const CAUSES_M = { capture: "acheté", tardif: "signal tardif", aucun_signal: "aucun signal", garde: "garde statistique (avant PATCH 28)",
+  garde_historique: "garde : historique insuffisant", garde_esperance: "garde : espérance négative", garde_seuil: "garde : seuil statistique non atteint", risque: "protection de risque",
   capital: "capital ou minimum", donnees: "données manquantes", latence: "latence", autre_position: "position existante", non_eligible: "non éligible", autre: "autre" };
 function apprentissageCarte(a) {
   const tete = `<div class="card-t">${ICON.robot}<span class="grow"><b>Apprentissage par condition de marché</b></span></div>`;
@@ -1467,7 +1494,8 @@ const views = {
     <div class="card" id="raisonnement"><div class="card-t">${ICON.robot}<span class="grow">Ce que fait le robot</span>${q("raisonnement")}</div>
       ${e ? `<div class="row"><span>État</span>${statePill(e.etat)}</div>
       <div class="row"><span>Dernière analyse</span><span>${esc(relTime(h.derniere_analyse_ms))}</span></div>
-      <div class="row"><span>Prochaine analyse</span><span>${h.prochaine_analyse_ms ? `vers ${new Date(h.prochaine_analyse_ms).toLocaleTimeString("fr-FR", { timeZone: "Europe/Paris", hour: "2-digit", minute: "2-digit" })}` : "non déterminable"}</span></div>
+      <div class="row"><span>Prochaine analyse</span>${prochaineAnalyse(h)}</div>
+      ${h.cadence_mesuree && h.cadence_mesuree.n ? `<div class="row sub"><span>Cadence réelle (${esc(h.cadence_mesuree.n)} derniers cycles)</span><span>${Math.round(h.cadence_mesuree.intervalle_median_ms / 1000)} s en médiane · max ${Math.round(h.cadence_mesuree.intervalle_max_ms / 1000)} s${h.cadence_mesuree.cycles_en_retard ? ` · <b class="bad">${esc(h.cadence_mesuree.cycles_en_retard)} en retard (&gt; 2 min)</b>` : ""}</span></div>` : ""}
       <div class="row"><span>${esc(h.prochaine_bougie_libelle || "Prochaine bougie horaire")}</span><span>${h.prochaine_bougie_ms ? new Date(h.prochaine_bougie_ms).toLocaleTimeString("fr-FR", { timeZone: "Europe/Paris", hour: "2-digit", minute: "2-digit" }) : "—"}</span></div>
       <p class="reason">${esc(h.prochaine_analyse_note || "")} ; ${esc(h.prochaine_bougie_note || "")}.</p>
       <h3>Pourquoi</h3><ul class="why" id="pourquoi">${(e.pourquoi || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : `<p class="mute">Aucun cycle publié pour l'instant : le moteur n'a pas encore analysé les marchés.</p>`}</div>
@@ -1497,6 +1525,8 @@ const views = {
         ${pm.length ? pm.map((m) => `<div class="row" style="border:0;padding-bottom:0"><span>${esc(m.libelle)}</span><b>${m.n}</b></div>
           <div class="row sub"><span>Bons refus / mauvais refus / non évaluables (jugés à ${esc(rs.horizon_jugement_min || 240)} min)</span><span>${m.bons_refus ?? 0} / ${m.mauvais_refus ?? 0} / ${m.non_evaluables ?? 0}${m.part_mauvais_refus !== null && m.part_mauvais_refus !== undefined ? ` (${pct(m.part_mauvais_refus)})` : ""}</span></div>
           <div class="row sub"><span>Résultat hypothétique moyen après frais</span><span>${hz.map((h) => `${h} min ${spct((m.net_moyen_par_horizon || {})[String(h)])}`).join(" · ")}</span></div>`).join("") : `<p class="mute">Aucun signal refusé n'a encore atteint 240 minutes de suivi.</p>`}
+        ${(() => { const cm = ((rs.contrefactuel || {}).par_motif || []); if (!cm.length) return ""; return `<h3>Si ces signaux avaient été achetés (stop 2,5 ATR, frais, écart, glissement)</h3>${cm.map((c) => { const x = (c.sorties || {}).horizon_240 || {}; const t = (c.sorties || {}).suiveur_240 || {}; return `<div class="row" style="border:0;padding-bottom:0"><span>${esc(c.libelle)}</span><b>${x.n ? `${esc(x.gagnants)}/${esc(x.n)} gagnants · ${spct(x.net_moyen)}` : `${esc(c.evalues)}/${esc(c.n)} évalués`}</b></div>
+          <div class="row sub"><span>240 min · stop suiveur · stops touchés</span><span>${x.n ? `${spct(x.net_moyen)} · ${t.n ? spct(t.net_moyen) : "—"} · ${esc(x.stops_touches)}` : "—"}</span></div><p class="mute">${esc(c.conclusion)}</p>`; }).join("")}`; })()}
         <details><summary class="mute">Derniers signaux refusés suivis</summary>${(sr.signaux || []).slice(0, 15).map((x) => `<p class="reason"><b>${esc(baseOf(x.marche))} · ${esc(x.strategie)}</b> ${esc(new Date(x.ts).toLocaleString("fr-FR"))} à ${esc(x.prix_achat)} € — ${esc(x.raison)}<br>${hz.map((h) => { const v = (x.horizons || {})[String(h)]; return `${h} min ${v ? spct(v.net) : "…"}`; }).join(" · ")} — <i>${esc(x.statut)}</i></p>`).join("")}</details>
         <p class="mute">${esc(rs.methode || "")}. ${esc(rs.avertissement || "")}</p>`;
       })() : `<p class="mute">${esc((sr && sr.raison) || "Suivi en attente du prochain cycle.")}</p>`}</div>

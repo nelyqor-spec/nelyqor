@@ -35,6 +35,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import contrefactuel as CF
 from .explication import INFORMATIF, _main_motif
 
 MIN_MS = 60_000
@@ -86,7 +87,8 @@ def _raison_exacte(reasons: list[str]) -> str:
     return utiles[-1] if utiles else "aucune raison publiée"
 
 
-def enregistrer(etat: dict[str, Any], now_ms: int, entrees: list[dict[str, Any]], frais: float) -> int:
+def enregistrer(etat: dict[str, Any], now_ms: int, entrees: list[dict[str, Any]], frais: float,
+                atr: dict[str, float | None] | None = None) -> int:
     """Ajoute les signaux REFUSÉS de ce cycle (une seule fois par marché, stratégie et bougie)."""
     if etat.get("debut_ms") is None:
         etat["debut_ms"] = now_ms
@@ -114,6 +116,9 @@ def enregistrer(etat: dict[str, Any], now_ms: int, entrees: list[dict[str, Any]]
             "bougie_ms": e.get("bougie_ms"), "prix_achat": float(ask), "prix_vente_initial": float(bid) if bid else None,
             "frais": float(frais), "motif": code, "motif_libelle": lib, "raison": _raison_exacte(reasons)[:240],
             "indicateurs": ind, "horizons": {}, "statut": "en cours",
+            # PATCH 28 : stop initial du moteur (2,5 ATR 1 h CONNUS au moment du refus), pour le contrefactuel
+            "atr_1h": (atr or {}).get(e["market"]),
+            "stop_contrefactuel": CF.stop_initial(float(ask), (atr or {}).get(e["market"])),
             "occurrence_precedente": ({"ts": prec["ts"], "prix_achat": prec["prix_achat"],
                                        "ecart_prix": round(float(ask) / prec["prix_achat"] - 1, 6)}
                                       if prec is not None else None)})
@@ -184,6 +189,70 @@ def _cumuler(etat: dict[str, Any], s: dict[str, Any]) -> None:
                 c["n_net"][h] = c["n_net"].get(h, 0) + 1
 
 
+def contrefactuels(etat: dict[str, Any], fournisseur: Any, now_ms: int, limite: int = 50) -> int:
+    """PATCH 28 : rentabilité CONTREFACTUELLE (stop, sorties, frais, écart, glissement) de chaque signal refusé
+    terminé, calculée une fois sur les bougies 5 min réelles, puis CUMULÉE par motif (le cumul survit au bornage).
+    `fournisseur` : CF.Fournisseur (tampon du moteur, puis bougies publiques relues pour un refus plus ancien)."""
+    n = 0
+    for s in etat["signaux"]:
+        if n >= limite:
+            break
+        if s["statut"] == "en cours" or "contrefactuel" in s:
+            continue
+        if now_ms < s["ts"] + (CF.SORTIES[CF.SORTIE_JUGEMENT] + 10) * MIN_MS:
+            continue
+        b = CF.preparer(s, s["prix_achat"], s["marche"], s["ts"], fournisseur)
+        if b is False:
+            continue
+        cf = CF.simuler(s["prix_achat"], s["ts"], b, s.get("stop_contrefactuel"), s.get("atr_1h"),  # type: ignore[arg-type]
+                        frais=s["frais"], prix_executable=True)
+        s["contrefactuel"] = cf
+        table = etat.setdefault("cumul_contrefactuel", {})
+        for cle in (s["motif"], "toutes"):
+            c = table.setdefault(cle, {"libelle": s["motif_libelle"] if cle != "toutes" else "tous les refus",
+                                       "n": 0, "evalues": 0, "sorties": {}})
+            c["n"] += 1
+            if cf.get("statut") != "évalué":
+                continue
+            c["evalues"] += 1
+            for nom, r in cf["sorties"].items():
+                if r.get("net") is None:
+                    continue
+                x = c["sorties"].setdefault(nom, {"n": 0, "gagnants": 0, "somme_net": 0.0, "somme_carres": 0.0,
+                                                  "stops": 0})
+                x["n"] += 1
+                x["gagnants"] += r["net"] > 0
+                x["somme_net"] += r["net"]
+                x["somme_carres"] += r["net"] ** 2
+                x["stops"] += r.get("sortie") == "stop"
+        n += 1
+    return n
+
+
+def synthese_contrefactuelle(etat: dict[str, Any]) -> list[dict[str, Any]]:
+    """Cumul contrefactuel par motif : gagnants après frais, résultat moyen, t, probabilité que la part de gagnants
+    soit due au hasard (50 %). Conclusion seulement à partir de 30 signaux évalués."""
+    out = []
+    for cle, c in sorted((etat.get("cumul_contrefactuel") or {}).items(), key=lambda kv: -kv[1]["n"]):
+        sorties = {}
+        for nom, x in c["sorties"].items():
+            m = x["somme_net"] / x["n"]
+            var = (x["somme_carres"] - x["n"] * m * m) / (x["n"] - 1) if x["n"] > 1 else 0.0
+            t = m / (var / x["n"]) ** 0.5 if var > 0 else None
+            sorties[nom] = {"n": x["n"], "gagnants": x["gagnants"], "part_gagnants": round(x["gagnants"] / x["n"], 4),
+                            "net_moyen": round(m, 6), "t": round(t, 2) if t is not None else None,
+                            "resultat_pour_100_eur_par_signal": round(x["somme_net"] * 100, 2), "stops_touches": x["stops"],
+                            "p_hasard_part_gagnants": CF.p_binomiale(x["gagnants"], x["n"])}
+        j = sorties.get(CF.SORTIE_JUGEMENT, {})
+        conclusion = ("aucun signal évaluable" if not j else
+                      f"trop peu de signaux évalués ({j['n']} < 30) : aucune conclusion possible" if j["n"] < 30 else
+                      "occasions rentables en moyenne après frais (à confirmer)" if j["net_moyen"] > 0 and (j["t"] or 0) > 2
+                      else "pas d'occasion rentable démontrée")
+        out.append({"motif": cle, "libelle": c["libelle"], "n": c["n"], "evalues": c["evalues"], "sorties": sorties,
+                    "conclusion": conclusion})
+    return out
+
+
 def _borner(etat: dict[str, Any]) -> None:
     sig = etat["signaux"]
     if len(sig) <= MAX_SIGNAUX:
@@ -221,6 +290,9 @@ def resume(etat: dict[str, Any]) -> dict[str, Any]:
             "par_raison": _synthese(etat.get("cumul_raisons") or {}, 30),
             "par_strategie": _synthese(etat.get("cumul_strategies") or {}),
             "nouvelles_occurrences": sum(1 for s in sig if s.get("occurrence_precedente")),
+            "contrefactuel": {"par_motif": synthese_contrefactuelle(etat),
+                              "methode": CF.__doc__.strip().split("\n\n", 1)[1] if CF.__doc__ else "",
+                              "jugement": CF.SORTIE_JUGEMENT},
             "archive_v1": ("cumuls de la version 1 archivés (horizons mixtes, non fiables, inutilisés)"
                            if etat.get("cumul_v1_horizons_mixtes") else None),
             "methode": ("achat hypothétique à la meilleure offre de vente au moment du refus, vente à la meilleure offre "

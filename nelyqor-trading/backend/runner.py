@@ -297,6 +297,9 @@ class Engine:
         self._journal_reactif: deque[dict[str, Any]] = deque(maxlen=100)
         self.manquees = JournalManquees()          # PATCH 23 : opportunités manquées (observation seule)
         from .portfolio.experimental import Mutualisation
+        self._debuts_decide: deque[int] = deque(maxlen=61)   # PATCH 28 : débuts des 60 derniers intervalles
+        from .analyse.contrefactuel import Fournisseur
+        self.fournisseur_cf = Fournisseur(self._barres_5m, lambda m: self.candles.get(m))   # PATCH 28
         self.mutualisation = Mutualisation()       # PATCH 25 : mode expérimental (calculée seulement s'il est actif)
         from .portfolio.strategies_experimentales import Flux15m
         self.flux_exp = Flux15m()                  # PATCH 27 : bougies 15 min des stratégies expérimentales
@@ -2836,6 +2839,7 @@ class Engine:
         self.db.kv_set("scanner", {"ts": now, "rows": scanner}, now)
         self.erreurs_isolees["analyse"] = analyse_echec
         self.cycles_decision += 1
+        self._debuts_decide.append(now)          # PATCH 28 : cadence RÉELLE des cycles complets (mesurée)
         self.dernier_decide_ms = now
         self.duree_decide_ms = int((time.monotonic() - t_decide) * 1000)
         self.last_decision_ms = now
@@ -2926,8 +2930,10 @@ class Engine:
                 self._px_evalue[mk] = st.px
             n += 1
             if ev.get("sens") == "hausse" and not str(res.get("resultat", "")).startswith(("position", "vente")):
+                from .analyse.contrefactuel import atr_1h
                 self.manquees.ouvrir(ev, res, self.clock.now_ms(),
-                                     round((t0 - ev["_t0"]) * 1000, 2) if ev.get("_t0") else None)
+                                     round((t0 - ev["_t0"]) * 1000, 2) if ev.get("_t0") else None,
+                                     atr=atr_1h(self.candles.get(mk)))
             if ev.get("priorite", 1) < 2 or res.get("resultat") != "aucun signal":
                 self._journal_reactif.append({
                     "ts": self.clock.now_ms(), "marche": mk, "motif": ev.get("motif"), "sens": ev.get("sens"),
@@ -3013,6 +3019,10 @@ class Engine:
                     "p99": round(p99, 2) if p99 is not None else None, "max": round(max(v), 2) if v else None}
         now = self.clock.now_ms()
         self.manquees.mettre_a_jour({mk: e.px for mk, e in self.reacteur.marches.items() if e.px}, now)
+        try:   # PATCH 28 : rentabilité contrefactuelle des hausses non achetées (observation seule)
+            self.manquees.contrefactuels(self.fournisseur_cf, now)
+        except Exception:  # noqa: BLE001
+            log.exception("contrefactuel des opportunités manquées impossible")
         dep = self.db.kv_get("nouveau_depart") or {}
         depart_ms = int(dep["ts_ms"]) if isinstance(dep, dict) and dep.get("ts_ms") else None
         self.db.kv_set("opportunites_manquees", {"ts": now, **self.manquees.resume(depart_ms)}, now)
@@ -3193,13 +3203,35 @@ class Engine:
             from .analyse import refus_suivi as RS
 
             etat = RS.migrer(self.db.kv_get("suivi_refus_simulation", None) or RS.nouvel_etat())
-            RS.enregistrer(etat, now, entrees, float(self.fee_taker))
+            from .analyse import contrefactuel as CF
+
+            refuses = {e["market"] for e in entrees if e.get("strategy") not in (None, "-")
+                       and not (e.get("action") == "acheter" and e.get("accepted"))}
+            atr = {mk: CF.atr_1h(self.candles.get(mk)) for mk in refuses}
+            RS.enregistrer(etat, now, entrees, float(self.fee_taker), atr)
             prix = {mk: float(st.best_bid) for mk, st in self.states.items() if st.best_bid}
             RS.observer(etat, now, prix)
+            RS.contrefactuels(etat, self.fournisseur_cf, now)   # PATCH 28 : stop, sorties, coûts, bougies réelles
             etat["resume"] = RS.resume(etat)
             self.db.kv_set("suivi_refus_simulation", etat, now)
         except Exception:  # noqa: BLE001 — une observation en échec n'interrompt jamais le cycle
             log.exception("suivi des refus en échec")
+
+    def cadence_mesuree(self) -> dict[str, Any]:
+        """PATCH 28 : intervalle RÉEL entre les débuts de cycles de décision complets (60 derniers) : médiane,
+        maximum, cycles en retard (> 2 min) et durée du dernier cycle. Sert à annoncer la prochaine analyse et à
+        distinguer un simple décalage d'affichage d'un vrai retard du moteur."""
+        d = list(self._debuts_decide)
+        iv = sorted(b - a for a, b in zip(d, d[1:], strict=False))
+        return {"n": len(iv), "intervalle_median_ms": iv[len(iv) // 2] if iv else None,
+                "intervalle_max_ms": iv[-1] if iv else None,
+                "cycles_en_retard": sum(1 for x in iv if x > 120_000),
+                "duree_dernier_cycle_ms": getattr(self, "duree_decide_ms", None)}
+
+    def _barres_5m(self, mk: str) -> Any:
+        """PATCH 28 : bougies 5 min CLÔTURÉES réelles du marché (tampon du moteur, 120 h), ou None."""
+        t = self.courts.get(mk)
+        return t.df if t is not None and len(t.df) else None
 
     def _publish_explanation(self, mode: str, now: int, scanner: list[dict[str, Any]], entrees: list[dict[str, Any]],
                              equity: Decimal, px: dict[str, Decimal]) -> None:
@@ -3219,6 +3251,7 @@ class Engine:
                         exposition=float(self._exposure(mode, px)), n_positions=len(self.held_positions(mode)),
                         filtres=sorted(self.db.kv_get("filtres_actifs_simulation", []) or []) if mode == "simulation"
                         else [], decision_every_ms=60_000, suspendu=self.writes_suspended,
+                        cadence_mesuree=self.cadence_mesuree(),
                         cadence=self.cadence, pas_ms=GL.PAS_MS)
             # PATCH 23 : seuil statistique EFFECTIF = max(k du profil, seuil corrigé des tests multiples). Le k du profil
             # (1 en agressif) ne l'abaisse jamais : avec des centaines de marchés, c'est le seuil corrigé qui s'applique.
@@ -3778,6 +3811,11 @@ class Engine:
             self.sauver_apprentissage()
             await self.publish_graphs()  # PATCH 9 : fiche des positions (affichage seulement, jamais bloquant)
             await self.observer_horizons()   # PATCH 15 : horizons en observation (borné, jamais bloquant)
+            if self.fournisseur_cf.a_relire:   # PATCH 28 : bougies publiques des refus anciens (≤ 6 requêtes/cycle)
+                try:
+                    await self.fournisseur_cf.relire(self.rest)
+                except Exception:  # noqa: BLE001 — observation seule : jamais bloquant
+                    log.warning("relecture des bougies du contrefactuel impossible")
             if self._achats_du_cycle and self.exec is not None:
                 # PATCH 6 : protection posée ET relue IMMÉDIATEMENT après un achat (ou une exécution partielle),
                 # sans attendre le cycle suivant ; une position non protégeable est notifiée tout de suite
