@@ -163,7 +163,7 @@ def test_manquees_separe_avant_et_depuis_le_depart_et_reclasse_l_ancienne_latenc
     assert r["reclassement_patch25"]
     p = r["periodes"]
     assert p["avant_depart"]["classees"] == 1 and p["depuis_depart"]["classees"] == 1
-    assert j.etat()["version"] == 2
+    assert j.etat()["version"] == 3   # PATCH 28 : version 3 (garde détaillée)
 
 
 # ------------------------------------------------------------------ 5. latence décomposée (moteur réactif)

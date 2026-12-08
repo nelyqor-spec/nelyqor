@@ -271,7 +271,8 @@ def test_journal_manquees_classe_cause_et_issue():
         j.mettre_a_jour({"SOL-EUR": p_sol, "ADA-EUR": p_ada}, t0 + m * 60_000)
     r = j.resume()
     par = {e["marche"]: e for e in r["dernieres"]}
-    assert par["SOL-EUR"]["cause"] == "garde" and par["SOL-EUR"]["issue"] == "hausse réelle"
+    # PATCH 28 : la garde est détaillée (historique, espérance, seuil statistique)
+    assert par["SOL-EUR"]["cause"] == "garde_seuil" and par["SOL-EUR"]["issue"] == "hausse réelle"
     assert par["SOL-EUR"]["manquee"] and not par["SOL-EUR"]["erreur_probable"]    # refus voulu : pas une erreur
     assert par["ADA-EUR"]["issue"] == "fausse alerte" and not par["ADA-EUR"]["manquee"]
     assert r["manquees"] == 1 and r["classees"] == 2 and r["en_suivi"] == 0
@@ -279,7 +280,7 @@ def test_journal_manquees_classe_cause_et_issue():
     assert classer_cause("signal refusé", ["donnée périmée (12 s)"], 10) == "donnees"
     # PATCH 25 : le motif réel passe avant la latence ; la latence n'est la cause que si rien d'autre n'explique
     assert classer_cause("aucun signal", [], 1500) == "aucun_signal"
-    assert classer_cause("signal refusé", ["seuil t non atteint"], 1500) == "garde"
+    assert classer_cause("signal refusé", ["seuil t non atteint"], 1500) == "garde_seuil"   # PATCH 28
     assert classer_cause("signal refusé", [], 1500) == "latence"
     assert classer_cause("achat accepté", [], 10, retard_ms=6 * 60_000) == "tardif"
 
