@@ -1,0 +1,350 @@
+{
+ "utc": "2026-12-08T15:46:30Z",
+ "problemes": [],
+ "v1": {
+  "execution_utc": "2026-12-08T15:44:43+00:00",
+  "gel": "2026-11-25T20:07:04+00:00",
+  "cutoff": "2026-11-26T00:00:00Z",
+  "validite": "valide",
+  "entrees_journal": 150,
+  "resultats": {
+   "xs_eur_4h_detention3j_hybride": {
+    "statut": "ok",
+    "bougies": 76,
+    "rendement_net": 0.0,
+    "trades": 0,
+    "max_drawdown": 0.0,
+    "frais_eur": 0.0,
+    "achat_passif_btc": NaN,
+    "intention": {
+     "bougie_ts": 1796731200000,
+     "cibles": {}
+    }
+   },
+   "xs_eur_4h_base_limite": {
+    "statut": "ok",
+    "bougies": 76,
+    "rendement_net": 0.0,
+    "trades": 0,
+    "max_drawdown": 0.0,
+    "frais_eur": 0.0,
+    "achat_passif_btc": NaN,
+    "intention": {
+     "bougie_ts": 1796731200000,
+     "cibles": {}
+    }
+   },
+   "xs_eur_4h_base_marche": {
+    "statut": "ok",
+    "bougies": 76,
+    "rendement_net": 0.0,
+    "trades": 0,
+    "max_drawdown": 0.0,
+    "frais_eur": 0.0,
+    "achat_passif_btc": NaN,
+    "intention": {
+     "bougie_ts": 1796731200000,
+     "cibles": {}
+    }
+   },
+   "xs_eur_8h_detention3j_marche": {
+    "statut": "ok",
+    "bougies": 38,
+    "rendement_net": 0.0,
+    "trades": 0,
+    "max_drawdown": 0.0,
+    "frais_eur": 0.0,
+    "achat_passif_btc": NaN,
+    "intention": {
+     "bougie_ts": 1796716800000,
+     "cibles": {}
+    }
+   },
+   "strat_4h_tendance_protection": {
+    "statut": "ok",
+    "bougies": 76,
+    "rendement_net": 0.0,
+    "trades": 0,
+    "intention": {
+     "bougie_ts": 1796731200000,
+     "signaux_entree": {
+      "ADA-EUR": false,
+      "AVAX-EUR": false,
+      "BTC-EUR": false,
+      "DOGE-EUR": false,
+      "ETH-EUR": false,
+      "LINK-EUR": false,
+      "PEPE-EUR": false,
+      "SOL-EUR": false,
+      "SUI-EUR": false,
+      "XRP-EUR": false
+     }
+    }
+   }
+  },
+  "avertissement": "Évaluation périodique sur données publiques ; pas une exécution continue en temps réel."
+ },
+ "v2": {
+  "execution_utc": "2026-12-08T15:44:44+00:00",
+  "cutoff": "2026-11-26T00:00:00+00:00",
+  "validite": "valide",
+  "resultats": {
+   "v2_hyp_4h_H5_rotation_si_gain_net_det3j": {
+    "predictions": {
+     "n": 18,
+     "notees": 17,
+     "creneaux_attendus": 13,
+     "predictions_manquees": 0,
+     "rendement_net_cumule_notees": 0.0,
+     "btc_cumule_notees": -0.1480150821921118
+    },
+    "retrospectif": {
+     "bougies": 76,
+     "rendement_net": 0.0,
+     "trades": 0,
+     "max_drawdown": 0.0,
+     "frais_eur": 0.0
+    }
+   },
+   "v2_regime_4h_btc_et_proportion_haussiere": {
+    "predictions": {
+     "n": 18,
+     "notees": 17,
+     "creneaux_attendus": 13,
+     "predictions_manquees": 0,
+     "rendement_net_cumule_notees": 0.0,
+     "btc_cumule_notees": -0.1480150821921118
+    },
+    "retrospectif": {
+     "bougies": 76,
+     "rendement_net": 0.0,
+     "trades": 0,
+     "max_drawdown": 0.0,
+     "frais_eur": 0.0
+    }
+   },
+   "v2_dimensionnement_4h_kelly": {
+    "predictions": {
+     "n": 18,
+     "notees": 17,
+     "creneaux_attendus": 13,
+     "predictions_manquees": 0,
+     "rendement_net_cumule_notees": 0.0,
+     "btc_cumule_notees": -0.1480150821921118
+    },
+    "retrospectif": {
+     "bougies": 76,
+     "rendement_net": 0.0,
+     "trades": 0,
+     "max_drawdown": 0.0,
+     "frais_eur": 0.0
+    }
+   },
+   "v2_temoin_4h_sans_filtre": {
+    "predictions": {
+     "n": 18,
+     "notees": 17,
+     "creneaux_attendus": 13,
+     "predictions_manquees": 0,
+     "rendement_net_cumule_notees": -0.2302302656249886,
+     "btc_cumule_notees": -0.1480150821921118
+    },
+    "retrospectif": {
+     "bougies": 76,
+     "rendement_net": -0.46865365665427394,
+     "trades": 15,
+     "max_drawdown": -0.4724747065820539,
+     "frais_eur": 1.5573037867609374
+    }
+   }
+  },
+  "avertissement": "Évaluation périodique (GitHub Actions) ; pas une exécution continue.",
+  "journal": {
+   "lignes": 140,
+   "chaine_intacte": true,
+   "tete": "4eadcb07b126254ec772991e3d1a415c1c7860b011a0bdb257eeebcb53e25c31"
+  }
+ },
+ "v3": {
+  "execution_utc": "2026-12-08T15:44:57+00:00",
+  "cutoff": "2026-11-27T00:00:00+00:00",
+  "resultats": {
+   "v3_rotation_largeur": {
+    "comptes": 6,
+    "bougies_prospectives": 69,
+    "rendement_moyen": 0.0,
+    "rendement_min": 0.0,
+    "rendement_max": 0.0,
+    "dd_median": 0.0,
+    "trades_cumules": 0,
+    "predictions": 78,
+    "creneaux_attendus_par_compte": 69,
+    "pas_ms": 14400000
+   },
+   "v3_rotation_largeur_volatilite": {
+    "comptes": 6,
+    "bougies_prospectives": 69,
+    "rendement_moyen": 0.0,
+    "rendement_min": 0.0,
+    "rendement_max": 0.0,
+    "dd_median": 0.0,
+    "trades_cumules": 0,
+    "predictions": 78,
+    "creneaux_attendus_par_compte": 69,
+    "pas_ms": 14400000
+   },
+   "v3_rotation_largeur_limite": {
+    "comptes": 6,
+    "bougies_prospectives": 69,
+    "rendement_moyen": 0.0,
+    "rendement_min": 0.0,
+    "rendement_max": 0.0,
+    "dd_median": 0.0,
+    "trades_cumules": 0,
+    "predictions": 78,
+    "creneaux_attendus_par_compte": 69,
+    "pas_ms": 14400000
+   },
+   "v3_rotation_sans_filtre": {
+    "comptes": 6,
+    "bougies_prospectives": 69,
+    "rendement_moyen": -0.12435476767848225,
+    "rendement_min": -0.15343605896786217,
+    "rendement_max": -0.06366772589462988,
+    "dd_median": -0.17265503616807626,
+    "trades_cumules": 51,
+    "predictions": 78,
+    "creneaux_attendus_par_compte": 69,
+    "pas_ms": 14400000
+   },
+   "v3_ref_btc_filtre": {
+    "comptes": 6,
+    "bougies_prospectives": 69,
+    "rendement_moyen": 0.0,
+    "rendement_min": 0.0,
+    "rendement_max": 0.0,
+    "dd_median": 0.0,
+    "trades_cumules": 0,
+    "predictions": 78,
+    "creneaux_attendus_par_compte": 69,
+    "pas_ms": 14400000
+   },
+   "v3_ref_btc_exposition_constante": {
+    "comptes": 6,
+    "bougies_prospectives": 69,
+    "rendement_moyen": -0.046597094713451394,
+    "rendement_min": -0.050010686586703046,
+    "rendement_max": -0.04308183810562072,
+    "dd_median": -0.07699757706591204,
+    "trades_cumules": 0,
+    "predictions": 78,
+    "creneaux_attendus_par_compte": 69,
+    "pas_ms": 14400000
+   },
+   "v3_ref_equipondere_5": {
+    "comptes": 6,
+    "bougies_prospectives": 69,
+    "rendement_moyen": -0.05051893409122086,
+    "rendement_min": -0.1498756454820389,
+    "rendement_max": 0.0,
+    "dd_median": -0.017160706802051062,
+    "trades_cumules": 0,
+    "predictions": 78,
+    "creneaux_attendus_par_compte": 69,
+    "pas_ms": 14400000
+   }
+  },
+  "avertissement": "Évaluation périodique (GitHub Actions) ; pas une exécution continue ; aucune performance n'est une validation avant les échéances de 6 et 12 mois.",
+  "btc_achat_passif_depuis_depart": -0.21019575564542103,
+  "rejeu": {
+   "divergences": [],
+   "n_divergences": 0
+  },
+  "validite": "valide",
+  "journal": {
+   "lignes": 546,
+   "chaine_intacte": true,
+   "tete": "1ef92774186539792be0f3b35c0d60338b2d0568064ddbfcd355780fbecb2418"
+  }
+ },
+ "e1": {
+  "execution_utc": "2026-12-08T15:45:30+00:00",
+  "cutoff": "2026-11-27T00:00:00+00:00",
+  "statut": "EXPÉRIMENTAL, NON DÉPLOYABLE (Short indisponible par API)",
+  "evenements_disponibles": true,
+  "groupes_evenementiels": 8045,
+  "resultats": {
+   "e1_ls": {
+    "bougies_prospectives": 69,
+    "equite": 99.355082645877,
+    "rendement": -0.00644917354122998,
+    "dd": -0.07864401942798249,
+    "trades": 7,
+    "decisions_modifiees_par_evenements": 0,
+    "levier_effectif_max": 1.0191103454912556,
+    "predictions": 13,
+    "creneaux_4h_depuis_depart": 69,
+    "creneaux_predits": 13
+   },
+   "e1_lc": {
+    "bougies_prospectives": 69,
+    "equite": 96.95513260320908,
+    "rendement": -0.03044867396790918,
+    "dd": -0.03044867396790918,
+    "trades": 2,
+    "decisions_modifiees_par_evenements": 0,
+    "levier_effectif_max": 0.5007222457237942,
+    "predictions": 13,
+    "creneaux_4h_depuis_depart": 69,
+    "creneaux_predits": 13
+   },
+   "e1_ls_evt": {
+    "bougies_prospectives": 69,
+    "equite": 96.88062289444015,
+    "rendement": -0.031193771055598507,
+    "dd": -0.0736222778073593,
+    "trades": 9,
+    "decisions_modifiees_par_evenements": 35,
+    "levier_effectif_max": 1.0283991522212241,
+    "predictions": 13,
+    "creneaux_4h_depuis_depart": 69,
+    "creneaux_predits": 13
+   },
+   "e1_lc_evt": {
+    "bougies_prospectives": 69,
+    "equite": 97.42674414228293,
+    "rendement": -0.025732558577170717,
+    "dd": -0.025732558577170717,
+    "trades": 2,
+    "decisions_modifiees_par_evenements": 2,
+    "levier_effectif_max": 0.4988191615347548,
+    "predictions": 13,
+    "creneaux_4h_depuis_depart": 69,
+    "creneaux_predits": 13
+   },
+   "e1_cash": {
+    "bougies_prospectives": 69,
+    "equite": 100.0,
+    "rendement": 0.0,
+    "dd": 0.0,
+    "trades": 0,
+    "decisions_modifiees_par_evenements": 0,
+    "levier_effectif_max": 0.0,
+    "predictions": 13,
+    "creneaux_4h_depuis_depart": 69,
+    "creneaux_predits": 13
+   }
+  },
+  "btc_achat_passif_depuis_depart": -0.21217026625630742,
+  "rejeu": {
+   "divergences": [],
+   "n_divergences": 0
+  },
+  "validite": "valide",
+  "journal": {
+   "lignes": 65,
+   "chaine_intacte": true,
+   "tete": "ed821a16cbda4cbabc0b9588386ab4813fc321ca45643779f73b5efd93e8219f"
+  }
+ }
+}
