@@ -237,6 +237,19 @@ def rang_opportunite(p: Proposal) -> tuple[float, float, float]:
 
 
 BARRES_SIGNAL = 1500
+# PATCH 29 — signal obsolète : l'espérance de la garde est estimée sur des cycles ENTRÉS à l'apparition du signal
+# (`cycle.simuler` n'achète qu'une fois par épisode, à la bougie qui suit son apparition). Un signal resté vrai plus de
+# AGE_MAX_SIGNAL bougies n'est plus l'opportunité mesurée : l'achat serait tardif. Protection seulement (refus).
+AGE_MAX_SIGNAL = 3
+
+
+def age_signal(entree: Any) -> int:
+    """Nombre de bougies consécutives, jusqu'à la dernière, où le signal d'entrée est vrai (1 = apparu à la dernière)."""
+    e = np.asarray(entree, dtype=bool)
+    if not len(e) or not e[-1]:
+        return 0
+    faux = np.flatnonzero(~e)
+    return int(len(e) - 1 - faux[-1]) if len(faux) else int(len(e))
 
 
 class DecisionEngine:
@@ -270,7 +283,7 @@ class DecisionEngine:
                        profil: Profil | None = None, filtres: set[str] | None = None,
                        seuil_t: float | None = None, dernier_achat: dict[str, Any] | None = None,
                        df_signal: pd.DataFrame | None = None, risque_auto: bool = False,
-                       experimental: Any | None = None) -> list[Proposal]:
+                       experimental: Any | None = None, exploration: Any | None = None) -> list[Proposal]:
         """PATCH 25 — `risque_auto` (simulation seulement, remplace les profils) : taille et prise de risque déterminées
         pour CHAQUE opportunité par `risque_auto.profil_pour` (risque mesuré, solidité statistique, rendement attendu
         après frais), dans l'enveloppe Prudent -> Équilibré ; exigence statistique inchangée (k = max(2, seuil corrigé)).
@@ -290,7 +303,11 @@ class DecisionEngine:
         PATCH 25 — `experimental` (`experimental.ContexteExperimental`, simulation seulement, None par défaut) : un signal
         refusé UNIQUEMENT par la garde statistique (moins de 20 cycles ou t sous le seuil) peut devenir une PETITE
         position expérimentale si l'espérance a posteriori mutualisée est positive avec probabilité ≥ 80 %. Tous les
-        autres refus (renouvellement, filtres, position existante, stop, perte, Guardian) restent appliqués."""
+        autres refus (renouvellement, filtres, position existante, stop, perte, Guardian) restent appliqués.
+        PATCH 29 — `exploration` (`exploration.ContexteExploration`, simulation seulement, None par défaut) : un signal
+        refusé UNIQUEMENT parce que t est sous le seuil (au moins 20 cycles, espérance nette positive) peut devenir une
+        position d'exploration de 5 à 10 € (budget 50 €, 3 positions). Un signal resté vrai plus de AGE_MAX_SIGNAL
+        bougies est refusé (« signal obsolète »), pour toutes les voies d'achat."""
         from ..strategies.cycle import Regles, estimer, simuler
         from ..strategies.cycle import horizon as horizon_de
 
@@ -374,6 +391,13 @@ class DecisionEngine:
                     p.reasons.append("configuration non renouvelée depuis le dernier achat de cette stratégie : rachat refusé")
                     out.append(p)
                     continue
+            age = age_signal(sig.entry)
+            p.details["age_signal_barres"] = age
+            if age > AGE_MAX_SIGNAL:
+                p.reasons.append(f"signal obsolète : vrai depuis {age} bougies (> {AGE_MAX_SIGNAL}) ; l'espérance mesurée "
+                                 "porte sur une entrée à son apparition : achat trop tardif refusé")
+                out.append(p)
+                continue
             if n < 20:
                 p.reasons.append(f"seulement {n} cycles complets passés (< 20) : pas d'estimation fiable")
                 if experimental is not None:
@@ -393,6 +417,9 @@ class DecisionEngine:
                 if experimental is not None:
                     self._tenter_experimental(p, m, st, dfs, c, n, mean, spread_frac, regles, equity, held, filtres,
                                               sig, experimental)
+                if exploration is not None and p.action != "acheter":
+                    self._tenter_exploration(p, m, st, dfs, c, n, mean, t_stat, k, spread_frac, regles, equity,
+                                             available, held, filtres, sig, exploration)
                 out.append(p)
                 continue
             echelle = 1.0
@@ -596,6 +623,68 @@ class DecisionEngine:
                                             f"durée maximale de {sig.max_bars} bougies"],
                       "statut": "EXPÉRIMENTAL : avantage non démontré sur ce marché ; espérance a posteriori "
                                 "mutualisée entre marchés (estimation, pas une promesse)"}})
+
+    def _tenter_exploration(self, p: Proposal, m: MarketInfo, st: MarketState, dfs: pd.DataFrame, c: np.ndarray,
+                            n: int, mean: float, t_stat: float, k: float, spread_frac: Decimal, regles: Any,
+                            equity: Decimal, available: Decimal, held: HeldPosition | None, filtres: set[str] | None,
+                            sig: Any, ctx: Any) -> None:
+        """PATCH 29 — exploration contrôlée (voir `exploration.py`). Transforme `p` en position de 5 à 10 € marquée
+        « exploration », ou ajoute le motif du refus. La garde principale n'est pas modifiée : `p` garde son motif de
+        refus statistique ; l'ordre suit le chemin ordinaire (invariants, stop sous le marché, contrôles, Guardian)."""
+        from . import exploration as XP
+
+        if n < XP.REGLES.n_min or mean <= 0:   # défense en profondeur : seul le seuil t peut manquer
+            return
+        if held is not None:
+            p.reasons.append("exploration : position déjà ouverte sur ce marché (aucun renforcement)")
+            return
+        if filtres:
+            from ..analyse.filtres import refus
+
+            bloques = refus(filtres, dfs, sig, regles)
+            if bloques:
+                p.reasons.append(f"exploration : filtre validé {', '.join(bloques)} : entrée refusée")
+                return
+        if float(spread_frac) > XP.REGLES.ecart_max:
+            p.reasons.append(f"exploration : écart achat/vente {float(spread_frac):.2%} > {XP.REGLES.ecart_max:.1%}")
+            return
+        atr_v = float(ind.atr(dfs["high"].to_numpy(float), dfs["low"].to_numpy(float), c)[-1])
+        stop_vise = float(c[-1] - 2.5 * atr_v)
+        prix_ref = max(st.best_ask or ZERO, st.last_price or ZERO, D(str(c[-1])))
+        if not 0 < stop_vise < float(prix_ref):
+            p.reasons.append("exploration : stop non situé sous le prix d'entrée")
+            return
+        min_prot = min_achat_protegeable(m, prix_ref, D(str(stop_vise)), glissement=spread_frac + D("0.005"))
+        if min_prot is None:
+            p.reasons.append("exploration : position minimale impossible à protéger par un stop")
+            return
+        g = float(spread_frac) / 2 + regles.glissement
+        perte_frac = perte_au_stop(float(prix_ref), stop_vise, g, float(self.fee_taker))
+        montant, motif = XP.montant(max(m.min_order_quote, min_prot), equity, ctx, available, self.fee_taker,
+                                    perte_frac)
+        if motif:
+            p.reasons.append(motif)
+            return
+        refus_principal = list(p.reasons)
+        p.action, p.amount_quote, p.order_type = "acheter", montant, "market"
+        p.reasons.append(f"exploration contrôlée : seuil statistique non atteint (t = {t_stat:.2f} < {k:.2f}) mais "
+                         f"espérance passée positive sur {n} cycles : position d'exploration de {montant:.2f} €")
+        p.details.update({
+            "methode": XP.METHODE, "stop": stop_vise, "prix_reference_achat": float(prix_ref),
+            "montant_eur": str(montant), "minimum_protegeable": float(min_prot),
+            "perte_estimee_au_stop": round(perte_frac, 6),
+            "perte_estimee_au_stop_eur": round(float(montant) * perte_frac, 4),
+            "budget_perte_eur": round(float(equity * XP.REGLES.perte_max_fraction), 4),
+            "experimental": {"type": "exploration", "n_cycles": n, "esperance_nette": mean, "t": round(t_stat, 3),
+                             "seuil_t": round(k, 3), "refus_moteur_principal": refus_principal},
+            "these": {"marche": m.market, "strategie": p.strategy, "horizon": p.details.get("horizon"),
+                      "prix_entree_vise": float(c[-1]), "esperance_nette": mean, "invalidation_prix": stop_vise,
+                      "frais_previsionnels": p.details.get("cout_aller_retour"),
+                      "conditions_sortie": ["stop à 2,5 ATR (prix d'invalidation)",
+                                            "signal de sortie de la stratégie après 3 bougies (thèse invalidée)",
+                                            f"durée maximale de {sig.max_bars} bougies"],
+                      "statut": "EXPLORATION : avantage NON démontré (t sous le seuil) ; position de mesure, pas une "
+                                "promesse"}})
 
     def evaluate_exit(self, m: MarketInfo, st: MarketState, df: pd.DataFrame, pos: HeldPosition,
                       min_hold_bars: int = 3, df_signal: pd.DataFrame | None = None) -> Proposal:

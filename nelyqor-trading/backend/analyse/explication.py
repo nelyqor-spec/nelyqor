@@ -24,6 +24,8 @@ MOTIFS: list[tuple[str, str, tuple[str, ...]]] = [
     ("profil", "Refusé par le profil choisi (régime baissier ou risque au-delà du profil)", ("profil ",)),
     ("filtre", "Refusé par un filtre validé ou expérimental", ("filtre validé", "filtre expérimental")),
     ("non_renouvele", "Signal non renouvelé depuis le dernier achat de cette stratégie", ("non renouvelée",)),
+    # PATCH 29 : signal resté vrai trop longtemps (l'espérance mesurée porte sur une entrée à son apparition)
+    ("signal_obsolete", "Signal obsolète : achat trop tardif", ("signal obsolète",)),
     ("historique_insuffisant", "Historique insuffisant pour une estimation fiable (moins de 20 cycles)",
      ("cycles complets passés", "signaux passés indépendants", "historique insuffisant")),
     ("rentabilite", "Rentabilité insuffisante : espérance nette négative ou nulle après frais",
@@ -48,7 +50,9 @@ MOTIFS: list[tuple[str, str, tuple[str, ...]]] = [
     ("frais", "Frais trop élevés par rapport au gain attendu", ("frais",)),
 ]
 # raisons purement INFORMATIVES (ajustement d'un achat accepté) : jamais retenues comme motif de refus
-INFORMATIF = ("montant réduit", "conditions d'entrée réunies", "risque élevé mais espérance positive", "porté au")
+# PATCH 29 : un refus de l'exploration contrôlée (« exploration : … ») n'est jamais le motif du refus principal
+INFORMATIF = ("montant réduit", "conditions d'entrée réunies", "risque élevé mais espérance positive", "porté au",
+              "exploration :")
 AUTRE = ("autre", "Autre condition")
 
 

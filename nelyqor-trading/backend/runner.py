@@ -79,6 +79,11 @@ def invariants_achat(p: Any) -> str | None:
     """PATCH 19 (P0) — invariants d'une proposition d'achat du moteur principal, revérifiés juste avant la soumission.
     Renvoie le motif de l'incohérence, ou None."""
     d = p.details or {}
+    from .portfolio import exploration as XP
+
+    if d.get("methode") == XP.METHODE or (d.get("experimental") or {}).get("type") == "exploration":
+        # PATCH 29 : exploration contrôlée (simulation, 5 à 10 €, budget 50 €)
+        return XP.invariants(d)
     if d.get("methode") == "stratégie expérimentale (PATCH 27)":
         # PATCH 27 : stratégies expérimentales autorisées par le propriétaire (simulation, budget borné)
         from .portfolio import strategies_experimentales as SE
@@ -186,6 +191,8 @@ KNOWN_COMMANDS = {"pause", "emergency_stop", "resume", "activate_real", "deactiv
                   "set_baleines_mode",
                   # PATCH 25 : mode expérimental de la simulation (désactivé par défaut)
                   "set_experimental",
+                  # PATCH 29 : exploration contrôlée de la simulation (désactivée par défaut)
+                  "set_exploration",
                   # PATCH 14.2 : clés d'accès (Face ID) et vérification de la phrase de signature
                   "passkey_enroll", "passkey_revoke", "passkey_test", "signature_test"}
 MAJ_DEMANDE_TTL_MS = 15 * 60_000
@@ -296,6 +303,9 @@ class Engine:
         self.lat_etapes_ms: dict[str, deque[float]] = {}
         self._journal_reactif: deque[dict[str, Any]] = deque(maxlen=100)
         self.manquees = JournalManquees()          # PATCH 23 : opportunités manquées (observation seule)
+        from .analyse.journal_decisions import JournalDecisions
+        self.journal_decisions = JournalDecisions()   # PATCH 29 : apprentissage 1/5/15/30/60 min (observation seule)
+        self._journal_decisions_pub = 0
         from .portfolio.experimental import Mutualisation
         self._debuts_decide: deque[int] = deque(maxlen=61)   # PATCH 28 : débuts des 60 derniers intervalles
         from .analyse.contrefactuel import Fournisseur
@@ -307,6 +317,11 @@ class Engine:
             self.manquees.restaurer(self.db.kv_get("opportunites_manquees_etat"))
         except Exception:  # noqa: BLE001 — un journal illisible n'empêche jamais le démarrage
             log.warning("journal des opportunités manquées non relu (repart vide)", exc_info=True)
+        try:                                       # PATCH 29 : journal d'apprentissage des décisions, repris
+            from .analyse import journal_decisions as JD
+            self.journal_decisions.restaurer(self.db.kv_get(f"{JD.CLE}_etat"))
+        except Exception:  # noqa: BLE001
+            log.warning("journal d'apprentissage des décisions non relu (repart vide)", exc_info=True)
         if self.db is not None and not getattr(self.db, "read_only", False):
             try:                                   # PATCH 25 : profils manuels -> gestion automatique (une seule fois)
                 self.migrer_profil()
@@ -1129,6 +1144,8 @@ class Engine:
                     res = self.set_baleines_mode(payload.get("mode"), actor)
                 elif c == "set_experimental":
                     res = self.set_experimental(payload.get("actif"), actor, payload.get("autorisation"))
+                elif c == "set_exploration":
+                    res = self.set_exploration(payload.get("actif"), actor)
                 else:
                     res = {"ok": False, "reasons": ["commande inconnue"]}
             except Exception as e:  # noqa: BLE001
@@ -1910,6 +1927,59 @@ class Engine:
         self.last_decision_ms = 0
         return {"ok": True, "actif": actif}
 
+    def exploration_active(self) -> bool:
+        from .portfolio import exploration as XP
+
+        return bool((self.db.kv_get(XP.CLE_REGLAGE) or {}).get("actif"))
+
+    def set_exploration(self, actif: Any, actor: str = "owner") -> dict[str, Any]:
+        """PATCH 29 — active ou arrête l'exploration contrôlée (SIMULATION seulement ; commande du propriétaire, avec
+        confirmation côté API). Ne touche ni au réel, ni aux positions ouvertes, ni aux protections."""
+        from .portfolio import exploration as XP
+
+        if not isinstance(actif, bool):
+            return {"ok": False, "reasons": ["valeur invalide (vrai ou faux attendu)"]}
+        if actif and self.exec is not None and self.exec.mode != "simulation":
+            return {"ok": False, "reasons": ["exploration réservée à la simulation"]}
+        now = self.clock.now_ms()
+        old = self.exploration_active()
+        self.db.kv_set(XP.CLE_REGLAGE, {"actif": actif, "depuis_ms": now, "par": actor,
+                                        "portee": "simulation uniquement ; 5 à 10 € par position ; 50 € et 3 positions "
+                                                  "au plus ; trading réel inchangé (désactivé)"}, now)
+        self.db.exec("INSERT INTO audit(ts,actor,action,ip,ok,details) VALUES(?,?,?,?,?,?)",
+                     (now, actor, "exploration contrôlée", "moteur", 1,
+                      json.dumps({"de": old, "vers": actif, "portee": "simulation, nouvelles entrées"},
+                                 ensure_ascii=False)))
+        self.last_decision_ms = 0
+        return {"ok": True, "actif": actif}
+
+    def _contexte_exploration(self, mode: str, held: dict[str, Any], meta: dict[str, Any]) -> Any:
+        """Contexte de l'exploration contrôlée pour ce cycle (None : désactivée, réel, ou en échec). Le budget et le
+        nombre de positions comptent TOUTES les positions expérimentales ouvertes (PATCH 25, 27 et 29)."""
+        from .portfolio import exploration as XP
+
+        if mode != "simulation" or not self.exploration_active():
+            return None
+        try:
+            exp = [mk for mk in held if (meta.get(mk) or {}).get("experimental")]
+            engage = sum((held[mk].qty * held[mk].avg_cost for mk in exp), ZERO)
+            return XP.ContexteExploration(engage=engage, positions=len(exp))
+        except Exception:  # noqa: BLE001 — en cas d'échec, aucune exploration (jamais l'inverse)
+            log.exception("exploration contrôlée indisponible ce cycle")
+            return None
+
+    def _journaliser_exploration(self, mk: str, now: int, p: Any, intent_id: str | None) -> None:
+        from .portfolio import exploration as XP
+
+        e = p.details.get("experimental") or {}
+        j = list(self.db.kv_get(XP.CLE_JOURNAL, []) or [])
+        j.append({"ts": now, "marche": mk, "strategie": p.strategy, "montant_eur": str(p.amount_quote),
+                  "intent_id": intent_id, "stop": p.details.get("stop"), "t": e.get("t"), "seuil_t": e.get("seuil_t"),
+                  "n_cycles": e.get("n_cycles"), "esperance_nette": e.get("esperance_nette"),
+                  "prix_reference_achat": p.details.get("prix_reference_achat"),
+                  "perte_au_stop_eur": p.details.get("perte_estimee_au_stop_eur")})
+        self.db.kv_set(XP.CLE_JOURNAL, j[-2000:], now)
+
     def _contexte_experimental(self, mode: str, held: dict[str, Any], meta: dict[str, Any], now: int,
                                reactif: bool) -> Any:
         """Contexte du mode expérimental pour ce cycle (None : désactivé, réel, ou en échec)."""
@@ -2610,6 +2680,7 @@ class Engine:
         # PATCH 27 : l'autorisation du PROPRIÉTAIRE ouvre seulement les stratégies expérimentales MS_moyen et MS_pre ;
         # la règle de mutualisation du PATCH 25 (déficitaire au laboratoire) reste soumise à la validation du laboratoire
         exp_p25 = None if self.autorisation_experimentale() == "proprietaire" else exp_ctx
+        xp_ctx = self._contexte_exploration(mode, held, meta)   # PATCH 29 (None par défaut)
         scanner = []
         entrees: list[dict[str, Any]] = []
         rt_cost = float(2 * self.fee_taker)
@@ -2668,7 +2739,7 @@ class Engine:
                                                         held_returns=held_rets, profil=profil, filtres=filtres,
                                                         seuil_t=seuil_t, dernier_achat=derniers_achats.get(mk),
                                                         df_signal=dfs, risque_auto=risque_auto,
-                                                        experimental=exp_p25)
+                                                        experimental=exp_p25, exploration=xp_ctx)
                     serie["duree_calcul_ms"] = round((time.perf_counter() - t_mk) * 1000, 2)
                     if reactif:
                         self._etapes["signal_et_decision"] = round((time.perf_counter() - t_sig) * 1000, 3)
@@ -2759,7 +2830,7 @@ class Engine:
                 nouv = [q for q in self.decider.evaluate_entry(
                     info, st_, df_, equity, cash, committed, held.get(mk), depth_, held_returns=held_rets_, profil=profil,
                     filtres=filtres, seuil_t=seuil_t, dernier_achat=derniers_achats.get(mk), df_signal=dfs_,
-                    risque_auto=risque_auto, experimental=exp_p25)
+                    risque_auto=risque_auto, experimental=exp_p25, exploration=xp_ctx)
                     if q.strategy == p.strategy]
                 if not nouv or nouv[0].action != "acheter":
                     motifs = (nouv[0].reasons if nouv else []) + [f"classée {rang}e : trésorerie engagée par de meilleures "
@@ -2822,13 +2893,28 @@ class Engine:
                 self._achats_du_cycle = getattr(self, "_achats_du_cycle", 0) + 1
                 self._noter_entree(meta, mk, now, p, r.intent_id)
                 self._archiver_ouverture(mode, mk, now, p, r.intent_id)
-                if p.details.get("experimental") is not None and exp_ctx is not None:
+                if (p.details.get("experimental") or {}).get("type") == "exploration":
+                    self._journaliser_exploration(mk, now, p, r.intent_id)
+                    for ctx_ in (xp_ctx, exp_ctx):            # budget et positions COMMUNS de ce cycle
+                        if ctx_ is not None:
+                            ctx_.engage += p.amount_quote
+                            ctx_.positions += 1
+                elif p.details.get("experimental") is not None and exp_ctx is not None:
                     self._journaliser_experimental(mk, now, p, r.intent_id)
                     exp_ctx.engage += p.amount_quote          # budget et nombre de positions de CE cycle
                     exp_ctx.positions += 1
+                    if xp_ctx is not None:
+                        xp_ctx.engage += p.amount_quote
+                        xp_ctx.positions += 1
                 cash -= p.amount_quote
                 auth_spent += p.amount_quote
         self._kv_set(f"position_meta_{mode}", meta, mode)
+        if mode == "simulation":                  # PATCH 29 : chaque opportunité acceptée ou refusée, journalisée
+            for e_ in entrees:
+                try:
+                    self.journal_decisions.ouvrir(e_, now, e_.get("prix_achat"))
+                except Exception:  # noqa: BLE001 — observation seulement
+                    log.warning("journal d'apprentissage : entrée ignorée", exc_info=True)
         if seulement is not None:
             self._derniere_reevaluation = {"entrees": entrees, "scanner": scanner}
             if any(e.get("accepted") for e in entrees):
@@ -3008,6 +3094,28 @@ class Engine:
             if mf.last_exchange_ms:
                 st.ts_market_ms = max(st.ts_market_ms, mf.last_exchange_ms)
 
+    def _prix_vendable(self, mk: str) -> tuple[float, int] | None:
+        """PATCH 29 : meilleure offre d'achat et heure de RÉCEPTION (jamais un prix sans horodatage)."""
+        st = self.states.get(mk)
+        if st is None or st.best_bid is None or not st.ts_received_ms:
+            return None
+        return float(st.best_bid), int(st.ts_received_ms)
+
+    def observer_decisions(self) -> None:
+        """PATCH 29 : relevés 1/5/15/30/60 min du journal d'apprentissage ; publication bornée (toutes les 60 s).
+        Observation seulement : jamais bloquant, ne modifie aucune décision."""
+        try:
+            now = self.clock.now_ms()
+            self.journal_decisions.observer(now, self._prix_vendable)
+            if now - self._journal_decisions_pub >= 60_000:
+                from .analyse import journal_decisions as JD
+
+                self._journal_decisions_pub = now
+                self.db.kv_set(JD.CLE, {"ts": now, **self.journal_decisions.resume()}, now)
+                self.db.kv_set(f"{JD.CLE}_etat", self.journal_decisions.etat(), now)
+        except Exception:  # noqa: BLE001
+            log.warning("journal d'apprentissage des décisions : relevé ignoré", exc_info=True)
+
     def publier_reactivite(self) -> None:
         from .analyse.reactif import quantile as qt
 
@@ -3049,6 +3157,7 @@ class Engine:
             self._reveil_reactif.clear()
             try:
                 await self.traiter_reactif()
+                self.observer_decisions()
                 if self.clock.now_ms() - dernier_pub >= 5000:
                     dernier_pub = self.clock.now_ms()
                     self.publier_reactivite()

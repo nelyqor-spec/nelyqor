@@ -99,6 +99,12 @@ class ExperimentalBody(BaseModel):
     autorisation_proprietaire: bool = False
 
 
+class ExplorationBody(BaseModel):
+    """PATCH 29 : exploration contrôlée de la simulation (5 à 10 € par position, 50 € et 3 positions au plus)."""
+    actif: bool
+    confirmation: bool = False
+
+
 class MajBody(ReauthBody, SignedFields):
     commit: str = Field(pattern=r"^[0-9a-f]{40}$")
 
@@ -1421,6 +1427,43 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
         if not (labo() or {}).get("experimental_valide"):
             raise HTTPException(409, "mode expérimental non validé par le laboratoire sur données inédites")
         return command("set_experimental", {"actif": True, "autorisation": "laboratoire"}, request)
+
+    @app.get("/api/exploration")
+    def exploration(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 29 : état, règles, journal et bilan APRÈS FRAIS de l'exploration contrôlée (simulation seulement)."""
+        from ..portfolio import experimental as EX
+        from ..portfolio import exploration as XP
+        from .activite import cycles
+
+        reglage = database.kv_get(XP.CLE_REGLAGE) or {"actif": False}
+        journal = list(database.kv_get(XP.CLE_JOURNAL, []) or [])
+        cyc, _m = cycles(database, "simulation")
+        return {"actif": bool(reglage.get("actif")), "reglage": reglage, "regles": XP.resume_regles(),
+                "bilan": EX.bilan(journal, cyc),
+                "note": "Simulation seulement. Positions de 5 à 10 € marquées « exploration », soumises au Guardian comme "
+                        "tout achat. Le seuil statistique du moteur principal n'est pas modifié. Aucun résultat n'est "
+                        "extrapolé."}
+
+    @app.get("/api/journal_decisions")
+    def journal_decisions(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 29 : journal d'apprentissage des décisions (relevés 1/5/15/30/60 min après frais). Observation seule."""
+        from ..analyse import journal_decisions as JD
+
+        return database.kv_get(JD.CLE) or {"version": JD.VERSION, "horizons_min": list(JD.HORIZONS_MIN), "en_cours": 0,
+                                           "cumul": {}, "dernieres": [],
+                                           "note": "Aucune décision journalisée pour l'instant."}
+
+    @app.post("/api/control/exploration")
+    def set_exploration(body: ExplorationBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:
+        """PATCH 29 : activation par le propriétaire, avec confirmation, en simulation seulement ; arrêt toujours libre."""
+        if not body.actif:
+            return command("set_exploration", {"actif": False}, request)
+        if not body.confirmation:
+            raise HTTPException(422, "confirmation requise")
+        mode = (database.kv_get("engine_heartbeat") or {}).get("mode", "simulation")
+        if mode != "simulation":
+            raise HTTPException(409, "exploration réservée à la simulation")
+        return command("set_exploration", {"actif": True}, request)
 
     @app.post("/api/control/filtres")
     def set_filtres(body: FiltresBody, request: Request, _: Any = Depends(require_session)) -> dict[str, Any]:

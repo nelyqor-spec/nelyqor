@@ -1,14 +1,14 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261208-28";
-import { ICON, LOGO } from "./icons.js?v=20261208-28";
-import { signCommand } from "./sig.js?v=20261208-28";
-import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261208-28";
-import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261208-28";
-import { DUREE_PERIODE, PERIODES_COURBE, courbe as courbePrix, fenetre, fusionBougies, fusionTransactions } from "./courbe.js?v=20261208-28";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios, objectifPrix } from "./position.js?v=20261208-28";
-import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261208-28";
-import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261208-28";
+import { DEMO } from "./demo.js?v=20261209-29";
+import { ICON, LOGO } from "./icons.js?v=20261209-29";
+import { signCommand } from "./sig.js?v=20261209-29";
+import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261209-29";
+import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261209-29";
+import { DUREE_PERIODE, PERIODES_COURBE, courbe as courbePrix, fenetre, fusionBougies, fusionTransactions } from "./courbe.js?v=20261209-29";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios, objectifPrix } from "./position.js?v=20261209-29";
+import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261209-29";
+import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261209-29";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -472,6 +472,51 @@ function prochaineAnalyse(h, maintenant = Date.now()) {
   const min = Math.round((maintenant - (h.derniere_analyse_ms || h.prochaine_analyse_ms)) / 60000);
   return `<b class="bad">en retard : dernière analyse il y a ${min} min</b>`;
 }
+// PATCH 29 — stratégie événementielle : l'explication suit le mode CHOISI, et le mode réellement APPLIQUÉ par le moteur
+// est affiché à part (avant : le texte « Observation » restait affiché après le choix de « Simulation »)
+const MODES_EV = {
+  observation: "Observation : décisions et exécutions VIRTUELLES au carnet réel. Rien n'est acheté, aucun euro fictif n'est engagé.",
+  simulation: "Simulation : les opportunités retenues sont achetées dans le portefeuille FICTIF, sur le budget isolé ci-dessous.",
+  arret: "Arrêt : la stratégie n'analyse plus et ne prend aucune décision.",
+};
+function modeEvenementiel(choisi, applique) {
+  const c = choisi || "observation";
+  const etiquette = { observation: "Observation", simulation: "Simulation", arret: "Arrêt" };
+  const ecart = applique && applique !== c
+    ? `<p class="bad">Le moteur applique encore le mode « ${esc(etiquette[applique] || applique)} » : changement en attente de confirmation.</p>`
+    : applique ? `<p class="mute">Mode appliqué par le moteur : ${esc(etiquette[applique] || applique)}.</p>` : "";
+  return `<p class="reason">${esc(MODES_EV[c] || c)} Le mode réel n'est pas disponible pour cette stratégie (validation statistique et autorisation requises).</p>${ecart}`;
+}
+
+// PATCH 29 — exploration contrôlée (simulation) : état, règles et bilan après frais
+function explorationCarte(x) {
+  if (!x) return "";
+  const rg = x.regles || {}, b = x.bilan || {};
+  return `<div class="card" id="exploration"><div class="card-t">${ICON.flask}<span class="grow">Exploration contrôlée (simulation)</span><b class="${x.actif ? "warn" : "mute"}">${x.actif ? "active" : "désactivée"}</b></div>
+    <p class="reason">Achats FICTIFS de ${esc(rg.montant_min_eur || 5)} à ${esc(rg.montant_max_eur || 10)} € sur des signaux refusés uniquement parce que le seuil statistique n'est pas atteint (espérance passée positive sur ${esc(rg.n_min_cycles || 20)} cycles au moins). Budget ${esc(rg.budget_eur || 50)} €, ${esc(rg.positions_max || 3)} positions expérimentales au plus, stop à chaque achat. Seuil du moteur principal inchangé. Trading réel : désactivé.</p>
+    <div class="row"><span>Positions · clôturées · ouvertes</span><b>${esc(b.positions ?? 0)} · ${esc(b.cloturees ?? 0)} · ${esc(b.ouvertes ?? 0)}</b></div>
+    <div class="row"><span>Gagnantes · résultat net après frais</span><b class="${cls(b.resultat_net_eur)}">${esc(b.gagnantes ?? 0)} · ${eur(b.resultat_net_eur ?? 0)}</b></div>
+    <p class="mute">${esc(b.conclusion || "")}</p>
+    ${x.actif ? `<button class="btn ghost" id="btn-xpl-off">Arrêter l'exploration</button>` : `<button class="btn" id="btn-xpl-on">Activer l'exploration (simulation)</button>`}</div>`;
+}
+
+// PATCH 29 — apprentissage des décisions : évolution réelle après 1, 5, 15, 30 et 60 min, après frais
+function journalDecisionsCarte(j) {
+  if (!j) return "";
+  const c = j.cumul || {};
+  const hs = j.horizons_min || [1, 5, 15, 30, 60];
+  const MOT = { achat: "Achats acceptés", historique_insuffisant: "Refus : historique insuffisant", rentabilite: "Refus : espérance négative", seuil_statistique: "Refus : seuil statistique non atteint", signal_obsolete: "Refus : signal obsolète", non_renouvele: "Refus : signal non renouvelé" };
+  const ligne = (cle, lib) => { const x = c[cle]; if (!x || !x.n) return ""; return `<div class="row" style="border:0;padding-bottom:0"><span><b>${esc(lib)}</b></span><span>${esc(x.n)} décisions${x.non_evaluables ? ` · ${esc(x.non_evaluables)} non évaluables` : ""}</span></div>
+    <div class="row sub"><span>Net moyen après frais</span><span>${hs.map((h) => { const v = (x.horizons || {})[String(h)]; return v && v.n ? `${h} min ${spct(v.net_moyen)}` : `${h} min —`; }).join(" · ")}</span></div>
+    <div class="row sub"><span>Qualité entrée · sortie à 60 min (0 à 1)</span><span>${x.score_entree_moyen ?? "—"} · ${x.score_sortie_60_moyen ?? "—"}</span></div>`; };
+  const motifs = Object.keys(c).filter((k) => k.includes(":")).map((k) => k.split(":")[1]);
+  const lignes = [ligne("acceptee:achat", MOT.achat), ...[...new Set(motifs)].filter((m) => m !== "achat").map((m) => ligne(`refusee:${m}`, MOT[m] || `Refus : ${m}`))].join("");
+  return `<div class="card" id="journal-decisions"><div class="card-t">${ICON.flask}<span class="grow">Apprentissage des décisions</span><span class="pill neutral">observation</span></div>
+    <p class="reason">Pour chaque opportunité acceptée ou refusée : prix d'entrée exécutable, raison exacte, prix vendable après 1, 5, 15, 30 et 60 min, résultat après frais, qualité du point d'entrée et du point de sortie. ${esc(j.en_cours ?? 0)} décision(s) en cours de suivi.</p>
+    ${lignes || `<p class="mute">Aucune décision complète pour l'instant (il faut 60 minutes de suivi).</p>`}
+    <p class="mute">${esc(j.note || "")}</p></div>`;
+}
+
 // PATCH 23 — opportunités manquées (observation) et apprentissage par stratégie × condition de marché
 function manqueesCarte(j) {
   const tete = `<div class="card-t">${ICON.search}<span class="grow"><b>Opportunités manquées</b> <span class="pill sim">observation</span></span></div>`;
@@ -1247,7 +1292,7 @@ const views = {
     ${adCard}
     <div class="card"><div class="card-t">${ICON.robot}<span class="grow">Stratégie événementielle</span></div>
       <div class="seg" id="radar-mode">${modes.map(([k, l]) => `<button class="btn ${r.mode === k ? "primary" : ""}" data-radar-mode="${k}">${l}</button>`).join("")}</div>
-      <p class="reason">Observation : décisions et exécutions VIRTUELLES au carnet réel (rien n'est acheté). Simulation : portefeuille fictif. Le mode réel n'est pas disponible pour cette stratégie (validation statistique et autorisation requises).</p>
+      ${modeEvenementiel(r.mode, ev.mode)}
       <div class="row"><span>Budget réservé (isolé des autres stratégies)</span><b>${eur(ev.budget_eur)}</b></div>
       <div class="row"><span>Engagé</span><b>${eur(ev.engage_eur)}</b></div>
       <div class="row"><span>Opérations clôturées</span><b>${esc(perf.operations ?? 0)} (${esc(perf.gagnantes ?? 0)} gagnantes)</b></div>
@@ -1458,9 +1503,10 @@ const views = {
     const [r, l, pf, mk, sr] = await Promise.all([api("/api/robot"), api("/api/laboratoire").catch(() => ({})), api("/api/portfolio").catch(() => ({})),
       api("/api/markets").catch(() => ({ rows: [] })), api("/api/robot/refus").catch(() => ({})), noms()]);
     ui.robot = r; ui.mData = mk;
-    const [activiteStrat, appr, manq, xp] = await Promise.all([api("/api/strategies/activite").catch(() => null),
+    const [activiteStrat, appr, manq, xp, xpl, jd] = await Promise.all([api("/api/strategies/activite").catch(() => null),
       api("/api/strategies/apprentissage").catch(() => null), api("/api/opportunites_manquees").catch(() => null),
-      api("/api/experimental").catch(() => null)]);
+      api("/api/experimental").catch(() => null), api("/api/exploration").catch(() => null),
+      api("/api/journal_decisions").catch(() => null)]);
     const e = r.explication || null;
     const prof = r.profil || {};
     const ra = prof.description || {};
@@ -1550,6 +1596,8 @@ const views = {
         <p class="mute">Références du laboratoire (pertes) : ${Object.entries(refs).map(([k, v]) => `${esc(k)} ${esc(v)} €`).join(" · ")}. V1 à V4 : définitions non retrouvées, non intégrées.</p>
         ${xp.actif ? `<button class="btn ghost" id="btn-exp-off">Désactiver le mode expérimental</button>` : `<button class="btn" id="btn-exp-on">Autoriser le mode expérimental (simulation)</button>`}</div>`;
     })()}
+    ${explorationCarte(xpl)}
+    ${journalDecisionsCarte(jd)}
 
     <div class="card" id="risque-estime"><div class="card-t">${ICON.alert}<span class="grow">Niveau de risque estimé</span></div>
       <div class="row"><span>Exposition du portefeuille</span><b>${pct(rk.exposition_part)} · ${esc(rk.exposition_niveau || "—")}</b></div>
@@ -2083,6 +2131,12 @@ function bind() {
     $("#exp-go").onclick = () => run(() => cmd("/api/control/experimental", { actif: true, confirmation: true, autorisation_proprietaire: true }));
   });
   on("btn-exp-off", () => cmd("/api/control/experimental", { actif: false }));
+  on("btn-xpl-on", async () => {
+    sheet(`<h2>Activer l'exploration contrôlée ?</h2><p>SIMULATION seulement : des signaux refusés <b>uniquement</b> parce que le seuil statistique n'est pas atteint pourront être achetés fictivement, <b>sans rentabilité démontrée</b>.</p><p class="reason">5 à 10 € par position, 50 € et 3 positions expérimentales au plus, stop à chaque achat. Historique insuffisant, espérance négative, liquidité, données périmées et erreurs techniques restent refusés. Seuil du moteur principal inchangé. Aucun argent réel, aucun ordre réel.</p>
+      <button class="btn primary" id="xpl-go">Je confirme : simulation seulement</button>`, "Annuler");
+    $("#xpl-go").onclick = () => run(() => cmd("/api/control/exploration", { actif: true, confirmation: true }));
+  });
+  on("btn-xpl-off", () => cmd("/api/control/exploration", { actif: false }));
   on("btn-pause", () => cmd("/api/control/pause"));
   on("btn-resume", async () => {
     const r = await post("/api/control/resume"); const res = demo ? r : await waitCommand(r.command_id);
