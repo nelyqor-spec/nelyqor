@@ -15,6 +15,9 @@ from __future__ import annotations
 from collections import deque
 from typing import Any
 
+from . import contrefactuel as CF
+from .explication import _main_motif
+
 COUT_ALLER_RETOUR = 2 * (0.0025 + 0.0005 + 0.001)
 CONTROLES_MIN = (5, 15, 60)
 DEDOUBLONNAGE_MS = 10 * 60_000
@@ -25,7 +28,10 @@ CAUSES = {
     "capture": "achat effectué",
     "tardif": "signal tardif (achat bien après le début du mouvement)",
     "aucun_signal": "aucune stratégie n'a signalé (règles d'entrée non remplies)",
-    "garde": "seuil statistique non atteint (garde du moteur)",
+    "garde_historique": "garde : historique insuffisant (moins de 250 bougies ou de 20 cycles passés)",
+    "garde_esperance": "garde : espérance nette négative ou nulle après frais",
+    "garde_seuil": "garde : seuil statistique non atteint (t sous le seuil corrigé)",
+    "garde": "garde statistique (détail non conservé : entrées antérieures au PATCH 28)",
     "risque": "refus par les protections de risque",
     "capital": "capital disponible ou minimum de l'échange insuffisant",
     "donnees": "données manquantes, périmées ou désynchronisées",
@@ -51,10 +57,19 @@ def classer_cause(resultat: str, raisons: list[str], latence_ms: float | None, r
         return "non_eligible"
     if any(k in texte for k in ("périm", "donnée", "désynchron", "resync", "flux", "absent")):
         return "donnees"
+    # PATCH 28 : les trois refus de la garde sont distingués, AVANT le capital (« historique insuffisant » contient
+    # « insuffisant » et était classé à tort en « capital ou minimum »)
+    code = _main_motif([str(r) for r in raisons])[0]
+    if code in GARDES:
+        return GARDES[code]
     if any(k in texte for k in ("minimum", "capital", "liquidit", "solde", "budget", "trésorerie", "insuffisant")):
         return "capital"
-    if any(k in texte for k in ("garde", "espérance", "statistique", "seuil t", "cycles", " t ")):
-        return "garde"
+    if any(k in texte for k in ("historique insuffisant", "cycles complets")):
+        return "garde_historique"
+    if "espérance" in texte and ("négative" in texte or "nulle" in texte):
+        return "garde_esperance"
+    if any(k in texte for k in ("garde", "statistique", "seuil t", " t ", "avantage net")):
+        return "garde_seuil"
     if any(k in texte for k in ("enchaînement", "déjà", "position", "en attente", "intention")):
         return "autre_position"
     if any(k in texte for k in ("risque", "exposition", "volatil", "écart", "spread", "pause", "arrêt")):
@@ -64,15 +79,22 @@ def classer_cause(resultat: str, raisons: list[str], latence_ms: float | None, r
     return "autre"
 
 
+GARDES = {"historique_insuffisant": "garde_historique", "rentabilite": "garde_esperance",
+          "seuil_statistique": "garde_seuil"}
+CAUSES_GARDE = ("garde_historique", "garde_esperance", "garde_seuil", "garde")
+VERSION = 3
+
+
 class JournalManquees:
     def __init__(self, capacite: int = 300) -> None:
         self.reclasse: dict[str, Any] | None = None
         self.ouvertes: dict[str, dict[str, Any]] = {}
         self.closes: deque[dict[str, Any]] = deque(maxlen=capacite)
         self.compteurs: dict[str, dict[str, int]] = {}
+        self.reclasse_p28: dict[str, Any] | None = None
 
     def ouvrir(self, ev: dict[str, Any], res: dict[str, Any], maintenant_ms: int,
-               latence_ms: float | None = None) -> dict[str, Any] | None:
+               latence_ms: float | None = None, atr: float | None = None) -> dict[str, Any] | None:
         """Mouvement haussier significatif + ce que le moteur en a fait. Une entrée ouverte par marché à la fois."""
         if ev.get("sens") != "hausse" or not ev.get("prix"):
             return None
@@ -92,7 +114,9 @@ class JournalManquees:
              "latence_excessive": bool(latence_ms is not None and latence_ms > LATENCE_EXCESSIVE_MS),
              "etapes_ms": res.get("etapes_ms"),
              "cause": classer_cause(str(res.get("resultat")), list(res.get("raisons") or []), latence_ms),
-             "controles": {}}
+             "controles": {},
+             # PATCH 28 : stop initial du moteur (2,5 ATR 1 h connus au moment du refus), pour le contrefactuel
+             "atr_1h": atr, "stop_contrefactuel": CF.stop_initial(float(ev["prix"]), atr)}
         if e["cause"] == "capture":
             e["retard_ms"] = maintenant_ms - t
         self.ouvertes[mk] = e
@@ -125,7 +149,7 @@ class JournalManquees:
     def etat(self) -> dict[str, Any]:
         """État COMPLET (entrées suivies, entrées classées, compteurs) : enregistré à chaque publication et relu au
         démarrage, pour qu'un redémarrage ou une mise à jour ne perde jamais ce qui a été appris."""
-        return {"version": 2, "ouvertes": dict(self.ouvertes), "closes": list(self.closes),
+        return {"version": VERSION, "ouvertes": dict(self.ouvertes), "closes": list(self.closes),
                 "compteurs": {k: dict(v) for k, v in self.compteurs.items()}}
 
     def restaurer(self, etat: Any) -> bool:
@@ -133,7 +157,7 @@ class JournalManquees:
         PATCH 25 : un état de version 1 est RECLASSÉ avec la nouvelle règle (motif réel avant la latence) à partir des
         résultats et raisons enregistrés ; les compteurs sont recalculés des entrées classées quand elles sont toutes
         conservées, sinon seules les entrées conservées sont reclassées (les compteurs anciens restent, signalés)."""
-        if not isinstance(etat, dict) or etat.get("version") not in (1, 2):
+        if not isinstance(etat, dict) or etat.get("version") not in (1, 2, 3):
             return False
         try:
             ouvertes = {str(k): dict(v) for k, v in (etat.get("ouvertes") or {}).items()}
@@ -159,10 +183,61 @@ class JournalManquees:
                     c = compteurs.setdefault(e["cause"], {})
                     c[e["issue"]] = c.get(e["issue"], 0) + 1
             self.reclasse = {"complet": complet, "entrees": len(closes)}
+        if etat.get("version") in (1, 2):
+            compteurs = self._reclasser_patch28(ouvertes, closes, compteurs)
         self.ouvertes = ouvertes
         self.closes = deque(closes, maxlen=self.closes.maxlen)
         self.compteurs = compteurs
         return True
+
+    def _reclasser_patch28(self, ouvertes: dict[str, dict[str, Any]], closes: list[dict[str, Any]],
+                           compteurs: dict[str, dict[str, int]]) -> dict[str, dict[str, int]]:
+        """PATCH 28 : reclasse les entrées CONSERVÉES avec la nouvelle règle (trois refus de la garde distingués,
+        « historique insuffisant » sorti de « capital »). Les compteurs cumulés sont corrigés exactement du changement
+        de chaque entrée conservée ; les entrées plus anciennes (au-delà des 300 conservées) gardent leur classement,
+        y compris « garde » sans détail, signalé comme tel. Aucune entrée n'est supprimée."""
+        deplacees = 0
+        for e in [*ouvertes.values(), *closes]:
+            if e.get("cause") in ("capture", "tardif"):
+                continue
+            nouvelle = classer_cause(str(e.get("resultat")), list(e.get("raisons") or []), e.get("latence_ms"))
+            if nouvelle == e.get("cause"):
+                continue
+            ancienne = e.get("cause")
+            e["cause_avant_patch28"] = ancienne
+            e["cause"] = nouvelle
+            if "issue" in e:
+                e["erreur_probable"] = bool(e.get("manquee")) and nouvelle in ("tardif", "donnees", "latence")
+                c = compteurs.get(str(ancienne), {})
+                if c.get(e["issue"], 0) > 0:
+                    c[e["issue"]] -= 1
+                    if not any(c.values()):
+                        compteurs.pop(str(ancienne), None)
+                n = compteurs.setdefault(nouvelle, {})
+                n[e["issue"]] = n.get(e["issue"], 0) + 1
+                deplacees += 1
+        self.reclasse_p28 = {"entrees_reclassees": deplacees, "conservees": len(closes)}
+        return compteurs
+
+    def contrefactuels(self, fournisseur: Any, maintenant_ms: int, limite: int = 50) -> int:
+        """PATCH 28 : rentabilité contrefactuelle des entrées classées NON achetées, dès que 240 min (horizon de
+        jugement) se sont écoulées. `fournisseur` : CF.Fournisseur (bougies 5 min réelles, ATR 1 h connu au moment du
+        refus). Calculée une seule fois par entrée ; bornée par cycle."""
+        n = 0
+        for e in self.closes:
+            if n >= limite:
+                break
+            if "contrefactuel" in e or e.get("cause") == "capture":
+                continue
+            if maintenant_ms < int(e["t"]) + (CF.SORTIES[CF.SORTIE_JUGEMENT] + 10) * 60_000:
+                continue
+            b = CF.preparer(e, float(e["prix"]), e["marche"], int(e["t"]), fournisseur)
+            if b is False:
+                continue
+            e["contrefactuel"] = CF.simuler(float(e["prix"]), int(e["t"]), b,  # type: ignore[arg-type]
+                                            e.get("stop_contrefactuel"), e.get("atr_1h"), prix_executable=False)
+            n += 1
+        return n
 
     @staticmethod
     def _bilan(closes: list[dict[str, Any]]) -> dict[str, Any]:
@@ -189,18 +264,46 @@ class JournalManquees:
                 "avant_depart": self._bilan([e for e in closes if int(e.get("t", 0)) < depart_ms]),
                 "depuis_depart": self._bilan([e for e in closes if int(e.get("t", 0)) >= depart_ms])}
 
+    def cumul(self) -> dict[str, Any]:
+        """Statistiques CUMULÉES depuis l'origine du journal (compteurs persistants, jamais tronqués)."""
+        hausses = {k: c.get("hausse réelle", 0) for k, c in self.compteurs.items()}
+        return {"classees": sum(sum(c.values()) for c in self.compteurs.values()),
+                "hausses_reelles": sum(hausses.values()),
+                "manquees": sum(n for k, n in hausses.items() if k != "capture"),
+                "erreurs_probables": sum(n for k, n in hausses.items() if k in ("tardif", "donnees", "latence"))}
+
     def resume(self, depart_ms: int | None = None) -> dict[str, Any]:
+        """PATCH 28 : deux périmètres DISTINCTS, jamais mélangés dans un même chiffre :
+        - « cumul » : depuis l'origine du journal (compteurs persistants) — chiffres principaux et détail par cause ;
+        - « fenetre » : les 300 dernières entrées classées conservées (détail, latence, contrefactuel).
+        Avant : « hausses réelles non achetées » venait des 300 dernières entrées et le détail par cause du cumul
+        (65 affichées contre 71 dans le détail)."""
         par_cause = []
         for k, c in sorted(self.compteurs.items(), key=lambda kv: -sum(kv[1].values())):
             par_cause.append({"cause": k, "libelle": CAUSES.get(k, k), "total": sum(c.values()),
-                              "hausses_reelles": c.get("hausse réelle", 0), "fausses_alertes": c.get("fausse alerte", 0)})
+                              "hausses_reelles": c.get("hausse réelle", 0), "fausses_alertes": c.get("fausse alerte", 0),
+                              "inconnues": c.get("inconnue (prix non relevé)", 0)})
         closes = list(self.closes)
-        return {"en_suivi": len(self.ouvertes), "classees": sum(sum(c.values()) for c in self.compteurs.values()),
-                "manquees": sum(1 for e in closes if e.get("manquee")),
-                "erreurs_probables": sum(1 for e in closes if e.get("erreur_probable")),
-                "par_cause": par_cause, "dernieres": closes[-60:][::-1], "cout_aller_retour": COUT_ALLER_RETOUR,
-                "latence_excessive": sum(1 for e in closes if e.get("latence_excessive")),
+        cumul = self.cumul()
+        fenetre = self._bilan(closes)
+        fenetre["capacite"] = self.closes.maxlen
+        refus = [e for e in closes if e.get("cause") in CAUSES_GARDE and "contrefactuel" in e]
+        contre = {"methode": CF.__doc__.strip().split("\n\n", 1)[1] if CF.__doc__ else "",
+                  "garde_toutes": CF.agreger([e["contrefactuel"] for e in refus]),
+                  "par_cause": {k: CF.agreger([e["contrefactuel"] for e in refus if e["cause"] == k])
+                                for k in CAUSES_GARDE if any(e["cause"] == k for e in refus)},
+                  "autres_causes": CF.agreger([e["contrefactuel"] for e in closes if "contrefactuel" in e
+                                               and e.get("cause") not in CAUSES_GARDE])}
+        return {"perimetre": "cumul depuis l'origine du journal (compteurs persistants)",
+                "en_suivi": len(self.ouvertes), **cumul,
+                "par_cause": par_cause, "cumul": cumul, "fenetre": fenetre,
+                "dernieres": closes[-60:][::-1], "cout_aller_retour": COUT_ALLER_RETOUR,
+                "latence_excessive": fenetre["latence_excessive"],
+                "contrefactuel": contre,
                 "periodes": self.periodes(depart_ms), "reclassement_patch25": self.reclasse,
+                "reclassement_patch28": self.reclasse_p28,
                 "note": "Une hausse manquée n'est pas automatiquement une erreur : un refus par la garde statistique, "
-                        "le risque ou un minimum de l'échange est une protection voulue. Aucun seuil n'est modifié "
-                        "automatiquement à partir de ce journal."}
+                        "le risque ou un minimum de l'échange est une protection voulue. « Hausse réelle » = le prix a "
+                        "dépassé le coût aller-retour à l'un des contrôles (5, 15 ou 60 min) : ce n'est pas un gain "
+                        "réalisable (pas de stop, vente au meilleur moment) ; voir la rentabilité contrefactuelle. "
+                        "Aucun seuil n'est modifié automatiquement à partir de ce journal."}

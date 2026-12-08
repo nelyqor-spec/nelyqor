@@ -105,7 +105,8 @@ def niveau(x: float | None, bas: float, haut: float) -> str:
 def build(*, now_ms: int, mode: str, etat: str, profil: dict[str, Any] | None, scanner: list[dict[str, Any]],
           entrees: list[dict[str, Any]], sorties: list[dict[str, Any]], equity: float, exposition: float,
           n_positions: int, filtres: list[str], decision_every_ms: int, suspendu: bool,
-          cadence: str = "horaire", pas_ms: int = 300_000) -> dict[str, Any]:
+          cadence: str = "horaire", pas_ms: int = 300_000,
+          cadence_mesuree: dict[str, Any] | None = None) -> dict[str, Any]:
     """`entrees` : une ligne par proposition d'entrée évaluée {market, strategy, action, accepted, reasons, risk, edge,
     confidence} ; `sorties` : une ligne par position examinée {market, strategy, action, accepted, reasons}."""
     surveilles = [r["market"] for r in scanner]
@@ -184,7 +185,12 @@ def build(*, now_ms: int, mode: str, etat: str, profil: dict[str, Any] | None, s
         "risque_signaux_niveau": niveau(sum(risques) / len(risques) if risques else None, 35, 60),
         "note": "score de risque expérimental (0-100), non calibré : ce n'est pas une probabilité de perte",
     }
-    nxt = now_ms + decision_every_ms
+    # PATCH 28 : la prochaine analyse est annoncée avec l'intervalle RÉEL mesuré entre les débuts de cycles (le cycle
+    # suivant ne démarre qu'après la relecture des bougies et la gestion des positions), jamais plus tôt que 60 s.
+    # Avant : début du cycle + 60 s, publié à la FIN du cycle et arrondi à la minute -> l'heure semblait dépassée.
+    cm = cadence_mesuree or {}
+    attendu = max(decision_every_ms, int(cm.get("intervalle_median_ms") or 0))
+    nxt = now_ms + attendu
     # PATCH 23 (refonte) : en cadence glissante, la prochaine bougie qui peut changer une décision est la prochaine
     # bougie 5 min clôturée (toutes les 5 min, pour chaque marché), plus la seule bougie horaire de HH:00
     glissante = cadence == "glissante"
@@ -204,8 +210,13 @@ def build(*, now_ms: int, mode: str, etat: str, profil: dict[str, Any] | None, s
         "horaires": {
             "derniere_analyse_ms": now_ms,
             "prochaine_analyse_ms": None if suspendu else nxt,
+            "intervalle_attendu_ms": attendu,
+            "retard_si_apres_ms": None if suspendu else now_ms + max(3 * decision_every_ms, 2 * attendu),
+            "cadence_mesuree": cm or None,
             "prochaine_analyse_note": ("suspendue (disque presque plein)" if suspendu else
-                                       "cycle de décision toutes les 60 s environ, tant que le moteur tourne"),
+                                       "cycle de décision toutes les 60 s au moins (intervalle réel mesuré"
+                                       + (f" : {round(cm['intervalle_median_ms'] / 1000)} s en médiane"
+                                          if cm.get("intervalle_median_ms") else "") + ")"),
             "prochaine_bougie_ms": bougie,
             "prochaine_bougie_libelle": "Prochaine bougie 5 min" if glissante else "Prochaine bougie horaire",
             "prochaine_bougie_note": (
