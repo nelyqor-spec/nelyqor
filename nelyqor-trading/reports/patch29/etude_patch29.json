@@ -1,0 +1,1283 @@
+{
+ "genere": "2026-12-08 09:55 UTC",
+ "marches": {
+  "DEV_TEST_A": [
+   "ADA-EUR",
+   "ALGO-EUR",
+   "AVAX-EUR",
+   "BTC-EUR",
+   "EDEN-EUR",
+   "ETH-EUR",
+   "FET-EUR",
+   "HBAR-EUR",
+   "HYPE-EUR",
+   "LINK-EUR",
+   "MOVR-EUR",
+   "NEAR-EUR",
+   "NMR-EUR",
+   "ONDO-EUR",
+   "PEPE-EUR",
+   "PORTAL-EUR",
+   "PUMP-EUR",
+   "QNT-EUR",
+   "SOL-EUR",
+   "STRK-EUR",
+   "SUI-EUR",
+   "TAO-EUR",
+   "TRUMP-EUR",
+   "UNI-EUR",
+   "USDC-EUR",
+   "WLFI-EUR",
+   "XLM-EUR",
+   "XPL-EUR",
+   "XRP-EUR",
+   "ZETA-EUR"
+  ],
+  "TEST_B": [
+   "AAVE-EUR",
+   "AKT-EUR",
+   "ARB-EUR",
+   "AZTEC-EUR",
+   "BCH-EUR",
+   "BILL-EUR",
+   "BNB-EUR",
+   "DOGE-EUR",
+   "DOT-EUR",
+   "ELSA-EUR",
+   "ENA-EUR",
+   "EPIC-EUR",
+   "ESP-EUR",
+   "EURC-EUR",
+   "FIL-EUR",
+   "GRASS-EUR",
+   "HEI-EUR",
+   "ICNT-EUR",
+   "INJ-EUR",
+   "KAITO-EUR",
+   "KAS-EUR",
+   "LTC-EUR",
+   "MON-EUR",
+   "NES-EUR",
+   "PNUT-EUR",
+   "RENDER-EUR",
+   "SAPIEN-EUR",
+   "SEI-EUR",
+   "SENT-EUR",
+   "SHIB-EUR",
+   "SWELL-EUR",
+   "TRX-EUR",
+   "USELESS-EUR",
+   "VVV-EUR",
+   "WELL-EUR",
+   "WLD-EUR",
+   "XVG-EUR",
+   "ZK-EUR",
+   "ZRO-EUR"
+  ]
+ },
+ "marches_suivis_par_le_moteur": 434,
+ "k_moteur": 3.954,
+ "regles": {
+  "frais": 0.0025,
+  "demi_ecart": 0.0005,
+  "glissement": 0.001,
+  "stop_atr": 2.5,
+  "n_min": 20,
+  "fenetre": 3000,
+  "t_decision": 2.45
+ },
+ "jeux": {
+  "DEV": {
+   "signaux": {
+    "n": 6965,
+    "net_moyen": -0.0065,
+    "net_median": -0.01522,
+    "t": -4.29,
+    "gagnants": 0.256,
+    "resultat_pour_100_eur": -0.65,
+    "stops": 2108
+   },
+   "par_motif_du_moteur": {
+    "historique_insuffisant": {
+     "n": 1992,
+     "net_moyen": -0.00664,
+     "net_median": -0.02352,
+     "t": -2.07,
+     "gagnants": 0.328,
+     "resultat_pour_100_eur": -0.664,
+     "stops": 1007
+    },
+    "esperance_negative": {
+     "n": 4416,
+     "net_moyen": -0.00619,
+     "net_median": -0.01354,
+     "t": -4.48,
+     "gagnants": 0.227,
+     "resultat_pour_100_eur": -0.619,
+     "stops": 930
+    },
+    "seuil_statistique": {
+     "n": 557,
+     "net_moyen": -0.0084,
+     "net_median": -0.01963,
+     "t": -2.14,
+     "gagnants": 0.232,
+     "resultat_pour_100_eur": -0.84,
+     "stops": 171
+    },
+    "accepte": {
+     "n": 0
+    }
+   },
+   "seuils": {
+    "3.954": {
+     "n": 0
+    },
+    "3.0": {
+     "n": 0
+    },
+    "2.5": {
+     "n": 0
+    },
+    "2.0": {
+     "n": 0
+    },
+    "1.645": {
+     "n": 0
+    },
+    "1.0": {
+     "n": 28,
+     "net_moyen": -0.02022,
+     "net_median": -0.01678,
+     "t": -5.19,
+     "gagnants": 0.071,
+     "resultat_pour_100_eur": -2.022,
+     "stops": 6
+    },
+    "0.0": {
+     "n": 557,
+     "net_moyen": -0.0084,
+     "net_median": -0.01963,
+     "t": -2.14,
+     "gagnants": 0.232,
+     "resultat_pour_100_eur": -0.84,
+     "stops": 171
+    }
+   },
+   "par_strategie": {
+    "breakout": {
+     "n": 1706,
+     "net_moyen": -0.00756,
+     "net_median": -0.01374,
+     "t": -4.75,
+     "gagnants": 0.212,
+     "resultat_pour_100_eur": -0.756,
+     "stops": 300
+    },
+    "mean_reversion": {
+     "n": 1008,
+     "net_moyen": -0.00911,
+     "net_median": -0.01518,
+     "t": -5.82,
+     "gagnants": 0.415,
+     "resultat_pour_100_eur": -0.911,
+     "stops": 430
+    },
+    "momentum": {
+     "n": 2370,
+     "net_moyen": -0.00666,
+     "net_median": -0.01324,
+     "t": -4.94,
+     "gagnants": 0.207,
+     "resultat_pour_100_eur": -0.666,
+     "stops": 363
+    },
+    "rebound": {
+     "n": 260,
+     "net_moyen": -0.0025,
+     "net_median": -0.03522,
+     "t": -0.2,
+     "gagnants": 0.381,
+     "resultat_pour_100_eur": -0.25,
+     "stops": 110
+    },
+    "swing": {
+     "n": 604,
+     "net_moyen": -0.00955,
+     "net_median": -0.02512,
+     "t": -3.35,
+     "gagnants": 0.344,
+     "resultat_pour_100_eur": -0.955,
+     "stops": 347
+    },
+    "trend_following": {
+     "n": 1017,
+     "net_moyen": -0.00095,
+     "net_median": -0.02527,
+     "t": -0.19,
+     "gagnants": 0.205,
+     "resultat_pour_100_eur": -0.095,
+     "stops": 558
+    }
+   }
+  },
+  "TEST_A": {
+   "signaux": {
+    "n": 6346,
+    "net_moyen": -0.00889,
+    "net_median": -0.01573,
+    "t": -6.84,
+    "gagnants": 0.255,
+    "resultat_pour_100_eur": -0.889,
+    "stops": 1843
+   },
+   "par_motif_du_moteur": {
+    "historique_insuffisant": {
+     "n": 2343,
+     "net_moyen": -0.01061,
+     "net_median": -0.02471,
+     "t": -5.11,
+     "gagnants": 0.305,
+     "resultat_pour_100_eur": -1.061,
+     "stops": 1150
+    },
+    "esperance_negative": {
+     "n": 3669,
+     "net_moyen": -0.00757,
+     "net_median": -0.01309,
+     "t": -5.66,
+     "gagnants": 0.224,
+     "resultat_pour_100_eur": -0.757,
+     "stops": 601
+    },
+    "seuil_statistique": {
+     "n": 334,
+     "net_moyen": -0.01119,
+     "net_median": -0.01798,
+     "t": -4.5,
+     "gagnants": 0.249,
+     "resultat_pour_100_eur": -1.119,
+     "stops": 92
+    },
+    "accepte": {
+     "n": 0
+    }
+   },
+   "seuils": {
+    "3.954": {
+     "n": 0
+    },
+    "3.0": {
+     "n": 0
+    },
+    "2.5": {
+     "n": 0
+    },
+    "2.0": {
+     "n": 4,
+     "net_moyen": -1e-05,
+     "net_median": 0.0004,
+     "t": -0.0,
+     "gagnants": 0.5,
+     "resultat_pour_100_eur": -0.001,
+     "stops": 2
+    },
+    "1.645": {
+     "n": 11,
+     "net_moyen": 0.00083,
+     "net_median": 0.01633,
+     "t": 0.1,
+     "gagnants": 0.545,
+     "resultat_pour_100_eur": 0.083,
+     "stops": 5
+    },
+    "1.0": {
+     "n": 33,
+     "net_moyen": 0.00983,
+     "net_median": 0.01304,
+     "t": 1.65,
+     "gagnants": 0.667,
+     "resultat_pour_100_eur": 0.983,
+     "stops": 7
+    },
+    "0.0": {
+     "n": 334,
+     "net_moyen": -0.01119,
+     "net_median": -0.01798,
+     "t": -4.5,
+     "gagnants": 0.249,
+     "resultat_pour_100_eur": -1.119,
+     "stops": 92
+    }
+   },
+   "par_strategie": {
+    "breakout": {
+     "n": 1480,
+     "net_moyen": -0.00665,
+     "net_median": -0.01272,
+     "t": -3.9,
+     "gagnants": 0.229,
+     "resultat_pour_100_eur": -0.665,
+     "stops": 166
+    },
+    "mean_reversion": {
+     "n": 923,
+     "net_moyen": -0.00935,
+     "net_median": -0.01874,
+     "t": -4.46,
+     "gagnants": 0.391,
+     "resultat_pour_100_eur": -0.935,
+     "stops": 411
+    },
+    "momentum": {
+     "n": 2172,
+     "net_moyen": -0.00749,
+     "net_median": -0.0127,
+     "t": -5.63,
+     "gagnants": 0.213,
+     "resultat_pour_100_eur": -0.749,
+     "stops": 240
+    },
+    "rebound": {
+     "n": 281,
+     "net_moyen": 0.00191,
+     "net_median": -0.01332,
+     "t": 0.19,
+     "gagnants": 0.459,
+     "resultat_pour_100_eur": 0.191,
+     "stops": 107
+    },
+    "swing": {
+     "n": 580,
+     "net_moyen": -0.01256,
+     "net_median": -0.02802,
+     "t": -4.65,
+     "gagnants": 0.326,
+     "resultat_pour_100_eur": -1.256,
+     "stops": 357
+    },
+    "trend_following": {
+     "n": 910,
+     "net_moyen": -0.01637,
+     "net_median": -0.02914,
+     "t": -5.02,
+     "gagnants": 0.153,
+     "resultat_pour_100_eur": -1.637,
+     "stops": 562
+    }
+   }
+  },
+  "TEST_B": {
+   "signaux": {
+    "n": 8750,
+    "net_moyen": -0.00837,
+    "net_median": -0.01704,
+    "t": -6.02,
+    "gagnants": 0.267,
+    "resultat_pour_100_eur": -0.837,
+    "stops": 2826
+   },
+   "par_motif_du_moteur": {
+    "historique_insuffisant": {
+     "n": 2914,
+     "net_moyen": -0.00738,
+     "net_median": -0.02417,
+     "t": -3.3,
+     "gagnants": 0.322,
+     "resultat_pour_100_eur": -0.738,
+     "stops": 1412
+    },
+    "esperance_negative": {
+     "n": 5131,
+     "net_moyen": -0.00855,
+     "net_median": -0.01491,
+     "t": -6.51,
+     "gagnants": 0.237,
+     "resultat_pour_100_eur": -0.855,
+     "stops": 1228
+    },
+    "seuil_statistique": {
+     "n": 705,
+     "net_moyen": -0.0111,
+     "net_median": -0.01939,
+     "t": -3.59,
+     "gagnants": 0.261,
+     "resultat_pour_100_eur": -1.11,
+     "stops": 186
+    },
+    "accepte": {
+     "n": 0
+    }
+   },
+   "seuils": {
+    "3.954": {
+     "n": 0
+    },
+    "3.0": {
+     "n": 0
+    },
+    "2.5": {
+     "n": 3,
+     "net_moyen": -0.0028,
+     "net_median": -0.00797,
+     "t": -0.81,
+     "gagnants": 0.333,
+     "resultat_pour_100_eur": -0.28,
+     "stops": 1
+    },
+    "2.0": {
+     "n": 8,
+     "net_moyen": -0.00657,
+     "net_median": -0.01257,
+     "t": -0.6,
+     "gagnants": 0.375,
+     "resultat_pour_100_eur": -0.657,
+     "stops": 4
+    },
+    "1.645": {
+     "n": 11,
+     "net_moyen": -0.01184,
+     "net_median": -0.01717,
+     "t": -1.29,
+     "gagnants": 0.364,
+     "resultat_pour_100_eur": -1.184,
+     "stops": 5
+    },
+    "1.0": {
+     "n": 56,
+     "net_moyen": -0.01771,
+     "net_median": -0.0179,
+     "t": -3.31,
+     "gagnants": 0.304,
+     "resultat_pour_100_eur": -1.771,
+     "stops": 16
+    },
+    "0.0": {
+     "n": 705,
+     "net_moyen": -0.0111,
+     "net_median": -0.01939,
+     "t": -3.59,
+     "gagnants": 0.261,
+     "resultat_pour_100_eur": -1.11,
+     "stops": 186
+    }
+   },
+   "par_strategie": {
+    "breakout": {
+     "n": 2109,
+     "net_moyen": -0.01016,
+     "net_median": -0.01514,
+     "t": -8.15,
+     "gagnants": 0.223,
+     "resultat_pour_100_eur": -1.016,
+     "stops": 423
+    },
+    "mean_reversion": {
+     "n": 1272,
+     "net_moyen": -0.00952,
+     "net_median": -0.01704,
+     "t": -5.97,
+     "gagnants": 0.41,
+     "resultat_pour_100_eur": -0.952,
+     "stops": 587
+    },
+    "momentum": {
+     "n": 2811,
+     "net_moyen": -0.00785,
+     "net_median": -0.01414,
+     "t": -5.51,
+     "gagnants": 0.229,
+     "resultat_pour_100_eur": -0.785,
+     "stops": 470
+    },
+    "rebound": {
+     "n": 597,
+     "net_moyen": -0.00296,
+     "net_median": -0.03681,
+     "t": -0.35,
+     "gagnants": 0.394,
+     "resultat_pour_100_eur": -0.296,
+     "stops": 249
+    },
+    "swing": {
+     "n": 681,
+     "net_moyen": -0.01017,
+     "net_median": -0.02712,
+     "t": -3.63,
+     "gagnants": 0.32,
+     "resultat_pour_100_eur": -1.017,
+     "stops": 397
+    },
+    "trend_following": {
+     "n": 1280,
+     "net_moyen": -0.00696,
+     "net_median": -0.02612,
+     "t": -1.89,
+     "gagnants": 0.193,
+     "resultat_pour_100_eur": -0.696,
+     "stops": 700
+    }
+   }
+  }
+ },
+ "decision": {
+  "seuil_retenu": 3.954,
+  "change": false,
+  "motif": "aucun seuil plus bas ne donne un résultat réalisé positif et significatif sur les trois jeux : le seuil du moteur est conservé"
+ },
+ "sensibilite_couts": {
+  "moteur": {
+   "DEV": {
+    "tous": {
+     "n": 6965,
+     "net_moyen": -0.0065,
+     "net_median": -0.01522,
+     "t": -4.29,
+     "gagnants": 0.256,
+     "resultat_pour_100_eur": -0.65,
+     "stops": 2108
+    },
+    "seuil_statistique": {
+     "n": 557,
+     "net_moyen": -0.0084,
+     "net_median": -0.01963,
+     "t": -2.14,
+     "gagnants": 0.232,
+     "resultat_pour_100_eur": -0.84,
+     "stops": 171
+    }
+   },
+   "TEST_A": {
+    "tous": {
+     "n": 6346,
+     "net_moyen": -0.00889,
+     "net_median": -0.01573,
+     "t": -6.84,
+     "gagnants": 0.255,
+     "resultat_pour_100_eur": -0.889,
+     "stops": 1843
+    },
+    "seuil_statistique": {
+     "n": 334,
+     "net_moyen": -0.01119,
+     "net_median": -0.01798,
+     "t": -4.5,
+     "gagnants": 0.249,
+     "resultat_pour_100_eur": -1.119,
+     "stops": 92
+    }
+   },
+   "TEST_B": {
+    "tous": {
+     "n": 8750,
+     "net_moyen": -0.00837,
+     "net_median": -0.01704,
+     "t": -6.02,
+     "gagnants": 0.267,
+     "resultat_pour_100_eur": -0.837,
+     "stops": 2826
+    },
+    "seuil_statistique": {
+     "n": 705,
+     "net_moyen": -0.0111,
+     "net_median": -0.01939,
+     "t": -3.59,
+     "gagnants": 0.261,
+     "resultat_pour_100_eur": -1.11,
+     "stops": 186
+    }
+   }
+  },
+  "sans_glissement": {
+   "DEV": {
+    "tous": {
+     "n": 6965,
+     "net_moyen": -0.00451,
+     "net_median": -0.01325,
+     "t": -2.97,
+     "gagnants": 0.271,
+     "resultat_pour_100_eur": -0.451,
+     "stops": 2108
+    },
+    "seuil_statistique": {
+     "n": 832,
+     "net_moyen": -0.00637,
+     "net_median": -0.01497,
+     "t": -2.31,
+     "gagnants": 0.248,
+     "resultat_pour_100_eur": -0.637,
+     "stops": 219
+    }
+   },
+   "TEST_A": {
+    "tous": {
+     "n": 6346,
+     "net_moyen": -0.0069,
+     "net_median": -0.01375,
+     "t": -5.31,
+     "gagnants": 0.273,
+     "resultat_pour_100_eur": -0.69,
+     "stops": 1843
+    },
+    "seuil_statistique": {
+     "n": 556,
+     "net_moyen": -0.00806,
+     "net_median": -0.01449,
+     "t": -3.77,
+     "gagnants": 0.279,
+     "resultat_pour_100_eur": -0.806,
+     "stops": 121
+    }
+   },
+   "TEST_B": {
+    "tous": {
+     "n": 8750,
+     "net_moyen": -0.00638,
+     "net_median": -0.01507,
+     "t": -4.58,
+     "gagnants": 0.28,
+     "resultat_pour_100_eur": -0.638,
+     "stops": 2826
+    },
+    "seuil_statistique": {
+     "n": 963,
+     "net_moyen": -0.00828,
+     "net_median": -0.01577,
+     "t": -3.08,
+     "gagnants": 0.276,
+     "resultat_pour_100_eur": -0.828,
+     "stops": 236
+    }
+   }
+  },
+  "frais_faiseur_sans_glissement": {
+   "DEV": {
+    "tous": {
+     "n": 6965,
+     "net_moyen": -0.00252,
+     "net_median": -0.01127,
+     "t": -1.65,
+     "gagnants": 0.288,
+     "resultat_pour_100_eur": -0.252,
+     "stops": 2108
+    },
+    "seuil_statistique": {
+     "n": 1222,
+     "net_moyen": -0.00513,
+     "net_median": -0.0123,
+     "t": -2.5,
+     "gagnants": 0.262,
+     "resultat_pour_100_eur": -0.513,
+     "stops": 292
+    }
+   },
+   "TEST_A": {
+    "tous": {
+     "n": 6346,
+     "net_moyen": -0.00492,
+     "net_median": -0.01178,
+     "t": -3.77,
+     "gagnants": 0.291,
+     "resultat_pour_100_eur": -0.492,
+     "stops": 1843
+    },
+    "seuil_statistique": {
+     "n": 967,
+     "net_moyen": -0.00654,
+     "net_median": -0.01146,
+     "t": -3.74,
+     "gagnants": 0.286,
+     "resultat_pour_100_eur": -0.654,
+     "stops": 177
+    }
+   },
+   "TEST_B": {
+    "tous": {
+     "n": 8750,
+     "net_moyen": -0.00439,
+     "net_median": -0.0131,
+     "t": -3.15,
+     "gagnants": 0.298,
+     "resultat_pour_100_eur": -0.439,
+     "stops": 2826
+    },
+    "seuil_statistique": {
+     "n": 1329,
+     "net_moyen": -0.00605,
+     "net_median": -0.01355,
+     "t": -2.8,
+     "gagnants": 0.291,
+     "resultat_pour_100_eur": -0.605,
+     "stops": 310
+    }
+   }
+  },
+  "avant_tout_cout": {
+   "DEV": {
+    "tous": {
+     "n": 6965,
+     "net_moyen": 0.00148,
+     "net_median": -0.00731,
+     "t": 0.97,
+     "gagnants": 0.342,
+     "resultat_pour_100_eur": 0.148,
+     "stops": 2108
+    },
+    "seuil_statistique": {
+     "n": 2494,
+     "net_moyen": -0.00115,
+     "net_median": -0.00704,
+     "t": -0.86,
+     "gagnants": 0.318,
+     "resultat_pour_100_eur": -0.115,
+     "stops": 556
+    }
+   },
+   "TEST_A": {
+    "tous": {
+     "n": 6346,
+     "net_moyen": -0.00093,
+     "net_median": -0.00782,
+     "t": -0.71,
+     "gagnants": 0.343,
+     "resultat_pour_100_eur": -0.093,
+     "stops": 1843
+    },
+    "seuil_statistique": {
+     "n": 2279,
+     "net_moyen": -0.00089,
+     "net_median": -0.00584,
+     "t": -0.7,
+     "gagnants": 0.343,
+     "resultat_pour_100_eur": -0.089,
+     "stops": 351
+    }
+   },
+   "TEST_B": {
+    "tous": {
+     "n": 8750,
+     "net_moyen": -0.0004,
+     "net_median": -0.00914,
+     "t": -0.29,
+     "gagnants": 0.341,
+     "resultat_pour_100_eur": -0.04,
+     "stops": 2826
+    },
+    "seuil_statistique": {
+     "n": 2418,
+     "net_moyen": -0.00176,
+     "net_median": -0.00806,
+     "t": -1.07,
+     "gagnants": 0.332,
+     "resultat_pour_100_eur": -0.176,
+     "stops": 556
+    }
+   }
+  }
+ },
+ "portefeuille": {
+  "DEV": {
+   "ancien": {
+    "jours": 60,
+    "marches": 30,
+    "signaux": 3090,
+    "acceptes": 0,
+    "refuses": 3090,
+    "achats": 0,
+    "achats_exploration": 0,
+    "ventes": 0,
+    "taux_reussite": null,
+    "resultat_net_eur": 0.0,
+    "perte_max": 0.0,
+    "positions_ouvertes_fin": 0,
+    "occasions_rentables_manquees": {
+     "refus_evalues": 1346,
+     "rentables": 260
+    },
+    "ventes_detail": []
+   },
+   "nouveau": {
+    "jours": 60,
+    "marches": 30,
+    "signaux": 2815,
+    "acceptes": 77,
+    "refuses": 2738,
+    "achats": 77,
+    "achats_exploration": 77,
+    "ventes": 77,
+    "taux_reussite": 0.195,
+    "resultat_net_eur": -8.11,
+    "perte_max": -0.0213,
+    "positions_ouvertes_fin": 0,
+    "occasions_rentables_manquees": {
+     "refus_evalues": 1218,
+     "rentables": 237
+    },
+    "ventes_detail": [
+     {
+      "marche": "MOVR-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.1406,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "FET-EUR",
+      "strategie": "breakout",
+      "net_eur": -0.113,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "QNT-EUR",
+      "strategie": "momentum",
+      "net_eur": 0.5229,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "MOVR-EUR",
+      "strategie": "momentum",
+      "net_eur": 0.0485,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "QNT-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.2964,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "QNT-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.0661,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "XRP-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.0891,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "QNT-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.0741,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "FET-EUR",
+      "strategie": "breakout",
+      "net_eur": 0.1186,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "XRP-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.0609,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "XRP-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.0903,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "FET-EUR",
+      "strategie": "breakout",
+      "net_eur": -0.095,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "MOVR-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.1896,
+      "raison": "stop",
+      "exploration": true
+     },
+     {
+      "marche": "MOVR-EUR",
+      "strategie": "momentum",
+      "net_eur": 0.0171,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "QNT-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.0915,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "XRP-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.0893,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "QNT-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.0656,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "MOVR-EUR",
+      "strategie": "momentum",
+      "net_eur": 0.0228,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "QNT-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.0922,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "QNT-EUR",
+      "strategie": "breakout",
+      "net_eur": -0.0255,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "QNT-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.2484,
+      "raison": "stop",
+      "exploration": true
+     },
+     {
+      "marche": "STRK-EUR",
+      "strategie": "momentum",
+      "net_eur": 1.033,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "NEAR-EUR",
+      "strategie": "trend_following",
+      "net_eur": -0.4562,
+      "raison": "stop",
+      "exploration": true
+     },
+     {
+      "marche": "PORTAL-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.3081,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "STRK-EUR",
+      "strategie": "momentum",
+      "net_eur": 1.4101,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "QNT-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.0905,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "STRK-EUR",
+      "strategie": "momentum",
+      "net_eur": 0.395,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "XRP-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.0739,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "QNT-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.1323,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "XRP-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.0803,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     }
+    ]
+   }
+  },
+  "TEST_B": {
+   "ancien": {
+    "jours": 60,
+    "marches": 39,
+    "signaux": 4952,
+    "acceptes": 0,
+    "refuses": 4952,
+    "achats": 0,
+    "achats_exploration": 0,
+    "ventes": 0,
+    "taux_reussite": null,
+    "resultat_net_eur": 0.0,
+    "perte_max": 0.0,
+    "positions_ouvertes_fin": 0,
+    "occasions_rentables_manquees": {
+     "refus_evalues": 1922,
+     "rentables": 474
+    },
+    "ventes_detail": []
+   },
+   "nouveau": {
+    "jours": 60,
+    "marches": 39,
+    "signaux": 4475,
+    "acceptes": 132,
+    "refuses": 4343,
+    "achats": 132,
+    "achats_exploration": 132,
+    "ventes": 130,
+    "taux_reussite": 0.292,
+    "resultat_net_eur": -12.7,
+    "perte_max": -0.0271,
+    "positions_ouvertes_fin": 2,
+    "occasions_rentables_manquees": {
+     "refus_evalues": 1702,
+     "rentables": 412
+    },
+    "ventes_detail": [
+     {
+      "marche": "INJ-EUR",
+      "strategie": "breakout",
+      "net_eur": -0.1261,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "BCH-EUR",
+      "strategie": "momentum",
+      "net_eur": 0.1079,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "USELESS-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.269,
+      "raison": "stop",
+      "exploration": true
+     },
+     {
+      "marche": "SEI-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.3414,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "HEI-EUR",
+      "strategie": "breakout",
+      "net_eur": -0.5613,
+      "raison": "stop",
+      "exploration": true
+     },
+     {
+      "marche": "ICNT-EUR",
+      "strategie": "breakout",
+      "net_eur": -0.143,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "HEI-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.743,
+      "raison": "stop",
+      "exploration": true
+     },
+     {
+      "marche": "BCH-EUR",
+      "strategie": "trend_following",
+      "net_eur": -0.1562,
+      "raison": "stop",
+      "exploration": true
+     },
+     {
+      "marche": "HEI-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.2472,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "BCH-EUR",
+      "strategie": "trend_following",
+      "net_eur": -0.1657,
+      "raison": "stop",
+      "exploration": true
+     },
+     {
+      "marche": "SENT-EUR",
+      "strategie": "trend_following",
+      "net_eur": 0.8134,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "ICNT-EUR",
+      "strategie": "breakout",
+      "net_eur": -0.3061,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "USELESS-EUR",
+      "strategie": "momentum",
+      "net_eur": 0.0471,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "USELESS-EUR",
+      "strategie": "momentum",
+      "net_eur": 0.3558,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "USELESS-EUR",
+      "strategie": "momentum",
+      "net_eur": 0.0247,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "BCH-EUR",
+      "strategie": "trend_following",
+      "net_eur": -0.177,
+      "raison": "stop",
+      "exploration": true
+     },
+     {
+      "marche": "SENT-EUR",
+      "strategie": "trend_following",
+      "net_eur": -0.0784,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "ARB-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.0101,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "USELESS-EUR",
+      "strategie": "rebound",
+      "net_eur": -0.7281,
+      "raison": "stop",
+      "exploration": true
+     },
+     {
+      "marche": "ARB-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.1355,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "HEI-EUR",
+      "strategie": "momentum",
+      "net_eur": 0.0594,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "BCH-EUR",
+      "strategie": "momentum",
+      "net_eur": 0.1195,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "ICNT-EUR",
+      "strategie": "momentum",
+      "net_eur": 1.114,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "USELESS-EUR",
+      "strategie": "rebound",
+      "net_eur": 0.4901,
+      "raison": "durée maximale de la stratégie",
+      "exploration": true
+     },
+     {
+      "marche": "HEI-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.0825,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "ELSA-EUR",
+      "strategie": "trend_following",
+      "net_eur": -0.3525,
+      "raison": "stop",
+      "exploration": true
+     },
+     {
+      "marche": "ICNT-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.2991,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "KAS-EUR",
+      "strategie": "breakout",
+      "net_eur": -0.1401,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "BCH-EUR",
+      "strategie": "momentum",
+      "net_eur": -0.0639,
+      "raison": "invalidation de la thèse",
+      "exploration": true
+     },
+     {
+      "marche": "NES-EUR",
+      "strategie": "rebound",
+      "net_eur": -0.7318,
+      "raison": "stop",
+      "exploration": true
+     }
+    ]
+   }
+  }
+ },
+ "duree_s": 376.3
+}
