@@ -1,0 +1,458 @@
+{
+ "bilan": {
+  "version": 1,
+  "jour": "2026-12-11",
+  "mode": "simulation",
+  "statut": "final",
+  "fuseau": "Europe/Paris",
+  "debut_ms": 1796943600000,
+  "fin_ms": 1797030000000,
+  "genere_ms": 1797051600000,
+  "capital": "FICTIF (simulation)",
+  "finances": {
+   "capital_debut_eur": 500.0,
+   "capital_debut_ms": 1796943540000,
+   "capital_fin_eur": 502.62,
+   "capital_fin_ms": 1797029940000,
+   "apports_nets_eur": 0,
+   "performance_eur": 2.62,
+   "performance_pct": 0.005247,
+   "performance_cumulee_eur": 2.62,
+   "performance_cumulee_pct": 0.005247,
+   "depuis_ms": 1796122800000,
+   "capital_depart_eur": 500.0,
+   "benefices_realises_eur": 4.39,
+   "pertes_realisees_eur": -1.76,
+   "resultat_realise_eur": 2.62,
+   "latent_fin_eur": 0.0,
+   "latent_debut_eur": 0.0,
+   "variation_latent_eur": 0.0,
+   "ecart_rapprochement_eur": -0.0,
+   "frais_eur": 0.8066,
+   "resultat_net_apres_frais_eur": 2.62,
+   "drawdown_jour_eur": 1.76,
+   "drawdown_jour_pct": 0.003498,
+   "positions_ouvertes": 0,
+   "reinitialisation": {
+    "pendant_la_journee": false,
+    "ts_ms": 1796122800000
+   },
+   "notes": []
+  },
+  "activite": {
+   "cryptos_analysees": 312,
+   "cryptos_avec_signal": 4,
+   "signaux_detectes": 12,
+   "signaux_acceptes": 3,
+   "signaux_refuses": 9,
+   "achats": 3,
+   "ventes": 3,
+   "clotures_gagnantes": 2,
+   "clotures_perdantes": 1,
+   "taux_reussite": 0.6667,
+   "strategies": {
+    "pro_cassure": {
+     "operations": 2,
+     "resultat_net_eur": -1.1166,
+     "gagnantes": 1
+    },
+    "momentum_court": {
+     "operations": 1,
+     "resultat_net_eur": 3.74,
+     "gagnantes": 1
+    }
+   },
+   "duree_moyenne_min": 150.0,
+   "delai_moyen_detection_achat_s": 4.0,
+   "refus_principaux": [
+    {
+     "motif": "espérance nette négative démontrée",
+     "nombre": 9
+    }
+   ]
+  },
+  "operations": [
+   {
+    "marche": "PORTAL-EUR",
+    "strategie": "momentum_court",
+    "cloturee": true,
+    "heure_detection_ms": 1796976296000,
+    "heure_achat_ms": 1796976300000,
+    "prix_achat": 0.02,
+    "montant_investi_eur": 50.12,
+    "raison_achat": [
+     "accélération du volume (démonstration)"
+    ],
+    "objectif_initial_net": 0.02,
+    "objectif_initial_prix": null,
+    "hausse_max_brute": 0.129,
+    "gain_max_net": 0.124,
+    "baisse_max": -0.006,
+    "protection": [
+     {
+      "ts": 1796978100000,
+      "seuil": 0.0202
+     }
+    ],
+    "heure_vente_ms": 1796992800000,
+    "prix_vente": 0.0216,
+    "motif_vente": "motif non enregistré (vente antérieure au journal des motifs)",
+    "frais_eur": 0.26,
+    "resultat_net_eur": 3.74,
+    "rendement_net": 0.074613,
+    "abandonne_depuis_sommet": 0.049387,
+    "abandonne_eur": 2.48,
+    "duree_min": 275.0,
+    "valeur_actuelle_eur": null,
+    "suivi_enregistre": true
+   },
+   {
+    "marche": "SOL-EUR",
+    "strategie": "pro_cassure",
+    "cloturee": true,
+    "heure_detection_ms": null,
+    "heure_achat_ms": 1796980800000,
+    "prix_achat": 120.0,
+    "montant_investi_eur": 60.15,
+    "raison_achat": null,
+    "objectif_initial_net": null,
+    "objectif_initial_prix": null,
+    "hausse_max_brute": 0.036,
+    "gain_max_net": 0.031,
+    "baisse_max": -0.006,
+    "protection": [
+     {
+      "ts": 1796982600000,
+      "seuil": 121.2
+     }
+    ],
+    "heure_vente_ms": 1796987100000,
+    "prix_vente": 121.9,
+    "motif_vente": "stop déclenché chez l'échange (seuil de sécurisation des gains)",
+    "frais_eur": 0.3024,
+    "resultat_net_eur": 0.65,
+    "rendement_net": 0.010767,
+    "abandonne_depuis_sommet": 0.020233,
+    "abandonne_eur": 1.22,
+    "duree_min": 105.0,
+    "valeur_actuelle_eur": null,
+    "suivi_enregistre": true
+   },
+   {
+    "marche": "ADA-EUR",
+    "strategie": "pro_cassure",
+    "cloturee": true,
+    "heure_detection_ms": null,
+    "heure_achat_ms": 1796994000000,
+    "prix_achat": 0.62,
+    "montant_investi_eur": 49.72,
+    "raison_achat": null,
+    "objectif_initial_net": null,
+    "objectif_initial_prix": null,
+    "hausse_max_brute": 0.007,
+    "gain_max_net": 0.002,
+    "baisse_max": -0.006,
+    "protection": [],
+    "heure_vente_ms": 1796998200000,
+    "prix_vente": 0.601,
+    "motif_vente": "stop déclenché chez l'échange (stop de protection)",
+    "frais_eur": 0.2442,
+    "resultat_net_eur": -1.76,
+    "rendement_net": -0.03548,
+    "abandonne_depuis_sommet": 0.03748,
+    "abandonne_eur": 1.86,
+    "duree_min": 70.0,
+    "valeur_actuelle_eur": null,
+    "suivi_enregistre": true
+   }
+  ],
+  "incidents": [],
+  "courbe_capital": [
+   [
+    1796987100000,
+    504.387625
+   ],
+   [
+    1796992800000,
+    503.74
+   ],
+   [
+    1796998200000,
+    502.623425
+   ],
+   [
+    1797029940000,
+    502.623425
+   ]
+  ],
+  "analyse": {
+   "bonnes": [
+    {
+     "type": "meilleur achat",
+     "marche": "PORTAL-EUR",
+     "texte": "PORTAL-EUR : +3,74 € net (+7,46 %), stratégie momentum_court"
+    },
+    {
+     "type": "meilleur achat",
+     "marche": "SOL-EUR",
+     "texte": "SOL-EUR : +0,65 € net (+1,08 %), stratégie pro_cassure"
+    },
+    {
+     "type": "bénéfice correctement sécurisé",
+     "marche": "PORTAL-EUR",
+     "texte": "PORTAL-EUR : +7,46 % encaissés sur un sommet à +12,40 % (sommet observé après coup)"
+    },
+    {
+     "type": "perte limitée par la protection",
+     "marche": "ADA-EUR",
+     "texte": "ADA-EUR : sortie au stop, perte contenue à −1,76 €"
+    },
+    {
+     "type": "opportunités refusées",
+     "marche": "",
+     "texte": "9 signaux refusés par les gardes (motif principal : espérance nette négative démontrée) ; leur issue n'est jugée qu'à horizon fixé par le suivi des refus"
+    }
+   ],
+   "mauvaises": [
+    {
+     "type": "bénéfice insuffisamment sécurisé",
+     "marche": "PORTAL-EUR",
+     "texte": "PORTAL-EUR : sommet à +12,40 %, vente à +7,46 % — 2,48 € rendus depuis le sommet (un sommet n'est jamais garanti vendable)"
+    },
+    {
+     "type": "bénéfice insuffisamment sécurisé",
+     "marche": "SOL-EUR",
+     "texte": "SOL-EUR : sommet à +3,10 %, vente à +1,08 % — 1,22 € rendus depuis le sommet (un sommet n'est jamais garanti vendable)"
+    },
+    {
+     "type": "mauvais signal",
+     "marche": "ADA-EUR",
+     "texte": "ADA-EUR : jamais monté au-dessus de l'équilibre, stop à −3,55 % — le stop a limité la perte à −1,76 €"
+    }
+   ],
+   "abandon_total_eur": 3.7,
+   "resume": [
+    "journée positive : +2,62 € (+0,52 %) sur un capital fictif",
+    "3,70 € rendus depuis les sommets observés après coup (théorique)"
+   ],
+   "avertissement": "les sommets sont observés rétrospectivement : le robot n'aurait pas forcément pu vendre à ce prix (liquidité, délai, frais). Réalisé, théorique et contrefactuel sont séparés."
+  },
+  "demonstration": "DÉMONSTRATION — journal fictif, aucune transaction réelle"
+ },
+ "dossier_video": {
+  "projet": "Nelyqor Trading",
+  "jour": "2026-12-11",
+  "date_longue": "vendredi 11 décembre 2026",
+  "statut_bilan": "final",
+  "resume": "journée positive : +2,62 € (+0,52 %) sur un capital fictif 3,70 € rendus depuis les sommets observés après coup (théorique)",
+  "accroche": "Mon robot de trading a fini la journée dans le vert. Et sa meilleure affaire, c'est PORTAL.",
+  "voix_off": "Mon robot de trading a fini la journée dans le vert. Et sa meilleure affaire, c'est PORTAL. Aujourd'hui, il a repéré 12 signaux sur 4 cryptomonnaies. Il en a accepté 3 et refusé 9 ; au total 3 achats et 3 ventes. Sa meilleure opération : PORTAL. Achat à 09:05, revente à 13:40, pour +3,74 € net, soit +7,46 % après frais. Mais il a aussi fait des erreurs. Sur PORTAL, il est monté jusqu'à +12,40 %, mais il a vendu à +7,46 % : environ 2,48 € rendus depuis le sommet. Sa pire opération : ADA, −1,76 €. Le bilan : +2,62 € sur la journée, soit +0,52 %, frais compris. Le capital fictif passe à 502,62 €. Rappel : c'est une simulation avec de l'argent fictif. Demain, on continue l'expérience pour voir si mon robot fait mieux.",
+  "decoupage": [
+   {
+    "debut_s": 0,
+    "fin_s": 5,
+    "partie": "Accroche",
+    "voix_off": "Mon robot de trading a fini la journée dans le vert. Et sa meilleure affaire, c'est PORTAL.",
+    "texte_ecran": "MON ROBOT DE TRADING · JOUR DU VENDREDI 11 DÉCEMBRE 2026",
+    "visuel": "Gros plan sur le résultat du jour (grand chiffre coloré), léger zoom."
+   },
+   {
+    "debut_s": 5,
+    "fin_s": 15,
+    "partie": "Activité du robot",
+    "voix_off": "Aujourd'hui, il a repéré 12 signaux sur 4 cryptomonnaies. Il en a accepté 3 et refusé 9 ; au total 3 achats et 3 ventes.",
+    "texte_ecran": "12 signaux · 3 achats · 3 ventes",
+    "visuel": "Compteurs animés (signaux, acceptés, refusés), fichier chiffres_cles.png."
+   },
+   {
+    "debut_s": 15,
+    "fin_s": 30,
+    "partie": "Meilleures opérations",
+    "voix_off": "Sa meilleure opération : PORTAL. Achat à 09:05, revente à 13:40, pour +3,74 € net, soit +7,46 % après frais.",
+    "texte_ecran": "PORTAL +3,74 € (+7,46 %)",
+    "visuel": "Graphique de la transaction operation_PORTAL-EUR.png : point d'achat cyan, point de vente vert."
+   },
+   {
+    "debut_s": 30,
+    "fin_s": 42,
+    "partie": "Erreurs et points faibles",
+    "voix_off": "Mais il a aussi fait des erreurs. Sur PORTAL, il est monté jusqu'à +12,40 %, mais il a vendu à +7,46 % : environ 2,48 € rendus depuis le sommet. Sa pire opération : ADA, −1,76 €.",
+    "texte_ecran": "bénéfice insuffisamment sécurisé / mauvais signal",
+    "visuel": "Graphique operation_PORTAL-EUR.png : sommet marqué, écart surligné en rouge."
+   },
+   {
+    "debut_s": 42,
+    "fin_s": 55,
+    "partie": "Bilan financier",
+    "voix_off": "Le bilan : +2,62 € sur la journée, soit +0,52 %, frais compris. Le capital fictif passe à 502,62 €.",
+    "texte_ecran": "+2,62 € · +0,52 %",
+    "visuel": "Courbe du capital de la journée (capital_jour.png)."
+   },
+   {
+    "debut_s": 55,
+    "fin_s": 60,
+    "partie": "Conclusion",
+    "voix_off": "Rappel : c'est une simulation avec de l'argent fictif. Demain, on continue l'expérience pour voir si mon robot fait mieux.",
+    "texte_ecran": "SIMULATION · CAPITAL FICTIF · À DEMAIN",
+    "visuel": "Logo Nelyqor Trading, mention de simulation."
+   }
+  ],
+  "chiffres_cles": [
+   {
+    "libelle": "Résultat du jour",
+    "valeur": "+2,62 €",
+    "detail": "+0,52 %"
+   },
+   {
+    "libelle": "Capital fictif",
+    "valeur": "502,62 €",
+    "detail": "début : 500,00 €"
+   },
+   {
+    "libelle": "Signaux détectés",
+    "valeur": "12",
+    "detail": "3 acceptés, 9 refusés"
+   },
+   {
+    "libelle": "Achats / ventes",
+    "valeur": "3 / 3",
+    "detail": ""
+   },
+   {
+    "libelle": "Taux de réussite",
+    "valeur": "66,67 %",
+    "detail": "2 gagnantes, 1 perdante"
+   },
+   {
+    "libelle": "Frais payés",
+    "valeur": "0,81 €",
+    "detail": ""
+   },
+   {
+    "libelle": "Depuis le début de l'expérience",
+    "valeur": "+2,62 €",
+    "detail": "+0,52 %"
+   }
+  ],
+  "operations_retenues": {
+   "meilleure": {
+    "marche": "PORTAL-EUR",
+    "strategie": "momentum_court",
+    "heure_achat_ms": 1796976300000,
+    "heure_vente_ms": 1796992800000,
+    "prix_achat": 0.02,
+    "prix_vente": 0.0216,
+    "montant_investi_eur": 50.12,
+    "resultat_net_eur": 3.74,
+    "rendement_net": 0.074613,
+    "gain_max_net": 0.124,
+    "abandonne_eur": 2.48,
+    "motif_vente": "motif non enregistré (vente antérieure au journal des motifs)",
+    "duree_min": 275.0,
+    "frais_eur": 0.26,
+    "heure_achat": "09:05",
+    "heure_vente": "13:40"
+   },
+   "pire": {
+    "marche": "ADA-EUR",
+    "strategie": "pro_cassure",
+    "heure_achat_ms": 1796994000000,
+    "heure_vente_ms": 1796998200000,
+    "prix_achat": 0.62,
+    "prix_vente": 0.601,
+    "montant_investi_eur": 49.72,
+    "resultat_net_eur": -1.76,
+    "rendement_net": -0.03548,
+    "gain_max_net": 0.002,
+    "abandonne_eur": 1.86,
+    "motif_vente": "stop déclenché chez l'échange (stop de protection)",
+    "duree_min": 70.0,
+    "frais_eur": 0.2442,
+    "heure_achat": "14:00",
+    "heure_vente": "15:10"
+   },
+   "abandon": {
+    "marche": "PORTAL-EUR",
+    "strategie": "momentum_court",
+    "heure_achat_ms": 1796976300000,
+    "heure_vente_ms": 1796992800000,
+    "prix_achat": 0.02,
+    "prix_vente": 0.0216,
+    "montant_investi_eur": 50.12,
+    "resultat_net_eur": 3.74,
+    "rendement_net": 0.074613,
+    "gain_max_net": 0.124,
+    "abandonne_eur": 2.48,
+    "motif_vente": "motif non enregistré (vente antérieure au journal des motifs)",
+    "duree_min": 275.0,
+    "frais_eur": 0.26,
+    "heure_achat": "09:05",
+    "heure_vente": "13:40"
+   }
+  },
+  "bonnes_decisions": [
+   "PORTAL-EUR : +3,74 € net (+7,46 %), stratégie momentum_court",
+   "SOL-EUR : +0,65 € net (+1,08 %), stratégie pro_cassure",
+   "PORTAL-EUR : +7,46 % encaissés sur un sommet à +12,40 % (sommet observé après coup)",
+   "ADA-EUR : sortie au stop, perte contenue à −1,76 €",
+   "9 signaux refusés par les gardes (motif principal : espérance nette négative démontrée) ; leur issue n'est jugée qu'à horizon fixé par le suivi des refus"
+  ],
+  "mauvaises_decisions": [
+   "PORTAL-EUR : sommet à +12,40 %, vente à +7,46 % — 2,48 € rendus depuis le sommet (un sommet n'est jamais garanti vendable)",
+   "SOL-EUR : sommet à +3,10 %, vente à +1,08 % — 1,22 € rendus depuis le sommet (un sommet n'est jamais garanti vendable)",
+   "ADA-EUR : jamais monté au-dessus de l'équilibre, stop à −3,55 % — le stop a limité la perte à −1,76 €"
+  ],
+  "graphiques": [
+   {
+    "fichier": "capital_jour.png",
+    "contenu": "courbe du capital fictif de la journée"
+   },
+   {
+    "fichier": "chiffres_cles.png",
+    "contenu": "carte des chiffres clés"
+   },
+   {
+    "fichier": "operations.png",
+    "contenu": "résultat net de chaque opération clôturée (barres)"
+   },
+   {
+    "fichier": "operation_PORTAL-EUR.png",
+    "contenu": "prix de PORTAL-EUR avec achat et vente marqués"
+   },
+   {
+    "fichier": "operation_ADA-EUR.png",
+    "contenu": "prix de ADA-EUR avec achat et vente marqués"
+   }
+  ],
+  "conclusion": "Rappel : c'est une simulation avec de l'argent fictif. Demain, on continue l'expérience pour voir si mon robot fait mieux.",
+  "format": {
+   "ratio": "9:16",
+   "resolution": "1080 × 1920",
+   "duree_s": 60,
+   "sous_titres": "incrustés, gros, centrés bas"
+  },
+  "montage": [
+   "Rythme rapide : un changement de plan toutes les 2 à 4 secondes, coupes nettes.",
+   "Sous-titres mot à mot synchronisés sur la voix off ; chiffres clés en très grand.",
+   "Gains en vert, pertes en rouge, éléments principaux en bleu cyan.",
+   "Musique d'ambiance électronique discrète, volume bas sous la voix.",
+   "Mention « Simulation · capital fictif » visible en permanence en haut de l'écran.",
+   "Ne jamais afficher de chiffre absent de ce dossier."
+  ],
+  "style": "Fond sombre bleu nuit (#050B18, cartes #0B1830), accents bleu cyan (#22D3EE) pour les éléments principaux, vert (#34D399) pour les gains, rouge (#FB7185) pour les pertes, police sans empattement grasse et lisible, chiffres très grands, graphiques épurés au style de l'application Nelyqor. Aucun logo d'une marque tierce.",
+  "description_tiktok": "Jour du vendredi 11 décembre 2026 : mon robot de trading crypto termine à +2,62 € (+0,52 %). 3 achats, 3 ventes, bonnes et mauvaises décisions expliquées. Simulation avec un capital fictif : aucun argent réel n'est investi ni gagné. Pas un conseil en investissement. #crypto #trading #robottrading #bitcoin #intelligenceartificielle #bourse #investissement #simulation #nelyqor",
+  "hashtags": [
+   "#crypto",
+   "#trading",
+   "#robottrading",
+   "#bitcoin",
+   "#intelligenceartificielle",
+   "#bourse",
+   "#investissement",
+   "#simulation",
+   "#nelyqor"
+  ],
+  "mention_simulation": "Simulation avec un capital fictif : aucun argent réel n'est investi ni gagné.",
+  "provisoire": false
+ }
+}

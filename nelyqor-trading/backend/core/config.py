@@ -133,6 +133,11 @@ class Settings:
     # significatif reçu du WebSocket (et des positions détenues à chaque seconde où leur prix bouge) ; « arret » = cycle
     # de décision seul. Mêmes stratégies, même garde, mêmes protections ; trading réel toujours désactivé.
     reactivite: str = field(default_factory=lambda: os.environ.get("NELYQOR_REACTIVITE", "evenementielle"))
+    # PATCH 30 — sécurisation dynamique des bénéfices (backend/execution/securisation.py) :
+    # « simulation » = le seuil relève le stop des positions SIMULÉES (jamais abaissé) ; « observation » = calculé et
+    # affiché, aucun stop modifié ; « arret » = non calculé. Les positions réelles ne sont jamais concernées par ce
+    # réglage (le trading réel reste désactivé ; une activation réelle exigerait un patch et votre accord).
+    securisation_gains: str = field(default_factory=lambda: os.environ.get("NELYQOR_SECURISATION_GAINS", "simulation"))
     # Phase 6 (D8) — rétention de engine.db, en jours (purge quotidienne bornée, docs/DEPLOIEMENT.md § 11)
     retention_days: dict[str, int] = field(default_factory=lambda: {
         k: int(os.environ.get(f"NELYQOR_RETENTION_{k.upper()}_DAYS", v))

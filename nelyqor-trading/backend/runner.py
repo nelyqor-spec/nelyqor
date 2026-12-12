@@ -75,6 +75,14 @@ INTERVAL_MS = 3_600_000
 # achat. L'historique de décision est porté à 3000 bougies (≈ 125 jours), relu depuis la base du moteur et complété une
 # fois par marché auprès de Bitvavo (bougies publiques, fenêtres de 1440).
 HISTORY_BARS = 3000
+def _resume_bilan(b: dict[str, Any]) -> dict[str, Any]:
+    """PATCH 30 : ligne de la liste des bilans (historique), sans les opérations détaillées."""
+    f, a = b.get("finances") or {}, b.get("activite") or {}
+    return {"jour": b.get("jour"), "statut": b.get("statut"), "performance_eur": f.get("performance_eur"),
+            "performance_pct": f.get("performance_pct"), "capital_fin_eur": f.get("capital_fin_eur"),
+            "achats": a.get("achats"), "ventes": a.get("ventes"), "operations": len(b.get("operations") or [])}
+
+
 def invariants_achat(p: Any) -> str | None:
     """PATCH 19 (P0) — invariants d'une proposition d'achat du moteur principal, revérifiés juste avant la soumission.
     Renvoie le motif de l'incohérence, ou None."""
@@ -1781,7 +1789,8 @@ class Engine:
             if not held:
                 return
             now = self.clock.now_ms()
-            out = {mk: {"prix": float(st.last_price), "ms": int(st.ts_received_ms or now)}
+            out = {mk: {"prix": float(st.last_price), "ms": int(st.ts_received_ms or now),
+                        "bid": float(st.best_bid) if st.best_bid else None}   # PATCH 30 : prix vendable (fiche)
                    for mk in held if (st := self.states.get(mk)) is not None and st.last_price}
             self.db.kv_set("prix_direct", out, now)
         except Exception:  # noqa: BLE001
@@ -2484,6 +2493,7 @@ class Engine:
                 statuses[mk] = self._unprotected("ERREUR", f"gestion en échec ({type(e).__name__}) : état du stop "
                                                  f"incertain ; {str(e)[:200]}")
             if done:
+                self._archiver_suivi(mode, mk, meta.get(mk))
                 meta.pop(mk, None)
         # PATCH 11 : position SOLDÉE hors de cette boucle (stop exécuté par l'échange ou le simulateur entre deux cycles) :
         # sa fiche est retirée dès que la clôture est confirmée par le journal (aucune quantité détenue) ET qu'aucun
@@ -2493,6 +2503,7 @@ class Engine:
             "SELECT DISTINCT market FROM intents WHERE mode=? AND side='buy' AND status IN "
             "('PENDING','SUBMITTING','UNKNOWN','new','partiallyFilled')", (mode,))}
         for mk in [m for m in meta if m not in detenues and m not in en_attente]:
+            self._archiver_suivi(mode, mk, meta.get(mk))
             meta.pop(mk, None)
             statuses.pop(mk, None)
         self._kv_set(f"position_meta_{mode}", meta, mode)
@@ -2522,9 +2533,14 @@ class Engine:
         mode = ex.mode
         st, df = self.states.get(mk), self.candles.get(mk)
         pm = self.protect[mode]
+        h = self._securiser(mode, mk, h, st, meta)   # PATCH 30 : seuil de sécurisation des gains (jamais abaissé)
         if st is not None:
             dfs, _ = self._serie_decision(mk, df, self.clock.now_ms()) if df is not None else (None, {})
             p = self.decider.evaluate_exit(st.info, st, df, h, df_signal=dfs) if df is not None else None
+            if (p is not None and p.action == "vendre" and p.reasons and p.reasons[0].startswith("stop atteint")
+                    and ((meta.get(mk) or {}).get("securisation") or {}).get("seuil")
+                    and h.stop >= D(str(meta[mk]["securisation"]["seuil"])) * D("0.999999")):
+                p.reasons[0] = f"seuil de sécurisation des gains franchi ({h.stop})"
             hz = self._horizon_de(meta.get(mk, {}), h.strategy)
             if hz is not None and p is not None and p.action != "vendre":
                 # PATCH 15 : position ouverte par une stratégie d'horizon -> invalidation et durée maximale comptées
@@ -2633,6 +2649,60 @@ class Engine:
                     self._publish_protections(mode, statuses)
             except Exception:  # noqa: BLE001 — le filet ne doit jamais masquer l'erreur d'origine
                 log.exception("audit des protections impossible", extra={"data": {"mode": mode}})
+
+    def regles_securisation(self) -> Any:
+        from .execution import securisation as SG
+        return SG.Regles(frais=float(self.fee_taker))
+
+    def _securiser(self, mode: str, mk: str, h: HeldPosition, st: MarketState | None,
+                   meta: dict[str, Any]) -> HeldPosition:
+        """PATCH 30 — met à jour le suivi de sécurisation des gains de la position (plus haut vendable, gains maximaux,
+        seuil) et renvoie la position avec le stop EFFECTIF = max(stop initial, seuil) si la sécurisation est active
+        pour ce mode. Le suivi est enregistré dans ``position_meta`` (survit au redémarrage) ; le seuil n'est jamais
+        abaissé. Donnée de marché périmée ou absente : le seuil déjà acquis est conservé, rien n'est recalculé."""
+        from dataclasses import replace
+
+        from .execution import securisation as SG
+        from .market_data.universe import data_age_ms
+        reglage = self.s.securisation_gains
+        if reglage == "arret" or h.avg_cost <= 0:
+            return h
+        md = meta.get(mk)
+        if md is None:
+            md = meta[mk] = {"entry_ts": h.entry_ts, "strategy": h.strategy, "stop": str(h.stop)}
+        r = self.regles_securisation()
+        etat = md.get("securisation")
+        now = self.clock.now_ms()
+        stop_init = float(md.get("stop_initial") or h.stop or 0)
+        md.setdefault("stop_initial", str(h.stop))
+        md["cout_unitaire"] = str(h.avg_cost)
+        if (st is not None and st.best_bid is not None and st.best_bid > 0
+                and data_age_ms(st, now, getattr(self, "clock_skew_ms", 0) or 0) <= 60_000):
+            sigma = None
+            b5 = self._barres_5m(mk)
+            if b5 is not None and len(b5) >= 49:
+                import numpy as np
+                c = b5["close"].to_numpy(float)[-49:]
+                s = float(np.std(np.diff(np.log(c))))
+                sigma = s if s > 0 else None
+            spread = (float(st.best_ask / st.best_bid - 1) if st.best_ask is not None and st.best_ask > st.best_bid
+                      else None)
+            entree = float(h.avg_cost) * (1 - float(self.fee_taker))   # prix moyen hors frais d'achat
+            etat, _, raisons = SG.mettre_a_jour(etat, entree=entree, stop_initial=stop_init, prix=float(st.best_bid),
+                                                now_ms=now, r=r, sigma=sigma, spread=spread,
+                                                cout_unitaire=float(h.avg_cost))
+            md["securisation"] = etat
+            if raisons and any(x.startswith(("seuil posé", "seuil relevé", "sécurisation activée")) for x in raisons):
+                log.info("sécurisation des gains", extra={"data": {"mode": mode, "market": mk, "raisons": raisons}})
+        seuil = (etat or {}).get("seuil")
+        if not seuil or reglage != "simulation" or mode != "simulation":
+            return h
+        eff = max(h.stop, D(str(seuil)))
+        if st is not None:
+            eff = st.info.round_price(eff) if hasattr(st.info, "round_price") else eff
+            eff = max(h.stop, eff)
+        md["stop_securise"] = str(eff)
+        return replace(h, stop=eff)
 
     def _stop_live(self, mode: str, mk: str, qty: Decimal) -> bool:
         m = self.markets.get(mk)
@@ -3041,7 +3111,13 @@ class Engine:
         try:
             held = self.held_positions(mode)
             if mk in held:
-                h = held[mk]
+                # PATCH 30 : seuil de sécurisation relevé dès que le prix bouge (sans attendre la clôture d'une bougie) ;
+                # enregistré seulement quand le seuil change (le cycle principal enregistre le reste)
+                meta = self._kv_get(f"position_meta_{mode}", {}, mode)
+                avant = ((meta.get(mk) or {}).get("securisation") or {}).get("seuil")
+                h = self._securiser(mode, mk, held[mk], st, meta)
+                if ((meta.get(mk) or {}).get("securisation") or {}).get("seuil") != avant and not self.writes_suspended:
+                    self._kv_set(f"position_meta_{mode}", meta, mode)
                 dfs, serie = self._serie_decision(mk, df, now)
                 p = self.decider.evaluate_exit(st.info, st, df, h, df_signal=dfs)
                 if p.action != "vendre":
@@ -3345,6 +3421,7 @@ class Engine:
     def _publish_explanation(self, mode: str, now: int, scanner: list[dict[str, Any]], entrees: list[dict[str, Any]],
                              equity: Decimal, px: dict[str, Decimal]) -> None:
         """Explication du cycle (backend/analyse/explication.py) + piliers détaillés, publiés pour l'API. Ne lève jamais."""
+        self._noter_analyses(mode, now, len(scanner))
         try:
             from .analyse.explication import build
             from .portfolio import risque_auto as RA
@@ -3587,6 +3664,7 @@ class Engine:
                              (now, ex.mode, fmt(v), fmt(cash), fmt(v - cash)))
             self.last_snapshot_ms = now
         self.update_bilan()
+        self.update_bilan_quotidien()
         self.heartbeat(data_ok=self.donnees_fraiches(now))
 
     def _ws_summary(self) -> dict[str, Any] | None:
@@ -3715,6 +3793,83 @@ class Engine:
                 self.on_disk_full(e)
             else:
                 log.exception("bilan de la simulation impossible")
+
+    def update_bilan_quotidien(self, force: bool = False) -> None:
+        """PATCH 30 — bilan QUOTIDIEN (journée Europe/Paris) de la simulation : provisoire toutes les 5 min (clé
+        ``bilan_quotidien_provisoire_simulation``), FINAL une fois la journée close (table ``bilans_quotidiens``,
+        jamais réécrite ni effacée). Seules les journées postérieures à la mise en service du bilan sont finalisées :
+        aucun bilan n'est reconstitué pour des journées dont le suivi n'a jamais été enregistré. Ne lève jamais."""
+        now = self.clock.now_ms()
+        if self.writes_suspended or (not force and now - getattr(self, "_last_bilan_q_ms", -10**15) < 300_000):
+            return
+        self._last_bilan_q_ms = now
+        try:
+            from .bilan import quotidien as BQ
+            mode = "simulation"
+            aujourd_hui = BQ.jour_de(now)
+            depuis = self.db.kv_get("bilan_quotidien_depuis")
+            if not depuis:
+                depuis = aujourd_hui
+                self.db.kv_set("bilan_quotidien_depuis", depuis, now)
+            px = {mk: float(v) for mk, v in self._prix_marches().items()}
+            led = self._ledger(mode)
+            eq = float(led.value_eur(self.prices_eur()))
+            cap = float(self.capital_initial())
+            # journées closes non encore finalisées (au plus 7 en arrière, jamais avant la mise en service)
+            from datetime import date, timedelta
+            j = date.fromisoformat(aujourd_hui) - timedelta(days=1)
+            for _ in range(7):
+                if j.isoformat() < depuis:
+                    break
+                jj = j.isoformat()
+                if self.db.one("SELECT 1 FROM bilans_quotidiens WHERE jour=? AND mode=?", (jj, mode)) is None:
+                    b = BQ.calculer(self.db, mode, jj, now, capital_defaut=cap)
+                    self.db.exec("INSERT OR IGNORE INTO bilans_quotidiens(jour,mode,statut,ts,version,resume,contenu) "
+                                 "VALUES(?,?,?,?,?,?,?)", (jj, mode, "final", now, BQ.VERSION,
+                                                          json.dumps(_resume_bilan(b), ensure_ascii=False),
+                                                          json.dumps(b, ensure_ascii=False, default=str)))
+                j -= timedelta(days=1)
+            b = BQ.calculer(self.db, mode, aujourd_hui, now, equity_actuelle=eq, prix=px, capital_defaut=cap)
+            self.db.kv_set(f"bilan_quotidien_provisoire_{mode}", b, now)
+        except Exception as e:  # noqa: BLE001 — un bilan impossible ne doit jamais gêner la simulation
+            if is_disk_full_error(e):
+                self.on_disk_full(e)
+            else:
+                log.exception("bilan quotidien impossible")
+
+    def _prix_marches(self) -> dict[str, Decimal]:
+        """Prix vendables (meilleure offre d'achat, sinon dernier prix) des marchés connus, pour valoriser le latent."""
+        out: dict[str, Decimal] = {}
+        for mk, st in self.states.items():
+            p = st.best_bid or st.last_price
+            if p is not None and p > 0:
+                out[mk] = p
+        return out
+
+    def _noter_analyses(self, mode: str, now: int, n: int) -> None:
+        """PATCH 30 : nombre maximal de marchés analysés dans la journée (Europe/Paris), pour le bilan quotidien."""
+        try:
+            from .bilan.quotidien import jour_de
+            j = jour_de(now)
+            a = dict(self.db.kv_get(f"analyses_quotidiennes_{mode}", {}) or {})
+            if n > int((a.get(j) or {}).get("marches") or 0):
+                a[j] = {"marches": int(n)}
+                self.db.kv_set(f"analyses_quotidiennes_{mode}", dict(sorted(a.items())[-60:]), now)
+        except Exception:  # noqa: BLE001 — compteur d'affichage seulement
+            log.warning("compteur des analyses quotidiennes non enregistré", exc_info=True)
+
+    def _archiver_suivi(self, mode: str, mk: str, md: dict[str, Any] | None) -> None:
+        """PATCH 30 : conserve le suivi de sécurisation (plus haut, baisse maximale, évolution de la protection) d'une
+        position soldée, pour le bilan quotidien et l'analyse des décisions. Borné (500 positions)."""
+        if not md or not md.get("securisation"):
+            return
+        try:
+            rec = {"marche": mk, "entry_ts": md.get("entry_ts"), "intent_achat": md.get("intent_id"),
+                   "strategie": md.get("strategy"), "clos_ms": self.clock.now_ms(), **md["securisation"]}
+            arch = list(self.db.kv_get(f"suivis_securisation_{mode}", []) or [])
+            self.db.kv_set(f"suivis_securisation_{mode}", (arch + [rec])[-500:], self.clock.now_ms())
+        except Exception:  # noqa: BLE001 — archive d'affichage seulement
+            log.warning("suivi de sécurisation non archivé", exc_info=True)
 
     def update_ws_markets(self, force: bool = False) -> None:
         """Marchés suivis par le WebSocket : positions détenues d'abord, puis les marchés EUR les plus liquides."""

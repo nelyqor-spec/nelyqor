@@ -282,6 +282,8 @@ INCREMENTAL_TABLES: dict[str, tuple[str, str, int]] = {
                 "SELECT * FROM intents WHERE id IN (SELECT intent_id FROM fills WHERE ts >= ? AND intent_id IS NOT NULL)",
                 60_000),
     "candles": ("interval='1h'", "SELECT * FROM candles WHERE ts >= ? AND interval='1h'", 2 * 3_600_000),  # graphiques
+    # PATCH 30 : bilans quotidiens finaux, tous conservés (publication incrémentale sur l'heure de génération)
+    "bilans_quotidiens": ("1", "SELECT * FROM bilans_quotidiens WHERE ts >= ?", 3_600_000),
 }
 
 

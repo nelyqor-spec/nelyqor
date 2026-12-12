@@ -100,6 +100,23 @@ def construire(racine: str | Path, marche: str, periode: str, now_ms: int | None
         if int(b[0]) + PAS_MS[u] <= now:
             par_ts[int(b[0])] = b
     pts: list[list[float]] = [[int(t) + PAS_MS[u], float(par_ts[t][4])] for t in sorted(par_ts)]
+    # PATCH 30 — défaut constaté (cas PORTAL-EUR, 24 h « en ligne droite ») : les bougies 1 min / 5 min récentes
+    # n'existent que pour un marché CONSULTÉ et après un rattrapage REST réussi. Sans elles, la période ne contenait que
+    # les ≤ 5 bougies du flux en direct et le dernier prix : une ligne presque droite sur 24 h, présentée comme
+    # « bougies 5 min ». Repli : la partie NON couverte est complétée par les bougies RÉELLES plus longues du magasin
+    # (15 min, sinon 1 h), clôturées, jamais interpolées ; la réponse le signale (« repli »).
+    repli = None
+    if u in ("1m", "5m") and debut is not None and (not pts or pts[0][0] > debut + PAS_MS[u]):
+        limite = pts[0][0] - PAS_MS[u] if pts else now
+        for u2 in ("15m", "1h"):
+            longues = [b for b in _bougies_magasin(racine, marche, u2, debut) if int(b[0]) + PAS_MS[u2] <= limite]
+            if longues:
+                avant = [[int(b[0]) + PAS_MS[u2], float(b[4])] for b in longues]
+                pts = avant + pts
+                repli = {"unite": u2, "jusqu_ms": avant[-1][0], "libelle": LIBELLES[u2],
+                         "note": f"début de période en {LIBELLES[u2]} (bougies {LIBELLES[u].split(' ', 1)[1]} récentes "
+                                 "pas encore téléchargées) ; aucun point interpolé"}
+                break
     # 2) transactions (périodes courtes) : remplacent les bougies là où la liste est COMPLÈTE
     tx_info = None
     if res == "transactions":
@@ -149,7 +166,8 @@ def construire(racine: str | Path, marche: str, periode: str, now_ms: int | None
         "couverture_complete": complet, "debut_donnees_ms": debut_reel,
         "base": base, "dernier": der, "dernier_ms": queue[0] if queue else pts[-1][0], "queue": queue,
         "variation_eur": der - base, "variation_pct": (der / base - 1) * 100 if base else None,
-        "transactions": tx_info, "prix_ms": dernier_ms,
+        "transactions": tx_info, "prix_ms": dernier_ms, "repli": repli,
+        "points_reels": len(pts),
         "en_retard": retard > seuil, "retard_ms": max(0, retard),
         "source": "Bitvavo (API publique et WebSocket public) — prix en euros, aucun point interpolé",
     }

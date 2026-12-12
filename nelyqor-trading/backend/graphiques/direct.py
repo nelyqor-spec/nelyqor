@@ -81,6 +81,20 @@ class Direct:
         self.recentes: dict[str, dict[str, list[list[float]]]] = {}
         self.sales_tx: set[str] = set()
         self.sales_rec: set[str] = set()
+        self.essais_rattrapage: dict[str, int] = {}   # PATCH 30 : dernier essai de rattrapage des bougies récentes
+
+    def a_rattraper(self, now_ms: int, delai_ms: int = 120_000) -> list[str]:
+        """PATCH 30 — marchés suivis dont les bougies 5 min récentes ne couvrent pas 24 h (rattrapage jamais fait ou en
+        échec) : nouvel essai au plus toutes les ``delai_ms``. Avant, un rattrapage en échec n'était jamais retenté et
+        la courbe 24 h restait réduite aux dernières bougies du flux (ligne droite)."""
+        out = []
+        for m in sorted(self.transactions):
+            serie = self.recentes.get(m, {}).get("5m") or []
+            couvert = bool(serie) and int(serie[0][0]) <= now_ms - 86_400_000 + DUREES_MS["5m"]
+            if not couvert and now_ms - self.essais_rattrapage.get(m, -10**15) >= delai_ms:
+                self.essais_rattrapage[m] = now_ms
+                out.append(m)
+        return out
 
     # ------------------------------------------------------------ transactions (PATCH 18)
     def suivre_transactions(self, m: str) -> None:
@@ -340,11 +354,20 @@ async def executer(url: str, rest: Any, racine: str | Path, dossier_demandes: Pa
                         await ws.send(json.dumps({"action": "subscribe",
                                                   "channels": [{"name": "trades", "markets": ajout}]}))
                         for m in ajout:                   # rattrapage APRÈS l'abonnement : recouvrement garanti
+                            d.essais_rattrapage[m] = int(time.time() * 1000)
+                            rattrapages.add(asyncio.create_task(rattraper(m)))
+                    for m in d.a_rattraper(int(time.time() * 1000)):   # PATCH 30 : rattrapage en échec retenté
+                        if m not in ajout:
                             rattrapages.add(asyncio.create_task(rattraper(m)))
 
                 async def rattraper(m: str) -> None:
                     try:
-                        tr = await rest.public_trades(m, limit=1000)
+                        # PATCH 30 : transactions et bougies rattrapées indépendamment (l'échec de l'une ne prive
+                        # plus la courbe 24 h de ses bougies 5 min)
+                        try:
+                            tr = await rest.public_trades(m, limit=1000)
+                        except Exception:  # noqa: BLE001
+                            tr = []
                         bg = {iv: await rest.candles(m, iv, limit=n) for iv, n in RECENTES.items()}
                         d.rattraper(m, tr, bg)
                     except Exception as e:  # noqa: BLE001 — la liste reste complète depuis l'abonnement
