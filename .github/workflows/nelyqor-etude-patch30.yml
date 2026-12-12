@@ -1,0 +1,51 @@
+# Nelyqor Trading — PATCH 30 : comparaison des politiques de SORTIE (sécurisation des bénéfices) sur bougies 1 min
+# RÉELLES de Bitvavo (API publique). Mêmes entrées, mêmes frais, calibration puis validation unique. Aucune clé, aucun
+# ordre, aucune base de production, aucune activation, aucun déploiement.
+name: nelyqor-etude-patch30
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - "nelyqor-trading/scripts/etude_patch30_sorties.py"
+      - "nelyqor-trading/backend/research/sorties_patch30.py"
+      - "nelyqor-trading/backend/execution/securisation.py"
+      - ".github/workflows/nelyqor-etude-patch30.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nelyqor-etude-patch30-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: nelyqor-trading
+
+env:
+  NELYQOR_REAL_TRADING_ALLOWED: "false"
+  NELYQOR_ROLE: lab
+  TZ: UTC
+  MARCHES: BTC-EUR,ETH-EUR,SOL-EUR,XRP-EUR,ADA-EUR,DOGE-EUR,LINK-EUR,AVAX-EUR,NEAR-EUR,SUI-EUR,PEPE-EUR,INJ-EUR,TAO-EUR,RENDER-EUR,FET-EUR,ONDO-EUR,ENA-EUR,WLD-EUR,HYPE-EUR,PORTAL-EUR,MOODENG-EUR,PNUT-EUR,JASMY-EUR,TRUMP-EUR
+
+jobs:
+  etude:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.13", cache: pip, cache-dependency-path: nelyqor-trading/requirements.lock}
+      - run: pip install -r requirements.lock
+      - name: "Données : bougies 1 min réelles, 60 jours"
+        run: python scripts/download_candles.py --interval 1m --days 60 --pause 0.05 --time-budget 5400 --markets "$MARCHES" --root ../m1
+      - name: "Diagnostic PORTAL-EUR : bougies 5 min des dernières 24 h (graphique en ligne droite)"
+        run: python scripts/diagnostic_patch30_portal.py --out reports/patch30/diagnostic_portal.json
+      - name: "Étude : politiques de sortie, mêmes entrées, calibration puis validation"
+        run: python scripts/etude_patch30_sorties.py --root ../m1 --markets "$MARCHES" --out reports/patch30/etude_sorties.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: nelyqor-etude-patch30, path: nelyqor-trading/reports/patch30/, retention-days: 30}

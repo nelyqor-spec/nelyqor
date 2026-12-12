@@ -2522,9 +2522,14 @@ class Engine:
         mode = ex.mode
         st, df = self.states.get(mk), self.candles.get(mk)
         pm = self.protect[mode]
+        h = self._securiser(mode, mk, h, st, meta)   # PATCH 30 : seuil de sécurisation des gains (jamais abaissé)
         if st is not None:
             dfs, _ = self._serie_decision(mk, df, self.clock.now_ms()) if df is not None else (None, {})
             p = self.decider.evaluate_exit(st.info, st, df, h, df_signal=dfs) if df is not None else None
+            if (p is not None and p.action == "vendre" and p.reasons and p.reasons[0].startswith("stop atteint")
+                    and ((meta.get(mk) or {}).get("securisation") or {}).get("seuil")
+                    and h.stop >= D(str(meta[mk]["securisation"]["seuil"])) * D("0.999999")):
+                p.reasons[0] = f"seuil de sécurisation des gains franchi ({h.stop})"
             hz = self._horizon_de(meta.get(mk, {}), h.strategy)
             if hz is not None and p is not None and p.action != "vendre":
                 # PATCH 15 : position ouverte par une stratégie d'horizon -> invalidation et durée maximale comptées
@@ -2633,6 +2638,59 @@ class Engine:
                     self._publish_protections(mode, statuses)
             except Exception:  # noqa: BLE001 — le filet ne doit jamais masquer l'erreur d'origine
                 log.exception("audit des protections impossible", extra={"data": {"mode": mode}})
+
+    def regles_securisation(self) -> Any:
+        from .execution import securisation as SG
+        return SG.Regles(frais=float(self.fee_taker))
+
+    def _securiser(self, mode: str, mk: str, h: HeldPosition, st: MarketState | None,
+                   meta: dict[str, Any]) -> HeldPosition:
+        """PATCH 30 — met à jour le suivi de sécurisation des gains de la position (plus haut vendable, gains maximaux,
+        seuil) et renvoie la position avec le stop EFFECTIF = max(stop initial, seuil) si la sécurisation est active
+        pour ce mode. Le suivi est enregistré dans ``position_meta`` (survit au redémarrage) ; le seuil n'est jamais
+        abaissé. Donnée de marché périmée ou absente : le seuil déjà acquis est conservé, rien n'est recalculé."""
+        from dataclasses import replace
+
+        from .execution import securisation as SG
+        from .market_data.universe import data_age_ms
+        reglage = self.s.securisation_gains
+        if reglage == "arret" or h.avg_cost <= 0:
+            return h
+        md = meta.get(mk)
+        if md is None:
+            md = meta[mk] = {"entry_ts": h.entry_ts, "strategy": h.strategy, "stop": str(h.stop)}
+        r = self.regles_securisation()
+        etat = md.get("securisation")
+        now = self.clock.now_ms()
+        stop_init = float(md.get("stop_initial") or h.stop or 0)
+        md.setdefault("stop_initial", str(h.stop))
+        frais_ok = st is not None and st.best_bid is not None and st.best_bid > 0
+        if frais_ok and data_age_ms(st, now, getattr(self, "clock_skew_ms", 0) or 0) <= 60_000:
+            sigma = None
+            b5 = self._barres_5m(mk)
+            if b5 is not None and len(b5) >= 49:
+                import numpy as np
+                c = b5["close"].to_numpy(float)[-49:]
+                s = float(np.std(np.diff(np.log(c))))
+                sigma = s if s > 0 else None
+            spread = (float(st.best_ask / st.best_bid - 1) if st.best_ask is not None and st.best_ask > st.best_bid
+                      else None)
+            entree = float(h.avg_cost) * (1 - float(self.fee_taker))   # prix moyen hors frais d'achat
+            etat, _, raisons = SG.mettre_a_jour(etat, entree=entree, stop_initial=stop_init, prix=float(st.best_bid),
+                                                now_ms=now, r=r, sigma=sigma, spread=spread,
+                                                cout_unitaire=float(h.avg_cost))
+            md["securisation"] = etat
+            if raisons and any(x.startswith(("seuil posé", "seuil relevé", "sécurisation activée")) for x in raisons):
+                log.info("sécurisation des gains", extra={"data": {"mode": mode, "market": mk, "raisons": raisons}})
+        seuil = (etat or {}).get("seuil")
+        if not seuil or reglage != "simulation" or mode != "simulation":
+            return h
+        eff = max(h.stop, D(str(seuil)))
+        if st is not None:
+            eff = st.info.round_price(eff) if hasattr(st.info, "round_price") else eff
+            eff = max(h.stop, eff)
+        md["stop_securise"] = str(eff)
+        return replace(h, stop=eff)
 
     def _stop_live(self, mode: str, mk: str, qty: Decimal) -> bool:
         m = self.markets.get(mk)
@@ -3041,7 +3099,13 @@ class Engine:
         try:
             held = self.held_positions(mode)
             if mk in held:
-                h = held[mk]
+                # PATCH 30 : seuil de sécurisation relevé dès que le prix bouge (sans attendre la clôture d'une bougie) ;
+                # enregistré seulement quand le seuil change (le cycle principal enregistre le reste)
+                meta = self._kv_get(f"position_meta_{mode}", {}, mode)
+                avant = ((meta.get(mk) or {}).get("securisation") or {}).get("seuil")
+                h = self._securiser(mode, mk, held[mk], st, meta)
+                if ((meta.get(mk) or {}).get("securisation") or {}).get("seuil") != avant and not self.writes_suspended:
+                    self._kv_set(f"position_meta_{mode}", meta, mode)
                 dfs, serie = self._serie_decision(mk, df, now)
                 p = self.decider.evaluate_exit(st.info, st, df, h, df_signal=dfs)
                 if p.action != "vendre":
