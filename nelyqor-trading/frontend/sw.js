@@ -4,7 +4,7 @@
 // Version de l'application : identique dans index.html (app.css, app.js) et dans les imports de app.js (test dédié).
 const VERSION = "20261212-30";
 const CACHE = `nelyqor-shell-${VERSION}`;
-const SHELL = ["./", "index.html", "app.css", "app.js", "vue.js", "ui.js", "icons.js", "sig.js", "passkey.js", "demo.js", "position.js", "direct.js", "courbe.js", "bilan.js", "manifest.webmanifest",
+const SHELL = ["./", "index.html", "app.css", "app.js", "vue.js", "ui.js", "icons.js", "sig.js", "passkey.js", "demo.js", "position.js", "direct.js", "courbe.js", "bilan.js", "demo_bilan.json", "manifest.webmanifest",
   "icons/icon-180.png", "icons/icon-192.png"];
 const NEVER = ["/api/", "/meta/"];
 self.addEventListener("install", (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())));

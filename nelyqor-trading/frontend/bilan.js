@@ -8,6 +8,8 @@ const C = { bg: "#050b18", card: "#0b1830", ligne: "rgba(110,170,255,.18)", text
 // ------------------------------------------------------------------ formats
 export const fEur = (v, signe = true) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? "—"
   : (signe && Number(v) > 0 ? "+" : "") + Number(v).toLocaleString("fr-FR", { style: "currency", currency: "EUR" }));
+export const fPrix = (v) => (v === null || v === undefined || v === "" || !isFinite(Number(v)) ? "—"
+  : Number(Number(v).toPrecision(6)).toLocaleString("fr-FR", { maximumFractionDigits: 10 }) + " €");
 export const fPct = (v) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? "—"
   : (Number(v) > 0 ? "+" : "") + (Number(v) * 100).toLocaleString("fr-FR", { maximumFractionDigits: 2 }) + " %");
 export const heure = (ms) => (ms ? new Date(ms).toLocaleTimeString("fr-FR", { timeZone: "Europe/Paris", hour: "2-digit", minute: "2-digit" }) : "—");
@@ -50,13 +52,13 @@ export function htmlBilan(r, liste, h) {
     <p class="mute">${esc(an.avertissement || "")}</p></div>
   <div class="card"><div class="card-t">${ICON.swap}<span class="grow">Opérations (${ops.length})</span></div>
     ${ops.length ? ops.map((o, i) => `<details class="bq-op"><summary><span><b>${esc(o.marche)}</b> · ${esc(o.strategie)}<br><span class="mute">${esc(heure(o.heure_achat_ms))} → ${o.cloturee ? esc(heure(o.heure_vente_ms)) : "ouverte"}</span></span><b class="${cl(o.resultat_net_eur)}">${o.cloturee ? esc(fEur(o.resultat_net_eur)) : esc(fEur(o.valeur_actuelle_eur, false))}</b></summary>
-      ${ligne("Détection / achat", `${esc(heure(o.heure_detection_ms))} / ${esc(heure(o.heure_achat_ms))}`)}${ligne("Prix d'achat · montant", `${esc(o.prix_achat ?? "—")} € · ${esc(fEur(o.montant_investi_eur, false))}`)}
+      ${ligne("Détection / achat", `${esc(heure(o.heure_detection_ms))} / ${esc(heure(o.heure_achat_ms))}`)}${ligne("Prix d'achat · montant", `${esc(fPrix(o.prix_achat))} · ${esc(fEur(o.montant_investi_eur, false))}`)}
       ${ligne("Objectif initial (statistique, net)", esc(o.objectif_initial_net == null ? "non enregistré" : fPct(o.objectif_initial_net)))}
       ${ligne("Hausse maximale / baisse maximale", o.suivi_enregistre ? `${esc(fPct(o.hausse_max_brute))} / ${esc(fPct(o.baisse_max))}` : "non enregistrées (suivi antérieur au patch 30)")}
       ${o.cloturee ? ligne("Vente", `${esc(heure(o.heure_vente_ms))} à ${esc(o.prix_vente ?? "—")} €`) + ligne("Résultat net · rendement", `<span class="${cl(o.resultat_net_eur)}">${esc(fEur(o.resultat_net_eur))} · ${esc(fPct(o.rendement_net))}</span>`) + ligne("Rendu depuis le sommet", o.abandonne_eur == null ? "—" : esc(fEur(o.abandonne_eur, false))) + ligne("Durée", `${esc(Math.round(o.duree_min || 0))} min`) : ""}
       ${ligne("Frais", esc(fEur(o.frais_eur, false)))}
       ${o.raison_achat ? `<p class="mute">Achat : ${esc(o.raison_achat.join(" ; "))}</p>` : ""}${o.motif_vente ? `<p class="mute">Vente : ${esc(o.motif_vente)}</p>` : ""}
-      ${(o.protection || []).length ? `<p class="mute">Protection : ${o.protection.map((p) => `${esc(heure(p.ts))} ${esc(Number(p.seuil).toPrecision(6))} €`).join(" → ")}</p>` : ""}
+      ${(o.protection || []).length ? `<p class="mute">Protection : ${o.protection.map((p) => `${esc(heure(p.ts))} ${esc(fPrix(p.seuil))}`).join(" → ")}</p>` : ""}
       <button class="btn ghost" data-bq-graph="${i}">${ICON.markets} Graphique de la transaction</button><div class="bq-g" id="bq-g-${i}"></div></details>`).join("")
     : `<p class="mute">Aucune opération ce jour-là.</p>`}</div>
   ${d ? `<div class="card" id="bq-dossier" ${r.ouvert ? "" : "hidden"}><div class="card-t">${ICON.robot}<span class="grow">Dossier vidéo TikTok · 60 s · 9:16</span></div>
@@ -198,6 +200,10 @@ export async function toileOperation(o, k, courbeDe) {
   if (!cd) return null;
   const marge = Math.max(30 * 60e3, (t1 - t0) * 0.5);
   const pts = cd.points.filter((p) => p[0] >= t0 - marge && p[0] <= t1 + marge);
+  if (pts.length < 2) return null;
+  // cohérence : la courbe doit contenir les prix de l'opération (sinon autre échelle ou données démo) — rien d'inventé
+  const ys = pts.map((p) => p[1]), lo = Math.min(...ys), hi = Math.max(...ys), pa = Number(o.prix_achat);
+  if (!(pa >= lo * 0.9 && pa <= hi * 1.1)) return null;
   const [c, x] = toile(1080, 1080);
   titre(x, `${o.marche} · ${k === "meilleure" ? "meilleure opération" : k === "pire" ? "pire opération" : k === "abandon" ? "écart au sommet" : "opération"}`, `${cd.resolution_libelle || ""} · Bitvavo`, 1080);
   ligneCourbe(x, pts, { x: 60, y: 230, w: 960, h: 680 }, C.cyan, [

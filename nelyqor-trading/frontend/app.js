@@ -1350,7 +1350,10 @@ const views = {
     const g = d.graphique || {}, o = d.ouverture || null, od = (o && o.details) || {};
     const cur = (ui.posDirect && ui.posDirect.prix) || g.prix || pxOf(ui.mkCache, m), avg = Number(det.cout_moyen_eur || 0), qte = Number(det.quantite || 0);
     const actif = !!(row && row.statut === "actif");
-    const stopPx = actif ? Number(row.declencheur) : Number((d.meta || {}).stop || od.stop || 0);
+    const stopBase = actif ? Number(row.declencheur) : Number((d.meta || {}).stop || od.stop || 0);
+    // PATCH 30 : stop appliqué par le moteur = max(stop initial, seuil de sécurisation) — jamais abaissé
+    const sgS = (d.securisation || {}), seuilSg = sgS.reglage === "simulation" && sgS.active ? Number(sgS.stop_securise || sgS.seuil || 0) : 0;
+    const stopPx = Math.max(stopBase || 0, seuilSg || 0) || 0;
     // PATCH 19 : l'objectif statistique est un rendement NET (frais, écart, glissement déduits). Avant la formule 2,
     // le prix enregistré valait dernier × (1 + net) : il est corrigé ici du coût aller-retour enregistré À L'ACHAT
     // (sinon les frais étaient déduits deux fois). Valeur enregistrée à l'achat, jamais recalculée pendant la détention.
@@ -1422,7 +1425,7 @@ const views = {
       body = `<div class="card"><h3>Exécutions</h3>${(d.executions || []).slice().reverse().map((x) => `<div class="row"><span>${x.side === "buy" ? "Achat" : x.nature === "vente_complete" ? "Vente complète" : x.nature === "vente_partielle" ? "Vente partielle" : "Vente"} · ${paris(x.ts)}</span><span>${esc(x.amount)} × ${prixFmt(x.price)} · frais ${eur(x.fee_eur)}</span></div>`).join("") || `<p class="mute">Aucune exécution.</p>`}</div>
         <div class="card"><h3>Positions clôturées sur ${esc(m)}</h3>${(d.cloturees || []).map((x) => `<div class="row"><span>${paris(x.ouverture_ms)} → ${paris(x.cloture_ms)}</span><b class="${cls(x.resultat_eur)}">${eur(x.resultat_eur)}${x.rendement !== null ? ` (${spct(x.rendement)})` : ""}</b></div>`).join("") || `<p class="mute">Aucune position clôturée sur ce marché.</p>`}</div>`;
     }
-    ui.posNiveaux = [{ type: "entree", prix: avg, label: "Entrée" }, stopPx ? { type: "stop", prix: stopPx, label: actif ? "Stop Loss" : "Stop visé (non actif)", actif } : null,
+    ui.posNiveaux = [{ type: "entree", prix: avg, label: "Entrée" }, stopPx ? { type: "stop", prix: stopPx, label: seuilSg && seuilSg >= stopBase ? "Seuil sécurisé" : actif ? "Stop Loss" : "Stop visé (non actif)", actif } : null,
       objectif ? { type: "stat", prix: objectif, label: "Objectif stat." } : null,
       sg.pic && sg.active ? { type: "stat", prix: sg.pic, label: "Sommet" } : null, cur ? { type: "prix", prix: Number(cur), label: "" } : null].filter(Boolean);
     const scard = (k, titre, v, sous, note) => `<div class="scen ${k}"><span>${titre}</span>${v}${sous ? `<small>${sous}</small>` : ""}${note ? `<em>${note}</em>` : ""}</div>`;
@@ -1433,7 +1436,7 @@ const views = {
       <div class="ptabs">${tabs.map(([k, l]) => `<button type="button" class="${k === t ? "on" : ""}" data-ptab="${k}">${l}</button>`).join("")}</div>
       ${body}
       ${sc ? `<div class="scens">${scard("sc-fav", "Objectif statistique indicatif", sc.fav ? `<b class="${sc.fav.pct >= 0 ? "good" : "bad"}">${spct(sc.fav.pct)}</b>` : "<b>—</b>", sc.fav ? `(${sc.fav.eur >= 0 ? "+" : ""}${eur(sc.fav.eur)})` : "", sc.fav ? "75e centile des cycles passés, à l'achat ; pas un ordre" : "aucun objectif fixe")}
-        ${scard("sc-def", "Perte estimée au stop", sc.def ? `<b class="bad">${spct(sc.def.pct)}</b>` : "<b>—</b>", sc.def ? `(${eur(sc.def.eur)})` : "", sc.def ? (sc.def.actif ? "stop actuel, actif ; non garanti (glissement)" : "stop actuel, NON actif ; non garanti") : "stop inconnu")}
+        ${scard(sc.def && sc.def.pct >= 0 ? "sc-fav" : "sc-def", sc.def && sc.def.pct >= 0 ? "Gain net au seuil de sécurisation" : "Perte estimée au stop", sc.def ? `<b class="${sc.def.pct >= 0 ? "good" : "bad"}">${spct(sc.def.pct)}</b>` : "<b>—</b>", sc.def ? `(${sc.def.eur > 0 ? "+" : ""}${eur(sc.def.eur)})` : "", sc.def ? (sc.def.actif ? "stop actuel, actif ; non garanti (glissement)" : "stop actuel, NON actif ; non garanti") : "stop inconnu")}
         ${scard("sc-rat", "Rapport objectif / perte", `<b>${sc.ratio ? "1 : " + sc.ratio.toFixed(2).replace(".", ",") : "—"}</b>`, "", "indicatif ; frais de vente inclus")}</div>
         <p class="reason">Position entière (${esc(qte ? Number(qte).toLocaleString("fr-FR", { maximumFractionDigits: 8 }) : "—")} unités, coût frais d'achat inclus), comparée à l'objectif enregistré à l'achat et au stop ACTUEL. Ce rapport n'est pas le critère d'achat : l'achat exige une espérance nette positive et démontrée sur TOUS les cycles passés (espérance et t enregistrés dans l'onglet Analyse).</p>` : ""}`;
   },
