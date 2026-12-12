@@ -36,8 +36,11 @@ HISTORIQUE_MAX = 60
 
 @dataclass(frozen=True)
 class Regles:
-    methode: str = "hybride"
-    activation: float = 0.02         # gain BRUT au sommet (pic / entrée − 1) qui active la sécurisation
+    # défaut = politique RETENUE par l'étude PATCH 30 (critère pré-enregistré : meilleur rendement net moyen en
+    # calibration, données réelles Bitvavo 1 min, 24 marchés, 60 jours) — confirmée hors échantillon sur les entrées
+    # de cassure (−1,08 % contre −1,72 % pour l'ancien stop fixe) ; voir docs/PATCH30_RAPPORT.md § 4
+    methode: str = "volatilite"
+    activation: float = 0.01         # gain BRUT au sommet (pic / entrée − 1) qui active la sécurisation
     ecart_fixe: float = 0.01         # « fixe » : 1 % sous le sommet
     part_gardee: float = 0.6         # « proportionnel » : 60 % du gain maximal conservés
     k_vol: float = 3.0               # « volatilite » / « hybride » : distance ≥ k × σ (bougies 5 min)
