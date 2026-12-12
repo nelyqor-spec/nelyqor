@@ -1,0 +1,4 @@
+marche;strategie;cloturee;heure_detection;heure_achat;prix_achat;montant_investi_eur;objectif_initial_net;hausse_max_brute;gain_max_net;baisse_max;heure_vente;prix_vente;motif_vente;frais_eur;resultat_net_eur;rendement_net;abandonne_eur;duree_min
+PORTAL-EUR;momentum_court;True;09:04;09:05;0,02;50,12;0,02;0,129;0,124;-0,006;13:40;0,0216;motif non enregistré (vente antérieure au journal des motifs);0,26;3,74;0,074613;2,48;275,0
+SOL-EUR;pro_cassure;True;;10:20;120,0;60,15;;0,036;0,031;-0,006;12:05;121,9;stop déclenché chez l'échange (seuil de sécurisation des gains);0,3024;0,65;0,010767;1,22;105,0
+ADA-EUR;pro_cassure;True;;14:00;0,62;49,72;;0,007;0,002;-0,006;15:10;0,601;stop déclenché chez l'échange (stop de protection);0,2442;-1,76;-0,03548;1,86;70,0

@@ -1,0 +1,100 @@
+Réalise une vidéo TikTok verticale pour « Nelyqor Trading », mon robot de trading de cryptomonnaies (Bitvavo), à partir du bilan du vendredi 11 décembre 2026.
+
+## Format
+- Vertical 9:16, 1080 × 1920, environ 60 secondes.
+- Sous-titres incrustés, gros, centrés bas.
+- Livrable : une vidéo MP4 (ou, si tu ne peux pas produire de vidéo, une page HTML animée de 60 s au même format et un fichier de sous-titres SRT).
+
+## Règles impératives
+- Simulation avec un capital fictif : aucun argent réel n'est investi ni gagné. Cette mention doit apparaître à l'écran et dans la voix off.
+- N'utilise QUE les chiffres et opérations ci-dessous. N'invente aucune transaction, aucun bénéfice, aucune justification. Si une donnée manque, ne l'affiche pas.
+- Ton naturel, dynamique, accessible au grand public, en français ; pas de jargon technique.
+- Ce n'est pas un conseil en investissement.
+
+## Données financières (capital fictif)
+- Résultat du jour : +2,62 € (+0,52 %)
+- Capital fictif : 502,62 € (début : 500,00 €)
+- Signaux détectés : 12 (3 acceptés, 9 refusés)
+- Achats / ventes : 3 / 3
+- Taux de réussite : 66,67 % (2 gagnantes, 1 perdante)
+- Frais payés : 0,81 €
+- Depuis le début de l'expérience : +2,62 € (+0,52 %)
+
+## Opérations sélectionnées
+- Meilleure : PORTAL-EUR (momentum_court) — achat 09:05 à 0,02 €, vente 13:40 à 0,0216 €, +3,74 € net (+7,46 %), sommet +12,40 %, motif : motif non enregistré (vente antérieure au journal des motifs).
+- Pire : ADA-EUR (pro_cassure) — achat 14:00 à 0,62 €, vente 15:10 à 0,601 €, −1,76 € net (−3,55 %), sommet +0,20 %, motif : stop déclenché chez l'échange (stop de protection).
+- Plus gros écart au sommet : PORTAL-EUR (momentum_court) — achat 09:05 à 0,02 €, vente 13:40 à 0,0216 €, +3,74 € net (+7,46 %), sommet +12,40 %, motif : motif non enregistré (vente antérieure au journal des motifs).
+
+## Analyse des décisions
+Bonnes décisions :
+- PORTAL-EUR : +3,74 € net (+7,46 %), stratégie momentum_court
+- SOL-EUR : +0,65 € net (+1,08 %), stratégie pro_cassure
+- PORTAL-EUR : +7,46 % encaissés sur un sommet à +12,40 % (sommet observé après coup)
+- ADA-EUR : sortie au stop, perte contenue à −1,76 €
+- 9 signaux refusés par les gardes (motif principal : espérance nette négative démontrée) ; leur issue n'est jugée qu'à horizon fixé par le suivi des refus
+Mauvaises décisions :
+- PORTAL-EUR : sommet à +12,40 %, vente à +7,46 % — 2,48 € rendus depuis le sommet (un sommet n'est jamais garanti vendable)
+- SOL-EUR : sommet à +3,10 %, vente à +1,08 % — 1,22 € rendus depuis le sommet (un sommet n'est jamais garanti vendable)
+- ADA-EUR : jamais monté au-dessus de l'équilibre, stop à −3,55 % — le stop a limité la perte à −1,76 €
+
+## Accroche (0–5 s)
+Mon robot de trading a fini la journée dans le vert. Et sa meilleure affaire, c'est PORTAL.
+
+## Découpage seconde par seconde (voix off, texte à l'écran, visuel)
+### 0–5 s · Accroche
+Voix off : « Mon robot de trading a fini la journée dans le vert. Et sa meilleure affaire, c'est PORTAL. »
+Texte à l'écran : MON ROBOT DE TRADING · JOUR DU VENDREDI 11 DÉCEMBRE 2026
+Visuel : Gros plan sur le résultat du jour (grand chiffre coloré), léger zoom.
+### 5–15 s · Activité du robot
+Voix off : « Aujourd'hui, il a repéré 12 signaux sur 4 cryptomonnaies. Il en a accepté 3 et refusé 9 ; au total 3 achats et 3 ventes. »
+Texte à l'écran : 12 signaux · 3 achats · 3 ventes
+Visuel : Compteurs animés (signaux, acceptés, refusés), fichier chiffres_cles.png.
+### 15–30 s · Meilleures opérations
+Voix off : « Sa meilleure opération : PORTAL. Achat à 09:05, revente à 13:40, pour +3,74 € net, soit +7,46 % après frais. »
+Texte à l'écran : PORTAL +3,74 € (+7,46 %)
+Visuel : Graphique de la transaction operation_PORTAL-EUR.png : point d'achat cyan, point de vente vert.
+### 30–42 s · Erreurs et points faibles
+Voix off : « Mais il a aussi fait des erreurs. Sur PORTAL, il est monté jusqu'à +12,40 %, mais il a vendu à +7,46 % : environ 2,48 € rendus depuis le sommet. Sa pire opération : ADA, −1,76 €. »
+Texte à l'écran : bénéfice insuffisamment sécurisé / mauvais signal
+Visuel : Graphique operation_PORTAL-EUR.png : sommet marqué, écart surligné en rouge.
+### 42–55 s · Bilan financier
+Voix off : « Le bilan : +2,62 € sur la journée, soit +0,52 %, frais compris. Le capital fictif passe à 502,62 €. »
+Texte à l'écran : +2,62 € · +0,52 %
+Visuel : Courbe du capital de la journée (capital_jour.png).
+### 55–60 s · Conclusion
+Voix off : « Rappel : c'est une simulation avec de l'argent fictif. Demain, on continue l'expérience pour voir si mon robot fait mieux. »
+Texte à l'écran : SIMULATION · CAPITAL FICTIF · À DEMAIN
+Visuel : Logo Nelyqor Trading, mention de simulation.
+
+## Voix off complète
+Mon robot de trading a fini la journée dans le vert. Et sa meilleure affaire, c'est PORTAL. Aujourd'hui, il a repéré 12 signaux sur 4 cryptomonnaies. Il en a accepté 3 et refusé 9 ; au total 3 achats et 3 ventes. Sa meilleure opération : PORTAL. Achat à 09:05, revente à 13:40, pour +3,74 € net, soit +7,46 % après frais. Mais il a aussi fait des erreurs. Sur PORTAL, il est monté jusqu'à +12,40 %, mais il a vendu à +7,46 % : environ 2,48 € rendus depuis le sommet. Sa pire opération : ADA, −1,76 €. Le bilan : +2,62 € sur la journée, soit +0,52 %, frais compris. Le capital fictif passe à 502,62 €. Rappel : c'est une simulation avec de l'argent fictif. Demain, on continue l'expérience pour voir si mon robot fait mieux.
+
+## Graphiques fournis (dossier exporté)
+- capital_jour.png : courbe du capital fictif de la journée
+- chiffres_cles.png : carte des chiffres clés
+- operations.png : résultat net de chaque opération clôturée (barres)
+- operation_PORTAL-EUR.png : prix de PORTAL-EUR avec achat et vente marqués
+- operation_ADA-EUR.png : prix de ADA-EUR avec achat et vente marqués
+Si les fichiers ne sont pas joints, recrée ces graphiques à partir des données ci-dessus uniquement.
+
+## Style graphique
+Fond sombre bleu nuit (#050B18, cartes #0B1830), accents bleu cyan (#22D3EE) pour les éléments principaux, vert (#34D399) pour les gains, rouge (#FB7185) pour les pertes, police sans empattement grasse et lisible, chiffres très grands, graphiques épurés au style de l'application Nelyqor. Aucun logo d'une marque tierce.
+
+## Instructions de montage
+- Rythme rapide : un changement de plan toutes les 2 à 4 secondes, coupes nettes.
+- Sous-titres mot à mot synchronisés sur la voix off ; chiffres clés en très grand.
+- Gains en vert, pertes en rouge, éléments principaux en bleu cyan.
+- Musique d'ambiance électronique discrète, volume bas sous la voix.
+- Mention « Simulation · capital fictif » visible en permanence en haut de l'écran.
+- Ne jamais afficher de chiffre absent de ce dossier.
+
+## Conclusion (55–60 s)
+Rappel : c'est une simulation avec de l'argent fictif. Demain, on continue l'expérience pour voir si mon robot fait mieux.
+
+## Description TikTok
+Jour du vendredi 11 décembre 2026 : mon robot de trading crypto termine à +2,62 € (+0,52 %). 3 achats, 3 ventes, bonnes et mauvaises décisions expliquées. Simulation avec un capital fictif : aucun argent réel n'est investi ni gagné. Pas un conseil en investissement. #crypto #trading #robottrading #bitcoin #intelligenceartificielle #bourse #investissement #simulation #nelyqor
+
+## Hashtags
+#crypto #trading #robottrading #bitcoin #intelligenceartificielle #bourse #investissement #simulation #nelyqor
+
+Données : bilan final Nelyqor Trading, journée Europe/Paris 2026-12-11, généré à 06:00 (heure de Paris).

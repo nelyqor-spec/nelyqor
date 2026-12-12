@@ -46,7 +46,7 @@ KV_FILTRES = ("positions_ouvertures",)
 # jamais touchées (vérifié par les tests) : connaissances, marché, sécurité, réglages
 TABLES_CONSERVEES = ("markets", "candles", "book_snapshots", "predictions", "experiments", "model_registry",
                      "incidents", "audit", "control_commands", "notifications", "holdout_views", "external_items",
-                     "opportunites", "apprentissage")
+                     "opportunites", "apprentissage", "bilans_quotidiens")
 
 
 CLE_ANCIENNES = "performances_avant_depart"

@@ -88,7 +88,7 @@ def test_migration_d_une_base_existante_du_serveur(tmp_path):
     c.commit()
     c.close()
     db = Database(chemin)
-    assert db.one("PRAGMA user_version")[0] == len(MIGRATIONS) == 4
+    assert db.one("PRAGMA user_version")[0] == len(MIGRATIONS) == 5  # PATCH 30 : table bilans_quotidiens
     assert db.one("SELECT COUNT(*) n FROM opportunites")["n"] == 1
     ad, so, an = _observateurs(db)                           # aucun état antérieur : départ propre, sans erreur
     assert ad.portefeuilles["100"].especes == 100.0 and not ad.apprentissage.resultats

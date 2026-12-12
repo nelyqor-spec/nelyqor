@@ -1194,7 +1194,29 @@ def create_app(settings: Settings | None = None, auth: AuthManager | None = None
                 "protection": (database.kv_get(f"protections_{mode}", {}) or {}).get(market),
                 "meta": (database.kv_get(f"position_meta_{mode}", {}) or {}).get(market),
                 "stops": stops[-30:], "executions": fills[-100:], "cloturees": _cloturees(database, mode, market)[-30:][::-1],
-                "frais_taux": _frais_simulation()}
+                "frais_taux": _frais_simulation(),
+                "securisation": _securisation_position(database, mode, market, ouv[-1] if ouv else None)}
+
+    # ------------------------------------------------------------ PATCH 30 : bilans quotidiens et dossier vidéo
+    @app.get("/api/bilans")
+    def bilans_liste(_: Any = Depends(require_session)) -> dict[str, Any]:
+        """Historique des bilans quotidiens FINAUX (tous conservés) + bilan provisoire de la journée en cours."""
+        rows = database.q("SELECT jour, statut, ts, resume FROM bilans_quotidiens WHERE mode='simulation' "
+                          "ORDER BY jour DESC LIMIT 400")
+        prov = database.kv_get("bilan_quotidien_provisoire_simulation")
+        return {"provisoire": _resume_bilan_api(prov) if prov else None,
+                "finaux": [{**json.loads(r["resume"] or "{}"), "jour": r["jour"], "statut": r["statut"],
+                            "genere_ms": r["ts"]} for r in rows],
+                "depuis": database.kv_get("bilan_quotidien_depuis"), "capital": "FICTIF (simulation)"}
+
+    @app.get("/api/bilans/{jour}")
+    def bilan_jour(jour: str, _: Any = Depends(require_session)) -> dict[str, Any]:
+        """Bilan d'une journée (final, ou provisoire pour la journée en cours) et son dossier vidéo, régénéré à la demande
+        à partir du bilan enregistré (jamais à partir de données reconstituées)."""
+        from ..bilan import video as V
+        b = _bilan(database, jour)
+        exp = V.export(b)
+        return {"bilan": V.nettoyer(b), "dossier_video": exp["dossier"], "fichiers": exp["fichiers"]}
 
     # ------------------------------------------------------------ PATCH 17 : diagnostic intégré
     @app.get("/api/diagnostic")
@@ -1645,6 +1667,63 @@ def _natures(database: Any) -> dict[str, str]:
             out[f["id"]] = "ouverture" if avant <= D("1e-12") else "renfort"
         else:
             out[f["id"]] = "vente_complete" if apres <= D("1e-12") else "vente_partielle"
+    return out
+
+
+def _bilan(database: Any, jour: str) -> dict[str, Any]:
+    if not re.fullmatch(r"20\d\d-\d\d-\d\d", jour):
+        raise HTTPException(400, "date invalide (AAAA-MM-JJ)")
+    r = database.one("SELECT contenu FROM bilans_quotidiens WHERE jour=? AND mode='simulation'", (jour,))
+    if r is not None:
+        return dict(json.loads(r["contenu"]))
+    prov = database.kv_get("bilan_quotidien_provisoire_simulation")
+    if prov and prov.get("jour") == jour:
+        return dict(prov)
+    raise HTTPException(404, "aucun bilan enregistré pour cette journée (aucun bilan n'est reconstitué après coup)")
+
+
+def _resume_bilan_api(b: dict[str, Any]) -> dict[str, Any]:
+    f, a = b.get("finances") or {}, b.get("activite") or {}
+    return {"jour": b.get("jour"), "statut": b.get("statut"), "genere_ms": b.get("genere_ms"),
+            "performance_eur": f.get("performance_eur"), "performance_pct": f.get("performance_pct"),
+            "capital_fin_eur": f.get("capital_fin_eur"), "achats": a.get("achats"), "ventes": a.get("ventes"),
+            "operations": len(b.get("operations") or [])}
+
+
+def _securisation_position(database: Any, mode: str, market: str, ouverture: dict[str, Any] | None) -> dict[str, Any]:
+    """PATCH 30 — champs de la fiche : sécurisation des gains (enregistrée par le moteur) et objectif statistique
+    ramené au PRIX MOYEN D'ACHAT RÉEL (avant : ramené à la dernière clôture connue au moment de la décision, qui pouvait
+    être bien sous le prix d'exécution après une hausse rapide : objectif affiché SOUS le prix d'entrée)."""
+    from ..execution import securisation as SG
+    md = (database.kv_get(f"position_meta_{mode}", {}) or {}).get(market) or {}
+    frais = float(_frais_simulation() or 0.0025)
+    r = SG.Regles(frais=frais)
+    cout = float(md.get("cout_unitaire") or 0) or None
+    prot = (database.kv_get(f"protections_{mode}", {}) or {}).get(market) or {}
+    direct = (database.kv_get("prix_direct", {}) or {}).get(market) or {}
+    prix = None
+    for k in ("bid", "prix", "dernier"):
+        try:
+            prix = float(direct.get(k)) if isinstance(direct, dict) and direct.get(k) else prix
+        except (TypeError, ValueError):
+            pass
+        if prix:
+            break
+    actif = float(prot["declencheur"]) if prot.get("protege") and prot.get("declencheur") else None
+    out = SG.resume(md.get("securisation"), prix, cout, r, stop_actif=actif) if cout else \
+        {"disponible": False, "note": "coût moyen pas encore enregistré par le moteur (premier cycle après la mise à jour)"}
+    out["reglage"] = os.environ.get("NELYQOR_SECURISATION_GAINS", "simulation")
+    out["stop_initial"] = md.get("stop_initial") or md.get("stop")
+    out["stop_securise"] = md.get("stop_securise")
+    obj = (((ouverture or {}).get("details") or {}).get("objectifs") or {})
+    q = obj.get("favorable")
+    if cout and isinstance(q, (int, float)):
+        out["objectif_initial"] = {"net": q, "prix": cout * (1 + q) / (1 - frais),
+                                   "positif": q > 0,
+                                   "note": ("75e centile des cycles passés, NET de frais, appliqué au prix moyen d'achat "
+                                            "réel ; pas un ordre" if q > 0 else
+                                            "les cycles passés de cette stratégie ne donnaient pas de gain net au 75e "
+                                            "centile : aucun objectif positif (achat d'exploration ou expérimental)")}
     return out
 
 

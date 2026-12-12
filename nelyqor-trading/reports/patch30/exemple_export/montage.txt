@@ -1,0 +1,25 @@
+0–5 s · Accroche
+  Texte : MON ROBOT DE TRADING · JOUR DU VENDREDI 11 DÉCEMBRE 2026
+  Visuel : Gros plan sur le résultat du jour (grand chiffre coloré), léger zoom.
+5–15 s · Activité du robot
+  Texte : 12 signaux · 3 achats · 3 ventes
+  Visuel : Compteurs animés (signaux, acceptés, refusés), fichier chiffres_cles.png.
+15–30 s · Meilleures opérations
+  Texte : PORTAL +3,74 € (+7,46 %)
+  Visuel : Graphique de la transaction operation_PORTAL-EUR.png : point d'achat cyan, point de vente vert.
+30–42 s · Erreurs et points faibles
+  Texte : bénéfice insuffisamment sécurisé / mauvais signal
+  Visuel : Graphique operation_PORTAL-EUR.png : sommet marqué, écart surligné en rouge.
+42–55 s · Bilan financier
+  Texte : +2,62 € · +0,52 %
+  Visuel : Courbe du capital de la journée (capital_jour.png).
+55–60 s · Conclusion
+  Texte : SIMULATION · CAPITAL FICTIF · À DEMAIN
+  Visuel : Logo Nelyqor Trading, mention de simulation.
+
+Rythme rapide : un changement de plan toutes les 2 à 4 secondes, coupes nettes.
+Sous-titres mot à mot synchronisés sur la voix off ; chiffres clés en très grand.
+Gains en vert, pertes en rouge, éléments principaux en bleu cyan.
+Musique d'ambiance électronique discrète, volume bas sous la voix.
+Mention « Simulation · capital fictif » visible en permanence en haut de l'écran.
+Ne jamais afficher de chiffre absent de ce dossier.

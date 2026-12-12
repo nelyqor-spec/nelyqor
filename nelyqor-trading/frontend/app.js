@@ -1,14 +1,15 @@
 // Nelyqor Trading — PWA de contrôle. Aucune clé d'échange ici : uniquement l'API authentifiée du serveur.
 // Refonte graphique : présentation seulement. Les calculs, commandes, signatures et protections sont inchangés.
-import { DEMO } from "./demo.js?v=20261209-29";
-import { ICON, LOGO } from "./icons.js?v=20261209-29";
-import { signCommand } from "./sig.js?v=20261209-29";
-import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261209-29";
-import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261209-29";
-import { DUREE_PERIODE, PERIODES_COURBE, courbe as courbePrix, fenetre, fusionBougies, fusionTransactions } from "./courbe.js?v=20261209-29";
-import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios, objectifPrix } from "./position.js?v=20261209-29";
-import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261209-29";
-import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261209-29";
+import { DEMO } from "./demo.js?v=20261212-30";
+import { ICON, LOGO } from "./icons.js?v=20261212-30";
+import { signCommand } from "./sig.js?v=20261212-30";
+import { autoriser, creer, faceIdDisponible, sha256hex } from "./passkey.js?v=20261212-30";
+import { fluxDirect, fusionnerBougies } from "./direct.js?v=20261212-30";
+import { DUREE_PERIODE, PERIODES_COURBE, courbe as courbePrix, fenetre, fusionBougies, fusionTransactions } from "./courbe.js?v=20261212-30";
+import { PERIODES_G, PERIODE_DEFAUT, UNITES, chandeliers, decimales, fusionDirect, mme, nbBougies, nomStrategie, periodePossible, prixFmt, rsiDernier, scenarios, objectifPrix } from "./position.js?v=20261212-30";
+import { COULEURS_PF, IMPACT, IMPORTANCE, MAJORS_N, PERIODES, PERIODES_PF, badgeColor, cheminMonotone, pfGeom, baseOf, courbeGeom, filterMarkets, filterNews, linePoints, relTime, safeHttps, toggleFavori } from "./ui.js?v=20261212-30";
+import { copier, exporter, fEur, fPct, htmlBilan, partager, toileOperation } from "./bilan.js?v=20261212-30";
+import { HELP, RISK_CUT, alertsFrom, causeDonnees, modeInfo, pnlCoherence, positionRows, riskSummary } from "./vue.js?v=20261212-30";
 
 const $ = (s) => document.querySelector(s);
 const esc = (v) => String(v ?? "—").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -1225,6 +1226,19 @@ function bindInvTous() {
 
 // ---------------------------------------------------------------- vues
 const views = {
+  // PATCH 30 — bilan quotidien (Europe/Paris), dossier vidéo TikTok, copie pour Claude et export
+  async bilan() {
+    const liste = await api("/api/bilans");
+    const jours = [...(liste.provisoire ? [liste.provisoire.jour] : []), ...(liste.finaux || []).map((x) => x.jour)];
+    if (!jours.length) {
+      return `<div class="pos-top"><button class="icon-btn" data-goto="accueil" aria-label="Retour">${ICON.back}</button><h1>Bilan du jour</h1><span></span></div>
+      <div class="card"><p class="mute">Le moteur n'a pas encore publié de bilan (premier calcul quelques minutes après la mise à jour, puis toutes les 5 min). Aucun bilan n'est reconstitué pour les journées antérieures.</p></div>`;
+    }
+    if (!ui.bqJour || !jours.includes(ui.bqJour)) ui.bqJour = jours[0];
+    const r = await api(`/api/bilans/${encodeURIComponent(ui.bqJour)}`);
+    ui.bq = r;
+    return htmlBilan({ ...r, ouvert: !!ui.bqOuvert }, liste, { esc, ICON });
+  },
   // PATCH 21 — surveillance des baleines : gros ordres exécutés et murs du carnet, données PUBLIQUES de Bitvavo publiées
   // par le moteur ; aucune identité, aucune estimation inventée. Le filtre expérimental n'agit qu'en simulation.
   async baleines() {
@@ -1340,7 +1354,10 @@ const views = {
     // PATCH 19 : l'objectif statistique est un rendement NET (frais, écart, glissement déduits). Avant la formule 2,
     // le prix enregistré valait dernier × (1 + net) : il est corrigé ici du coût aller-retour enregistré À L'ACHAT
     // (sinon les frais étaient déduits deux fois). Valeur enregistrée à l'achat, jamais recalculée pendant la détention.
-    const objectif = objectifPrix(od);
+    // PATCH 30 : objectif ramené au PRIX MOYEN D'ACHAT RÉEL (avant : à la dernière clôture connue lors de la décision,
+    // parfois sous le prix d'exécution après une hausse rapide -> objectif affiché sous l'entrée, cas PORTAL-EUR)
+    const sg = d.securisation || {};
+    const objectif = sg.objectif_initial ? (sg.objectif_initial.positif ? sg.objectif_initial.prix : null) : objectifPrix(od);
     const sc = scenarios({ qte, cout: det.cout_eur || (qte && avg ? qte * avg : null), frais: d.frais_taux, stop: stopPx, stopActif: actif, tp: null, objectif });
     const lat = cur && avg ? cur / avg - 1 : null, latEur = cur && qte ? qte * cur - Number(det.cout_eur || 0) : null;
     const tabs = [["graphique", "Graphique"], ["details", "Détails"], ["analyse", "Analyse"], ["historique", "Historique"]];
@@ -1358,13 +1375,21 @@ const views = {
       ui.posCourbe = cd;
       if (!cd.disponible) attendreGraphique(m, u, "position");
       body = `${htmlCourbe("p", cd, u, true)}
-        <p class="reason">Ligne bleue : prix moyen d'entrée. Rouge : stop ${actif ? "ACTIF chez l'échange" : "visé, NON actif"}. ${objectif ? "Vert : objectif STATISTIQUE (pas un ordre)." : ""} Aucun Take Profit fixe : sortie dynamique.</p>`;
+        <p class="reason">Ligne bleue : prix moyen d'entrée. Rouge : stop ${actif ? "ACTIF chez l'échange" : "visé, NON actif"}${sg.seuil ? " (relevé par la sécurisation des gains, jamais abaissé)" : " (protection contre les pertes)"}. ${objectif ? "Vert : objectif STATISTIQUE (pas un ordre)." : ""} Aucun Take Profit fixe : l'objectif active la sécurisation progressive. Un stop est un niveau de déclenchement, pas un prix d'exécution garanti.</p>`;
     } else if (t === "details") {
       body = `<div class="card dl">
         ${ln(ICON.markets, "Prix d'entrée (moyen)", prixFmt(avg))}${ln(ICON.coins, "Prix actuel", prixFmt(cur))}
         ${ln(ICON.target, "Sortie prévue (Take Profit)", "aucune · sortie dynamique")}
         ${objectif ? ln(ICON.target, "Objectif statistique indicatif (à l'achat, non actif)", prixFmt(objectif)) : ""}
-        ${ln(ICON.shield, `Sortie de sécurité (Stop Loss)`, stopPx ? `${prixFmt(stopPx)} ${actif ? "· actif" : "· NON actif"}` : "—")}
+        ${sg.objectif_initial && !sg.objectif_initial.positif ? ln(ICON.target, "Objectif initial", `<span class="mute">${esc(sg.objectif_initial.note)}</span>`) : ""}
+        ${ln(ICON.shield, "Stop Loss initial (protection contre les pertes)", sg.stop_initial ? prixFmt(Number(sg.stop_initial)) : "—")}
+        ${ln(ICON.shield, `Stop actuellement actif`, stopPx ? `${prixFmt(stopPx)} ${actif ? "· actif chez l'échange" : "· NON actif"}` : "—")}
+        ${ln(ICON.shield, "Seuil dynamique de protection des gains", sg.seuil ? `${prixFmt(sg.seuil)}${sg.reglage === "simulation" ? "" : " · observation (stop non relevé)"}` : sg.disponible ? `pas encore activé (dès ${spct(sg.activation)} au sommet)` : "—")}
+        ${ln(ICON.markets, "Prix maximal atteint depuis l'achat", sg.pic ? `${prixFmt(sg.pic)} · ${paris(sg.pic_ms)}` : "—")}
+        ${ln(ICON.scale, "Bénéfice maximal atteint (net de frais)", sg.gain_max_net != null ? `<span class="${cls(sg.gain_max_net)}">${spct(sg.gain_max_net)}</span> (brut ${spct(sg.gain_max_brut)})` : "—")}
+        ${ln(ICON.scale, "Bénéfice actuel (net de frais)", sg.gain_actuel_net != null ? `<span class="${cls(sg.gain_actuel_net)}">${spct(sg.gain_actuel_net)}</span>` : "—")}
+        ${ln(ICON.shield, "Bénéfice théoriquement protégé", sg.gain_protege_net != null ? `<span class="${cls(sg.gain_protege_net)}">${spct(sg.gain_protege_net)}</span> · ${esc(sg.type_protection)}` : "—")}
+        ${ln(ICON.alert, "Bénéfice abandonné depuis le sommet", sg.abandonne_depuis_sommet != null ? spct(-sg.abandonne_depuis_sommet) : "—")}
         ${ln(ICON.wallet, "Montant engagé (frais inclus)", eur(det.cout_eur))}${ln(ICON.layers, "Quantité", det.quantite ? Number(det.quantite).toLocaleString("fr-FR", { maximumFractionDigits: 8 }) : "—")}
         ${ln(ICON.scale, "Gain / perte latent", latEur !== null ? `<span class="${cls(latEur)}">${eur(latEur)} (${spct(lat)})</span>` : "—")}
         ${ln(ICON.coins, "Frais estimés (vente)", cur && qte ? "≈ " + eur(qte * cur * Number(d.frais_taux || 0)) : "—")}
@@ -1388,7 +1413,8 @@ const views = {
           ${od.taille_reduite ? ln("", "Taille réduite (incertitude)", `${Math.round(od.taille_reduite * 100)} %`) : ""}${ln("", "Gestion du risque", esc(od.profil === "automatique" ? "automatique" : (od.profil ?? "—")))}</div>
         <div class="card"><h3>Conditions de vente</h3><ul class="why"><li>Stop : cours ≤ ${stopPx ? prixFmt(stopPx) : "—"} (${actif ? "ordre actif chez l'échange" : "surveillé par le moteur, ordre NON actif"}).</li>
           <li>Invalidation de la thèse : signal de sortie de la stratégie ${esc(o.strategie)} (après 3 bougies 1 h minimum).</li>
-          <li>Durée maximale : ${sortie.max_bougies_1h ? `${esc(sortie.max_bougies_1h)} h` : "selon la stratégie"}.</li><li>Pas de Take Profit fixe.</li></ul></div>`
+          <li>Durée maximale : ${sortie.max_bougies_1h ? `${esc(sortie.max_bougies_1h)} h` : "selon la stratégie"}.</li><li>Pas de Take Profit fixe.</li>
+          <li>Sécurisation des gains (PATCH 30) : dès ${spct(sg.activation ?? 0.02)} au sommet, le stop suit le plus haut (paliers, distance adaptée à la volatilité, frais couverts) et n'est jamais abaissé.</li></ul></div>`
         : `<div class="card"><p class="mute">Décision d'achat non enregistrée pour cette position (ouverte avant le patch 9) : aucune explication n'est reconstituée.</p></div>`;
       body += mcCarte(m, (o && o.strategie) || (row && row.strategie) || "defaut");
       body += `<div class="card"><h3>Changements de protection</h3>${(d.stops || []).length ? d.stops.slice().reverse().map((x) => `<div class="row"><span class="mute">${paris(x.ts)}</span><span>${esc(x.type)} ${x.declencheur ? prixFmt(x.declencheur) : ""} · ${esc(x.statut)}</span></div>`).join("") : `<p class="mute">Aucun ordre de protection enregistré${actif ? "" : " : " + esc((row && row.raison) || "")}.</p>`}</div>`;
@@ -1397,10 +1423,11 @@ const views = {
         <div class="card"><h3>Positions clôturées sur ${esc(m)}</h3>${(d.cloturees || []).map((x) => `<div class="row"><span>${paris(x.ouverture_ms)} → ${paris(x.cloture_ms)}</span><b class="${cls(x.resultat_eur)}">${eur(x.resultat_eur)}${x.rendement !== null ? ` (${spct(x.rendement)})` : ""}</b></div>`).join("") || `<p class="mute">Aucune position clôturée sur ce marché.</p>`}</div>`;
     }
     ui.posNiveaux = [{ type: "entree", prix: avg, label: "Entrée" }, stopPx ? { type: "stop", prix: stopPx, label: actif ? "Stop Loss" : "Stop visé (non actif)", actif } : null,
-      objectif ? { type: "stat", prix: objectif, label: "Objectif stat." } : null, cur ? { type: "prix", prix: Number(cur), label: "" } : null].filter(Boolean);
+      objectif ? { type: "stat", prix: objectif, label: "Objectif stat." } : null,
+      sg.pic && sg.active ? { type: "stat", prix: sg.pic, label: "Sommet" } : null, cur ? { type: "prix", prix: Number(cur), label: "" } : null].filter(Boolean);
     const scard = (k, titre, v, sous, note) => `<div class="scen ${k}"><span>${titre}</span>${v}${sous ? `<small>${sous}</small>` : ""}${note ? `<em>${note}</em>` : ""}</div>`;
     return `<div class="pos-top"><button class="icon-btn" id="pos-back" aria-label="Retour">${ICON.back}</button><h1>Détail de la position</h1><span></span></div>
-      <div class="pos-hero">${coin(m)}<div><b>${esc(m)}</b><span class="mute">${ICON.markets} ${esc(nomStrategie((o && o.strategie) || (row && row.strategie)))} · ${actif ? `<span class="good">${ICON.shield} Position protégée</span>` : `<span class="bad">${ICON.alert} NON protégée</span>`}</span></div></div>
+      <div class="pos-hero">${coin(m)}<div><b>${esc(m)}</b><span class="mute">${ICON.markets} ${esc(nomStrategie((o && o.strategie) || (row && row.strategie)))} · ${actif ? (sg.type_protection === "sécurisation des gains" ? `<span class="good">${ICON.shield} Gains sécurisés (${spct(sg.gain_protege_net)} au déclenchement)</span>` : `<span class="good">${ICON.shield} Protégée contre les pertes</span> <span class="mute">· gains pas encore sécurisés</span>`) : `<span class="bad">${ICON.alert} NON protégée</span>`}</span></div></div>
       <div class="pos-price"><b id="pos-prix">${prixFmt(cur)}</b>${lat !== null ? `<span class="pill ${lat >= 0 ? "ok" : "inc"}">${spct(lat)}</span>` : ""}</div>
       ${!actif && row ? `<p class="reason bad">⚠ NON PROTÉGÉE : ${esc(row.raison || "raison non publiée")}</p>` : ""}
       <div class="ptabs">${tabs.map(([k, l]) => `<button type="button" class="${k === t ? "on" : ""}" data-ptab="${k}">${l}</button>`).join("")}</div>
@@ -1414,11 +1441,12 @@ const views = {
     // PATCH 14 (accueil) : /api/portefeuilles fournit AUSSI le portefeuille principal complet (aucune requête en double)
     // /api/portfolio (positions, protections, alertes, bénéfice) + /api/portefeuilles (vue des trois portefeuilles) :
     // autant de requêtes qu'avant (la courbe du principal est incluse dans /api/portefeuilles), aucune en double
-    const [st, pf, rp, mk, inc] = await Promise.all([api("/api/status"), api("/api/portfolio"),
+    const [st, pf, rp, mk, inc, bq] = await Promise.all([api("/api/status"), api("/api/portfolio"),
       // PATCH 17 (P0) : une vue secondaire en échec n'empêche plus l'affichage de l'accueil (valeurs du portefeuille
       // principal reprises de /api/portfolio ; courbe absente, signalée)
       avecDelai(api(`/api/portefeuilles?periode=${encodeURIComponent(periodePf())}`), 3000, { portefeuilles: [], indisponible: true }),
-      api("/api/markets").catch(() => ({})), api("/api/incidents").catch(() => ({})), noms()]);
+      api("/api/markets").catch(() => ({})), api("/api/incidents").catch(() => ({})),
+      avecDelai(api("/api/bilans"), 1500, null), noms()]);   // PATCH 30 : carte du bilan (jamais bloquante)
     lastStatus = st; banner(st); ui.mkCache = mk;
     ui.held = positionRows(pf).map((r) => r.marche);
     const reel = modeInfo(st).kind === "real";
@@ -1427,6 +1455,7 @@ const views = {
     return `${pageHead(`<span class="logo">${LOGO}</span>`, "Nelyqor", "Tableau de bord", `${statePill(st.etat)}<a class="icon-btn" href="#alerts" aria-label="Alertes">${ICON.bell}${nAl ? `<span class="dot"></span>` : ""}</a>`)}
     ${alertsCard(st, pf, inc)}
     ${portefeuillePrincipal(pp, pf, reel)}
+    ${carteBilan(bq)}
     ${rp.indisponible ? `<p class="reason" id="pf-indispo">Courbe du portefeuille momentanément indisponible : nouvel essai à la prochaine actualisation.</p>` : ""}
     <div class="card pf-moteur"><div class="row"><span>${ICON.robot} <b>Moteur de trading</b></span><b class="${st.moteur_vivant !== false && !st.moteur_perime ? "good" : "bad"}">${st.moteur_vivant !== false && !st.moteur_perime ? "En ligne" : "Hors ligne"}</b></div>
       <p class="mute">Un seul portefeuille · ${reel ? "argent réel" : "trading réel désactivé"} · stratégies validées coopérant sur le même capital (aucun double comptage)</p></div>
@@ -1960,7 +1989,7 @@ function utilisateurOccupe() {
 }
 async function render(o = {}) {
   const gen = ++generation, t = tab;
-  const nav = t === "capital" || t === "position" || t === "portefeuilles" ? "accueil" : t === "radar" ? "ia" : t === "graphique" ? "marches" : t;
+  const nav = t === "capital" || t === "position" || t === "portefeuilles" || t === "bilan" ? "accueil" : t === "radar" ? "ia" : t === "graphique" ? "marches" : t;
   document.querySelectorAll(".tabs [data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === nav));
   const attente = o.nav ? setTimeout(() => { if (gen === generation) { dernierHtml = ""; $("#view").innerHTML = `<div class="card squelette" aria-busy="true"><span></span><span></span><span></span></div>`; window.scrollTo(0, 0); } }, 90) : null;
   rapide = !o.frais; aRelire = []; ageAffiche = 0;
@@ -2076,8 +2105,44 @@ function diagnosticHtml(d) {
     <h3>Dernières alertes</h3>${(d.dernieres_alertes || []).map((a) => `<p class="reason"><b>${esc(a.date)}</b> · ${esc(a.type)} — ${esc(a.message)}</p>`).join("") || `<p class="mute">Aucune.</p>`}`;
 }
 
+// PATCH 30 — accès rapide au bilan depuis l'accueil (la barre de navigation n'est pas surchargée)
+function carteBilan(bq) {
+  const p = bq && (bq.provisoire || (bq.finaux || [])[0]);
+  return `<button type="button" class="card bq-lien" data-goto="bilan"><div class="card-t">${ICON.scale}<span class="grow">Bilan du jour et vidéo TikTok</span>${ICON.chevron}</div>
+    ${p ? `<div class="row"><span class="mute">${esc(p.statut === "provisoire" ? "Aujourd'hui (en cours)" : p.jour)} · ${esc(p.achats ?? 0)} achats · ${esc(p.ventes ?? 0)} ventes</span><b class="${cls(p.performance_eur)}">${esc(fEur(p.performance_eur))} <span class="mute">${esc(fPct(p.performance_pct))}</span></b></div>` : `<p class="mute">Premier bilan calculé quelques minutes après la mise à jour.</p>`}</button>`;
+}
+
+function bindBilan() {
+  document.querySelectorAll("[data-bq-jour]").forEach((b) => { b.onclick = () => { ui.bqJour = b.dataset.bqJour; ui.bqOuvert = false; dernierHtml = ""; render({ frais: true }); }; });
+  const v = $("#bq-video");
+  if (v) v.onclick = () => { ui.bqOuvert = true; const d = $("#bq-dossier"); if (d) { d.hidden = false; d.scrollIntoView({ behavior: "smooth", block: "start" }); } };
+  const etat = (t) => { const e = $("#bq-etat"); if (e) e.textContent = t; };
+  const c = $("#bq-copier");
+  if (c) c.onclick = async () => {        // une seule pression ; geste utilisateur conservé (iPhone)
+    const ok = await copier(ui.bq.dossier_video.consigne_claude);
+    etat(ok ? "Consigne copiée : collez-la dans Claude pour générer la vidéo." : "Copie impossible sur cet appareil : utilisez « Exporter le dossier vidéo » (fichier consigne_claude.txt).");
+  };
+  const x = $("#bq-export");
+  if (x) x.onclick = () => run(async () => {
+    if (x.dataset.occupe) return;
+    x.dataset.occupe = "1"; etat("Préparation des fichiers et des graphiques…");
+    try {
+      const z = await exporter(ui.bq, courbeDe);
+      const res = await partager(z.blob, z.nom);
+      etat(`${z.n} fichiers (${res})${z.notes.length ? " · " + z.notes.join(" ; ") : ""}.`);
+    } finally { delete x.dataset.occupe; }
+  });
+  document.querySelectorAll("[data-bq-graph]").forEach((b) => { b.onclick = () => run(async () => {
+    const o = ui.bq.bilan.operations[Number(b.dataset.bqGraph)], zone = document.getElementById(`bq-g-${b.dataset.bqGraph}`);
+    zone.innerHTML = `<p class="mute" aria-busy="true">Chargement de la courbe…</p>`;
+    const cv = await toileOperation(o, "", courbeDe);
+    zone.innerHTML = cv ? `<img class="bq-img" alt="Courbe de ${esc(o.marche)} avec l'achat et la vente" src="${cv.toDataURL("image/png")}">` : `<p class="mute">Historique de prix couvrant cette opération indisponible (aucune courbe inventée).</p>`;
+  }); });
+}
+
 function bind() {
   bindGraphes();
+  bindBilan();
   bindInvTous();
   const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = async () => {
     if (el.dataset.occupe) return;  // PATCH 12 : pas de double pression

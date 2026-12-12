@@ -108,6 +108,15 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX idx_apprentissage_source_cle ON apprentissage(source, cle, ts);
     """,
+    # v5 — PATCH 30 : bilans quotidiens FINAUX (journée Europe/Paris), conservés sans limite ; jamais effacés par une
+    # mise à jour, une purge ou un nouveau départ (l'historique des bilans reste consultable)
+    """
+    CREATE TABLE bilans_quotidiens (
+        jour TEXT NOT NULL, mode TEXT NOT NULL, statut TEXT NOT NULL, ts INTEGER NOT NULL, version INTEGER,
+        resume TEXT NOT NULL, contenu TEXT NOT NULL, PRIMARY KEY (jour, mode)
+    );
+    CREATE INDEX idx_bilans_ts ON bilans_quotidiens(ts);
+    """,
 ]
 
 

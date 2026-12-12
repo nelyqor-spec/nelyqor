@@ -551,3 +551,20 @@ canvas, img, svg, video, table { max-width: 100%; }
 .strat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 10px; }
 .strat-c .row { font-size: 13px; }
 .strat-c .raison { font-size: 12px; opacity: .85; margin: 6px 0 0; }
+/* PATCH 30 — bilan quotidien et dossier vidéo (même identité : sombre, cyan, vert gain, rouge perte) */
+.bq-lien { display: block; width: 100%; text-align: left; color: inherit; font: inherit; cursor: pointer; }
+.bq-jours { display: flex; gap: 8px; overflow-x: auto; padding: 4px 2px 8px; scroll-snap-type: x mandatory; -webkit-overflow-scrolling: touch; }
+.bq-j { flex: 0 0 auto; scroll-snap-align: start; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 84px;
+  padding: 8px 12px; border-radius: 14px; border: 1px solid var(--line); background: var(--card-glass); color: var(--text); font: inherit; font-size: 13px; }
+.bq-j.on { border-color: var(--line-strong); box-shadow: 0 0 0 1px var(--line-strong); }
+.bq-j b { font-size: 14px; } .bq-j i { font-style: normal; font-size: 11px; color: var(--accent); }
+.bq-perf { font-size: 40px; font-weight: 800; letter-spacing: -.02em; line-height: 1.1; margin: 6px 0; font-variant-numeric: tabular-nums; }
+.bq-perf small { font-size: 18px; font-weight: 700; margin-left: 10px; }
+.bq-actions { margin-top: 10px; }
+.bq-op { border-top: 1px solid var(--line); padding: 8px 0; }
+.bq-op summary { display: flex; justify-content: space-between; gap: 12px; cursor: pointer; list-style: none; }
+.bq-op summary::-webkit-details-marker { display: none; }
+.bq-seg { border-left: 3px solid var(--accent); padding: 4px 0 4px 10px; margin: 10px 0; }
+.bq-seg p { margin: 4px 0; }
+.bq-img { width: 100%; height: auto; border-radius: 12px; margin-top: 8px; }
+#bq-dossier .btn { margin-top: 8px; }
