@@ -170,12 +170,14 @@ def resume(etat: dict[str, Any] | None, prix: float | None, cout_unitaire: float
            "baisse_max": etat.get("baisse_max"), "seuil": seuil, "stop_initial": etat.get("stop_initial"),
            "historique": list(etat.get("historique") or [])[-20:]}
     if prix and prix > 0:
-        out["gain_actuel_net"] = gain_net(prix, cout_unitaire, r)
-        out["abandonne_depuis_sommet"] = max(0.0, float(etat.get("gain_max_net", 0.0)) - out["gain_actuel_net"])
+        g_act = gain_net(prix, cout_unitaire, r)
+        out["gain_actuel_net"] = g_act
+        out["abandonne_depuis_sommet"] = max(0.0, float(etat.get("gain_max_net", 0.0)) - g_act)
     niveau = stop_actif if stop_actif else stop_effectif(float(etat.get("stop_initial") or 0), seuil)
     if niveau:
-        out["gain_protege_net"] = gain_net(niveau, cout_unitaire, r)   # THÉORIQUE : exécution au déclencheur
-        out["type_protection"] = ("sécurisation des gains" if out["gain_protege_net"] > 0 else
+        g_pro = gain_net(niveau, cout_unitaire, r)   # THÉORIQUE : exécution au déclencheur
+        out["gain_protege_net"] = g_pro
+        out["type_protection"] = ("sécurisation des gains" if g_pro > 0 else
                                   "limitation des pertes")
     out["note"] = ("seuil de déclenchement, pas un prix d'exécution garanti (glissement, gaps, suspension possibles)")
     return out

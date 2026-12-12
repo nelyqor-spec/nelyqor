@@ -2676,8 +2676,8 @@ class Engine:
         stop_init = float(md.get("stop_initial") or h.stop or 0)
         md.setdefault("stop_initial", str(h.stop))
         md["cout_unitaire"] = str(h.avg_cost)
-        frais_ok = st is not None and st.best_bid is not None and st.best_bid > 0
-        if frais_ok and data_age_ms(st, now, getattr(self, "clock_skew_ms", 0) or 0) <= 60_000:
+        if (st is not None and st.best_bid is not None and st.best_bid > 0
+                and data_age_ms(st, now, getattr(self, "clock_skew_ms", 0) or 0) <= 60_000):
             sigma = None
             b5 = self._barres_5m(mk)
             if b5 is not None and len(b5) >= 49:

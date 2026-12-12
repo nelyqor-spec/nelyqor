@@ -62,10 +62,11 @@ def _r(x: float | None, n: int = 2) -> float | None:
 def cycles(db: Any, mode: str, jusqu_a: int | None = None) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
     """Reconstitue les CYCLES de position (de la première exécution d'achat à une quantité nulle) depuis les fills.
     Renvoie (cycles clôturés, positions ouvertes). Frais en euros (``fee_eur``) comptés une seule fois."""
-    sql = ("SELECT f.id, f.ts, f.market, f.side, f.amount, f.price, f.fee_eur, f.intent_id, i.strategy, i.order_type, "
-           "i.details FROM fills f LEFT JOIN intents i ON i.id = f.intent_id WHERE f.mode=? "
-           + ("AND f.ts < ? " if jusqu_a is not None else "") + "ORDER BY f.ts, f.rowid")
-    rows = db.q(sql, (mode, jusqu_a) if jusqu_a is not None else (mode,))
+    # requête fixe (aucune concaténation) : borne haute « infinie » quand aucune n'est donnée
+    rows = db.q("SELECT f.id, f.ts, f.market, f.side, f.amount, f.price, f.fee_eur, f.intent_id, i.strategy, "
+                "i.order_type, i.details FROM fills f LEFT JOIN intents i ON i.id = f.intent_id "
+                "WHERE f.mode=? AND f.ts < ? ORDER BY f.ts, f.rowid",
+                (mode, jusqu_a if jusqu_a is not None else 2**62))
     ouverts: dict[str, dict[str, Any]] = {}
     clos: list[dict[str, Any]] = []
     vus: set[str] = set()
@@ -188,6 +189,7 @@ def calculer(db: Any, mode: str, jour: str, now_ms: int, *, equity_actuelle: flo
                                               "ORDER BY ts", (mode, max(debut, dep["ts_ms"] or 0), t_fin))]
     if cap_fin is not None and not final:
         eq.append(cap_fin)
+    dd = _drawdown(eq)
     courbe = [[int(r["ts"]), _f(r["equity_eur"])] for r in db.q(
         "SELECT ts, equity_eur FROM equity_snapshots WHERE mode=? AND ts>=? AND ts<? ORDER BY ts",
         (mode, debut, t_fin))]
@@ -250,9 +252,9 @@ def calculer(db: Any, mode: str, jour: str, now_ms: int, *, equity_actuelle: flo
         s["gagnantes"] += int(c["resultat_net_eur"] > 0)
 
     # 4) opérations détaillées
-    ouvertures = {o.get("intent_id"): o for o in (db.kv_get("positions_ouvertures") or [])
+    ouvertures: dict[str, Any] = {str(o.get("intent_id")): o for o in (db.kv_get("positions_ouvertures") or [])
                   if isinstance(o, dict) and o.get("mode") == mode and o.get("intent_id")}
-    suivis = {s.get("intent_achat") or f"{s.get('marche')}|{s.get('entry_ts')}": s
+    suivis: dict[str, Any] = {str(s.get("intent_achat")) or f"{s.get('marche')}|{s.get('entry_ts')}": s
               for s in (db.kv_get(f"suivis_securisation_{mode}") or []) if isinstance(s, dict)}
     meta = db.kv_get(f"position_meta_{mode}") or {}
     raisons_vente = _raisons_ventes(db, mode, debut, t_fin)
@@ -276,8 +278,8 @@ def calculer(db: Any, mode: str, jour: str, now_ms: int, *, equity_actuelle: flo
             "latent_fin_eur": _r(latent_fin), "latent_debut_eur": _r(latent_debut),
             "variation_latent_eur": _r(var_latent), "ecart_rapprochement_eur": _r(ecart),
             "frais_eur": _r(frais_jour, 4), "resultat_net_apres_frais_eur": _r(realise),
-            "drawdown_jour_eur": _r(_drawdown(eq)),
-            "drawdown_jour_pct": _r(_drawdown(eq) / max(eq), 6) if eq and _drawdown(eq) is not None and max(eq) else None,
+            "drawdown_jour_eur": _r(dd),
+            "drawdown_jour_pct": _r(dd / max(eq), 6) if eq and dd is not None and max(eq) else None,
             "positions_ouvertes": len(ouverts_fin), "reinitialisation": {"pendant_la_journee": reset_jour,
                                                                          "ts_ms": dep["ts_ms"]},
             "notes": _notes(cap_debut, cap_fin, ecart, reset_jour),
@@ -355,7 +357,7 @@ def _operation(c: dict[str, Any], ouvertures: dict[str, Any], suivis: dict[str, 
         suivis.get(c["intent_achat"])
     motif = None
     if cloture:
-        for iid, typ in zip(c["intents_vente"], c["types_vente"]):
+        for iid, typ in zip(c["intents_vente"], c["types_vente"], strict=False):
             if iid in raisons_vente:
                 motif = "; ".join(raisons_vente[iid])
             elif typ.startswith("stopLoss"):

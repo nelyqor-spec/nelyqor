@@ -1704,7 +1704,8 @@ def _securisation_position(database: Any, mode: str, market: str, ouverture: dic
     prix = None
     for k in ("bid", "prix", "dernier"):
         try:
-            prix = float(direct.get(k)) if isinstance(direct, dict) and direct.get(k) else prix
+            v = direct.get(k) if isinstance(direct, dict) else None
+            prix = float(v) if v else prix
         except (TypeError, ValueError):
             pass
         if prix:

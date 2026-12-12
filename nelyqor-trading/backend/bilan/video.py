@@ -162,7 +162,7 @@ def construire(b: dict[str, Any]) -> dict[str, Any]:
         {"debut_s": 55, "fin_s": 60, "partie": "Conclusion", "voix_off": seg_conclusion,
          "texte_ecran": "SIMULATION · CAPITAL FICTIF · À DEMAIN", "visuel": "Logo Nelyqor Trading, mention de simulation."},
     ]
-    voix = " ".join(s["voix_off"] for s in decoupage)
+    voix = " ".join(str(s["voix_off"]) for s in decoupage)
     hashtags = ["#crypto", "#trading", "#robottrading", "#bitcoin", "#intelligenceartificielle", "#bourse",
                 "#investissement", "#simulation", "#nelyqor"]
     description = (f"Jour du {date_longue(jour)} : mon robot de trading crypto termine à {_eur(perf)} ({_pct(perf_pct)}). "
