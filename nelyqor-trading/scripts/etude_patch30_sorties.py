@@ -110,6 +110,22 @@ def main() -> int:
     v = res["validation"]["acceleration"]["normaux"]
     for k in (actuelle.nom, "objectif fixe +2 %", retenue):
         print(k, json.dumps(v[k]["mise_20"], ensure_ascii=False))
+    # tableau complet dans le journal du workflow (l'artefact n'est pas toujours téléchargeable)
+    print("R30|meta", json.dumps({k: res[k] for k in ("marches", "periode_ms", "separation_ms", "entrees", "retenue",
+                                                     "duree_s")}, ensure_ascii=False))
+    cles = ("operations", "rendement_net_moyen", "t", "part_gagnante", "resultat_net_eur", "frais_eur_approx",
+            "drawdown_max_eur", "gain_max_moyen", "gain_abandonne_moyen", "ventes_premat_3pct_4h", "duree_moyenne_min")
+    for phase in ("calibration", "validation"):
+        for nom_e, parc in res[phase].items():
+            for nom_c, pp in parc.items():
+                for nom_p, r in pp.items():
+                    m = r["mise_20"]
+                    print(f"R30|{phase}|{nom_e}|{nom_c}|{nom_p}|" + "|".join(str(m.get(c)) for c in cles))
+    for att, pp in res["reentree"].items():
+        for nom_p, m in pp.items():
+            print(f"R30|reentree|{att}|{nom_p}|" + "|".join(str(m.get(c)) for c in cles))
+    for k in ("exemples_actuelle_plus_gros_abandons", "exemples_retenue"):
+        print(f"R30|{k}", json.dumps(res[k], ensure_ascii=False))
     return 0
 
 
